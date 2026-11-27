@@ -20209,6 +20209,8 @@ function payroll_add_partial($request) {
     $amount  = round(floatval($body['amount'] ?? 0), 2);
     $date    = sanitize_text_field($body['date'] ?? '');
     $note    = mb_substr(trim(sanitize_textarea_field($body['note'] ?? '')), 0, 300);   // justificación
+    // 27/11: forma de pago (antes siempre efectivo). Solo informa; no cambia las cuentas.
+    $method  = in_array($body['method'] ?? '', array('efectivo', 'bizum', 'transferencia'), true) ? $body['method'] : 'efectivo';
     if (!preg_match('/^\d{4}-\d{2}$/', $month)) {
         return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
     }
@@ -20230,7 +20232,7 @@ function payroll_add_partial($request) {
         'person'     => $person,
         'concept'    => $concept,
         'amount'     => $amount,
-        'method'     => 'efectivo',
+        'method'     => $method,
         'date'       => $date,
         'note'       => $note,
         'created_by' => wp_get_current_user()->user_email,

@@ -10,7 +10,7 @@ import {
 } from '../hooks/useOvertime'
 import RemittanceImport from './RemittanceImport'
 import GestoriaReview from './GestoriaReview'
-import PartialPayment from './PartialPayment'
+import PartialPayment, { formaPago } from './PartialPayment'
 import { todayISO, currentMonth, shiftMonth, monthLabel, monthShort, fmtDate, fmtHours, fmtEur } from '../utils/monthFormat'
 import { useHorarios } from '../hooks/useDiario'
 import { horasSemanaPorPersona, nombreDePila } from '../utils/horasHorario'
@@ -752,12 +752,12 @@ function PersonPayments({ row, month, busy, run, onToggleNomina }) {
         <ul className="sa-pay-person-pay__list">
           {row.partials.map(x => (
             <li key={x.id}>
-              💶 {fmtEur(x.amount)} · {x.concept === 'extras' ? 'horas extra' : 'nómina'} · {fmtDate(x.date)}
+              {formaPago(x.method).icon} {fmtEur(x.amount)} por {formaPago(x.method).label} · {x.concept === 'extras' ? 'horas extra' : 'nómina'} · {fmtDate(x.date)}
               <span className="sa-pay-muted"> · {x.note}</span>
               <button
                 className="sa-pay-filter__clear" disabled={busy} aria-label="Borrar pago parcial"
                 onClick={() => {
-                  if (!window.confirm(`¿Borrar el pago en efectivo de ${fmtEur(x.amount)} de ${row.name}?`)) return
+                  if (!window.confirm(`¿Borrar el pago por ${formaPago(x.method).label} de ${fmtEur(x.amount)} de ${row.name}?`)) return
                   run(() => deletePayrollPartial(month, x.id), '✓ Pago parcial borrado')
                 }}
               >✕</button>
@@ -771,7 +771,7 @@ function PersonPayments({ row, month, busy, run, onToggleNomina }) {
 
 // Texto del desglose del efectivo (para el tooltip de la tabla)
 function cashDetail(r) {
-  const parts = (r.partials || []).map(x => `${fmtEur(x.amount)} ${x.concept === 'extras' ? 'extras' : 'nómina'} ${fmtDate(x.date)} — ${x.note}`)
+  const parts = (r.partials || []).map(x => `${fmtEur(x.amount)} ${x.concept === 'extras' ? 'extras' : 'nómina'} por ${formaPago(x.method).label} ${fmtDate(x.date)} — ${x.note}`)
   if (r.cash_paid) parts.unshift(`${fmtEur(r.cash_paid.amount)} efectivo pactado ${fmtDate(r.cash_paid.date)}`)
   return parts.join('\n')
 }
@@ -1000,7 +1000,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
         {person && row && row.partials?.length > 0 && (
           <p className="pr-note">
             <strong>Pagos en efectivo:</strong>{' '}
-            {row.partials.map(x => `${fmtEur(x.amount)} ${x.concept === 'extras' ? 'horas extra' : 'nómina'} el ${fmtDate(x.date)} (${x.note})`).join(' · ')}
+            {row.partials.map(x => `${fmtEur(x.amount)} ${x.concept === 'extras' ? 'horas extra' : 'nómina'} por ${formaPago(x.method).label} el ${fmtDate(x.date)} (${x.note})`).join(' · ')}
           </p>
         )}
         {person && row && row.cash_total != null && (
@@ -1302,7 +1302,7 @@ export default function PayrollSection() {
   function toggleNomina(r) {
     // Pagada solo con pagos parciales en efectivo: se deshace borrando el pago parcial
     if (!r.payment && r.nomina_status === 'pagado') {
-      window.alert('Esta nómina está pagada en efectivo. Para deshacerlo, borra el pago parcial (✕) de la fila.')
+      window.alert('Esta nómina está pagada con pagos parciales. Para deshacerlo, borra el pago parcial (✕) en la ficha de la persona.')
       return
     }
     if (r.payment?.amount != null && !window.confirm(
@@ -1319,7 +1319,7 @@ export default function PayrollSection() {
   // el resto se registra como pago en efectivo con justificación). Pagado → volver a pendiente.
   function toggleAll(r) {
     if (r.status === 'pagado') {
-      if (!window.confirm(`¿Volver a pendiente el mes de ${r.name}?${r.payment?.amount != null ? `\nSe borrará el pago de la remesa (${fmtEur(r.payment.amount)}).` : ''}${r.partials?.length ? '\nLos pagos en efectivo registrados se mantienen (bórralos desde la ficha).' : ''}`)) return
+      if (!window.confirm(`¿Volver a pendiente el mes de ${r.name}?${r.payment?.amount != null ? `\nSe borrará el pago de la remesa (${fmtEur(r.payment.amount)}).` : ''}${r.partials?.length ? '\nLos pagos parciales registrados se mantienen (bórralos desde la ficha).' : ''}`)) return
       run(async () => {
         if (r.payment) await setPayrollPayment(month, r.id, false)
         if (r.cash_paid) await setPayrollCash(month, r.id, false)

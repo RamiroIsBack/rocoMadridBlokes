@@ -2,11 +2,20 @@ import { useState } from 'react'
 import { addPayrollPartial } from '../hooks/useOvertime'
 import { monthLabel, todayISO, fmtEur } from '../utils/monthFormat'
 
-// Formulario "Pago parcial": registra un pago en efectivo de nómina o de horas extra de una
-// persona en el mes, con justificación obligatoria. Descuenta de lo pendiente de ese concepto.
+// 27/11: forma de pago de cada pago parcial (antes todos eran efectivo)
+export const PAGO_FORMAS = {
+  efectivo:      { icon: '💶', label: 'efectivo' },
+  bizum:         { icon: '📱', label: 'Bizum' },
+  transferencia: { icon: '🏦', label: 'transferencia' },
+}
+export const formaPago = m => PAGO_FORMAS[m] || PAGO_FORMAS.efectivo
+
+// Formulario "Pago parcial": registra un pago (efectivo, Bizum o transferencia) de nómina o de
+// horas extra de una persona en el mes, con justificación obligatoria. Descuenta de lo pendiente.
 export default function PartialPayment({ month, rows, onDone, onClose }) {
   const [person,  setPerson]  = useState('')
   const [concept, setConcept] = useState('nomina')
+  const [method,  setMethod]  = useState('efectivo')
   const [amount,  setAmount]  = useState('')
   const [date,    setDate]    = useState(() => todayISO().startsWith(month) ? todayISO() : `${month}-01`)
   const [note,    setNote]    = useState('')
@@ -29,8 +38,8 @@ export default function PartialPayment({ month, rows, onDone, onClose }) {
     setBusy(true); setError('')
     try {
       const value = parseFloat(String(amount).replace(',', '.'))
-      await addPayrollPartial(month, { person, concept, amount: value, date, note })
-      await onDone(`✓ Pago parcial registrado: ${row?.name} · ${concept === 'extras' ? 'horas extra' : 'nómina'} · ${fmtEur(value)} en efectivo`)
+      await addPayrollPartial(month, { person, concept, amount: value, date, note, method })
+      await onDone(`✓ Pago parcial registrado: ${row?.name} · ${concept === 'extras' ? 'horas extra' : 'nómina'} · ${fmtEur(value)} por ${formaPago(method).label}`)
       onClose()
     } catch (err) {
       setError(err.message)
@@ -43,8 +52,8 @@ export default function PartialPayment({ month, rows, onDone, onClose }) {
     <form className="sa-pay-file sa-partial" onSubmit={handleSubmit}>
       <div className="sa-pay-file__head">
         <div>
-          <h3 className="sa-pay-file__title">Pago parcial en efectivo · {monthLabel(month)}</h3>
-          <p className="sa-pay-file__meta">Descuenta de lo pendiente de la nómina o de las horas extra de la persona.</p>
+          <h3 className="sa-pay-file__title">Pago parcial · {monthLabel(month)}</h3>
+          <p className="sa-pay-file__meta">Un pago suelto (efectivo, Bizum o transferencia) que descuenta de lo pendiente de la nómina o de las horas extra de la persona.</p>
         </div>
         <button type="button" className="sa-pay-action" onClick={onClose}>Cerrar</button>
       </div>
@@ -69,7 +78,13 @@ export default function PartialPayment({ month, rows, onDone, onClose }) {
           </select>
         </label>
         <label className="sa-pay-file__field">
-          <span>Importe (efectivo){due != null && due > 0 ? ` · falta ${fmtEur(due)}` : ''}</span>
+          <span>Forma de pago</span>
+          <select className="sa-pay-file__input" value={method} onChange={e => setMethod(e.target.value)}>
+            {Object.entries(PAGO_FORMAS).map(([k, f]) => <option key={k} value={k}>{f.icon} {f.label[0].toUpperCase() + f.label.slice(1)}</option>)}
+          </select>
+        </label>
+        <label className="sa-pay-file__field">
+          <span>Importe{due != null && due > 0 ? ` · falta ${fmtEur(due)}` : ''}</span>
           <input
             type="number" min="0.01" step="0.01" required className="sa-pay-file__input"
             value={amount} onChange={e => setAmount(e.target.value)}
@@ -84,7 +99,7 @@ export default function PartialPayment({ month, rows, onDone, onClose }) {
         <span>Justificación</span>
         <textarea
           required rows={2} maxLength={300} className="sa-pay-textarea"
-          placeholder="Ej. resto de horas extra de septiembre pagado en mano"
+          placeholder="Ej. Bizum a cuenta de la nómina de noviembre"
           value={note} onChange={e => setNote(e.target.value)}
         />
       </label>
@@ -92,7 +107,7 @@ export default function PartialPayment({ month, rows, onDone, onClose }) {
       {error && <p className="sa-error">✗ {error}</p>}
       <div className="sa-pay-actions">
         <button type="submit" className="sa-list-save__btn" disabled={busy || !person || !note.trim()}>
-          {busy ? 'Guardando…' : 'Registrar pago en efectivo'}
+          {busy ? 'Guardando…' : `Registrar pago por ${formaPago(method).label}`}
         </button>
       </div>
     </form>
