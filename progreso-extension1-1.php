@@ -19238,6 +19238,11 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_save_config',
         'permission_callback' => $socio_perm,
     ));
+    register_rest_route('superadmin/v1', '/payroll-cash-plan', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_save_cash_plan',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-extras-via', array(
         'methods'             => 'PUT',
         'callback'            => 'payroll_save_extras_via',
@@ -20075,6 +20080,7 @@ function payroll_get($request) {
             'personal' => (object) payroll_get_personal(),
             'gestoria' => payroll_get_gestoria()[$month] ?? null,
             'extras_via' => (object) (payroll_get_extras_via()[$month] ?? array()),
+            'cash_plan'  => (object) (payroll_get_cash_plan()[$month] ?? array()),
         )
     ));
 }
@@ -20219,6 +20225,29 @@ function payroll_save_extras_via($request) {
     if (empty($all[$month])) unset($all[$month]);
     update_option('blokes_payroll_extras_via', $all, false);
     return rest_ensure_response(array('success' => true, 'extras_via' => (object) ($all[$month] ?? array())));
+}
+
+// 30/11: de lo que falta por pagar a alguien un mes, cuánto se le va a dar en efectivo (el resto,
+// por su vía normal). P. ej. Ana: faltan 303 € → 100 en efectivo y 203 por transferencia.
+// { 'AAAA-MM': { id: importe } }. Solo planifica: no marca nada como pagado.
+function payroll_get_cash_plan() {
+    $stored = get_option('blokes_payroll_cash_plan', array());
+    return is_array($stored) ? $stored : array();
+}
+function payroll_save_cash_plan($request) {
+    $body   = $request->get_json_params();
+    $month  = sanitize_text_field($body['month'] ?? '');
+    $person = sanitize_title($body['person'] ?? '');
+    $amount = round(floatval($body['amount'] ?? 0), 2);
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    if (overtime_person_index(overtime_get_people(), $person) < 0) return new WP_Error('not_found', 'Persona no encontrada', array('status' => 404));
+    if ($amount < 0 || $amount > 100000) return new WP_Error('invalid_amount', 'Importe no válido', array('status' => 400));
+    $all = payroll_get_cash_plan();
+    if ($amount > 0) $all[$month][$person] = $amount;
+    else unset($all[$month][$person]);
+    if (empty($all[$month])) unset($all[$month]);
+    update_option('blokes_payroll_cash_plan', $all, false);
+    return rest_ensure_response(array('success' => true, 'cash_plan' => (object) ($all[$month] ?? array())));
 }
 
 function payroll_get_gestoria() {
