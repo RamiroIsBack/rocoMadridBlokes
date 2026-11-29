@@ -3472,7 +3472,7 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
     setAddingBlock(true)
     try {
       const res = await api('POST', `/equipacion/competitions/${comp.id}/comp-blocks`, {})
-      setBlocks(cur => [...cur, { id: res.id, number: res.number, xPct: null, yPct: null, subzone: null, grade: '', holdSetIds: [], volumes: '', equipador: '', tested: false, photoUrl: '' }])
+      setBlocks(cur => [...cur, { id: res.id, number: res.number, xPct: null, yPct: null, subzone: null, grade: '', holdSetIds: [], volumes: '', equipador: '', tested: false, photoUrl: '', photoRutaUrl: '', videoUrl: '' }])
       setRecienAnadidos(cur => [...cur, res.id])
     } catch (e) {
       showToast(e.message || 'No se ha podido añadir el bloque.')
@@ -3738,6 +3738,12 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
   const [volumes, setVolumes] = useState(block.volumes || '')
   const [tested, setTested] = useState(!!block.tested)
   const [photoUrl, setPhotoUrl] = useState(block.photoUrl || '')
+  // 29/11, punto 3: foto con la ruta marcada y vídeo del bloque — igual que photoUrl de arriba
+  // (foto inicial/destacada), pero cada una con su propio estado de subida.
+  const [photoRutaUrl, setPhotoRutaUrl] = useState(block.photoRutaUrl || '')
+  const [videoUrl, setVideoUrl] = useState(block.videoUrl || '')
+  const [uploadingRuta, setUploadingRuta] = useState(false)
+  const [uploadingVideo, setUploadingVideo] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   // 24/11 17:10 (Álvaro perdió las presas que asignó el 23/11: "Cerrar" las tiraba sin avisar):
@@ -3929,6 +3935,43 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
     } catch (e) { window.alert(e.message) } finally { setUploading(false) }
   }
 
+  // 29/11, punto 3: foto con la ruta marcada y vídeo — misma mecánica que la foto inicial de
+  // arriba (subir de inmediato, quitar de inmediato), parametrizada en vez de duplicarla dos
+  // veces más.
+  const [confirmandoQuitarRuta, setConfirmandoQuitarRuta] = useState(false)
+  const [confirmandoQuitarVideo, setConfirmandoQuitarVideo] = useState(false)
+  const uploadMedia = (ruta, setUrl, setSubiendo) => async e => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setSubiendo(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await fetch(`${CLUB_URL}/wp-json/progreso/v1/equipacion/comp-blocks/${block.id}/${ruta}`, {
+        method: 'POST', credentials: 'include', headers: getAuthHeaders(), body: formData,
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(json?.message || `Error ${res.status}`)
+      setUrl(json.photoRutaUrl ?? json.videoUrl ?? '')
+    } catch (err) {
+      window.alert(err.message)
+    } finally {
+      setSubiendo(false)
+    }
+  }
+  const removeMedia = (campo, setUrl, setSubiendo, setConfirmando) => async () => {
+    setConfirmando(false)
+    setSubiendo(true)
+    try {
+      await api('PUT', `/equipacion/comp-blocks/${block.id}`, { [campo]: '' })
+      setUrl('')
+    } catch (e) { window.alert(e.message) } finally { setSubiendo(false) }
+  }
+  const uploadPhotoRuta = uploadMedia('photo-ruta', setPhotoRutaUrl, setUploadingRuta)
+  const removePhotoRuta = removeMedia('photoRutaUrl', setPhotoRutaUrl, setUploadingRuta, setConfirmandoQuitarRuta)
+  const uploadVideo = uploadMedia('video', setVideoUrl, setUploadingVideo)
+  const removeVideo = removeMedia('videoUrl', setVideoUrl, setUploadingVideo, setConfirmandoQuitarVideo)
+
   const save = async () => {
     setSaving(true)
     setSaveError(null)
@@ -3939,7 +3982,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
       const payload = { subzone: subzone === '' ? null : Number(subzone), grade, holdSetIds, volumes, tested, byWorkerId: workerId }
       if (equipador !== (block.equipador || '')) payload.equipador = equipador
       const res = await api('PUT', `/equipacion/comp-blocks/${block.id}`, payload)
-      onSaved({ subzone: subzone === '' ? null : Number(subzone), grade, holdSetIds, volumes, equipador, tested, photoUrl })
+      onSaved({ subzone: subzone === '' ? null : Number(subzone), grade, holdSetIds, volumes, equipador, tested, photoUrl, photoRutaUrl, videoUrl })
       if (res?.lastChange) setHistorial(h => [res.lastChange, ...h].slice(0, 20))
       setConfirmandoCierre(false)
       onClose()
@@ -4133,7 +4176,8 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
         )}
       </div>
       <div className="org__add-row">
-        <label>Foto</label>
+        <label>Foto inicial</label>
+        <span className="org__hint">Esta es la que se verá primero cuando el bloke se publique, al apagar la compe.</span>
         {photoUrl && (
           <>
             <img src={photoUrl} alt={`Bloque #${block.number}`} className="org__comp-block-photo" />
@@ -4151,6 +4195,49 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
         )}
         <input type="file" accept="image/*" capture="environment" onChange={uploadPhoto} disabled={uploading || saving} />
         {uploading && <span className="org__hint">Subiendo...</span>}
+      </div>
+      {/* 29/11, punto 3: foto con la ruta marcada y vídeo — el público solo ve el número
+          mientras dura la compe; al apagarla, las dos se añaden a la galería del bloke (la
+          inicial de arriba sigue siendo la foto principal). */}
+      <div className="org__add-row">
+        <label>Foto con la ruta marcada</label>
+        {photoRutaUrl && (
+          <>
+            <img src={photoRutaUrl} alt={`Bloque #${block.number} — ruta`} className="org__comp-block-photo" />
+            {confirmandoQuitarRuta ? (
+              <span className="org__hint">
+                ¿Seguro? Se borra también de Medios.{' '}
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={removePhotoRuta} disabled={uploadingRuta || saving}>Sí, quitar</button>
+                {' '}
+                <button type="button" className="org__link-btn" onClick={() => setConfirmandoQuitarRuta(false)} disabled={uploadingRuta || saving}>Cancelar</button>
+              </span>
+            ) : (
+              <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => setConfirmandoQuitarRuta(true)} disabled={uploadingRuta || saving}>✕ Quitar foto</button>
+            )}
+          </>
+        )}
+        <input type="file" accept="image/*" capture="environment" onChange={uploadPhotoRuta} disabled={uploadingRuta || saving} />
+        {uploadingRuta && <span className="org__hint">Subiendo...</span>}
+      </div>
+      <div className="org__add-row">
+        <label>Vídeo</label>
+        {videoUrl && (
+          <>
+            <video src={videoUrl} controls className="org__comp-block-photo" />
+            {confirmandoQuitarVideo ? (
+              <span className="org__hint">
+                ¿Seguro? Se borra también de Medios.{' '}
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={removeVideo} disabled={uploadingVideo || saving}>Sí, quitar</button>
+                {' '}
+                <button type="button" className="org__link-btn" onClick={() => setConfirmandoQuitarVideo(false)} disabled={uploadingVideo || saving}>Cancelar</button>
+              </span>
+            ) : (
+              <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => setConfirmandoQuitarVideo(true)} disabled={uploadingVideo || saving}>✕ Quitar vídeo</button>
+            )}
+          </>
+        )}
+        <input type="file" accept="video/*" capture="environment" onChange={uploadVideo} disabled={uploadingVideo || saving} />
+        {uploadingVideo && <span className="org__hint">Subiendo...</span>}
       </div>
       <label className="org__add-row org__add-row--check">
         <input type="checkbox" checked={tested} onChange={e => setTested(e.target.checked)} />

@@ -1578,6 +1578,19 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/photo', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_upload_comp_block_photo', 'permission_callback' => $equip_perm,
     ));
+    // 29/11, punto 3: foto con la ruta marcada y vídeo — mismo mecanismo que la foto inicial de
+    // arriba, dos campos aparte (progreso_equip_upload_comp_block_media(), parametrizada por
+    // campo en vez de duplicar la función entera tres veces).
+    register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/photo-ruta', array(
+        'methods' => 'POST',
+        'callback' => function ($request) { return progreso_equip_upload_comp_block_media($request, 'photo_ruta_url', 'photo_ruta_attachment_id', 'photoRutaUrl'); },
+        'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/video', array(
+        'methods' => 'POST',
+        'callback' => function ($request) { return progreso_equip_upload_comp_block_media($request, 'video_url', 'video_attachment_id', 'videoUrl'); },
+        'permission_callback' => $equip_perm,
+    ));
     // 24/11 17:10, punto 3: historial del bloque (quién, cuándo, antes→después) — mismo permiso
     // de lectura/edición que el resto de la ficha.
     register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/historial', array(
@@ -20874,7 +20887,12 @@ function progreso_equip_ensure_tables() {
     // cambios sin avisar): tabla comp_block_log — quién, cuándo y antes→después de cada PUT a
     // comp-blocks (presas, subzona, color, volúmenes, equipador, probado), para poder verlo y
     // recuperarlo la próxima vez.
-    $version = '19';
+    // v20 (29/11, punto 3): comp_blocks.photo_ruta_url/photo_ruta_attachment_id y
+    // video_url/video_attachment_id — además de la foto inicial (photo_url, ya existía), cada
+    // bloque de compe admite una foto con la ruta marcada y un vídeo, subidos desde el móvil en
+    // la misma ficha de Organización → Compe → mapa. Al apagar el modo compe, photo_url pasa a
+    // foto principal del bloke (como ya hacía) y estas dos se añaden a su galería.
+    $version = '20';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -21007,6 +21025,10 @@ function progreso_equip_ensure_tables() {
         equipador      varchar(60)         NOT NULL DEFAULT '',
         photo_url      varchar(255)        NOT NULL DEFAULT '',
         photo_attachment_id bigint(20) UNSIGNED NULL,
+        photo_ruta_url varchar(255)        NOT NULL DEFAULT '',
+        photo_ruta_attachment_id bigint(20) UNSIGNED NULL,
+        video_url      varchar(255)        NOT NULL DEFAULT '',
+        video_attachment_id bigint(20) UNSIGNED NULL,
         tested         tinyint(1)          NOT NULL DEFAULT 0,
         status         varchar(20)         NOT NULL DEFAULT 'planeado',
         bloke_post_id  bigint(20) UNSIGNED NULL,
@@ -23184,6 +23206,8 @@ function progreso_equip_get_competition_detail($request) {
             'holdSetIds' => array_values(array_filter(array_map('intval', explode(',', $b['hold_set_ids'])))),
             'volumes' => $b['volumes'], 'equipador' => $b['equipador'],
             'photoUrl' => $b['photo_url'], 'tested' => (bool) $b['tested'],
+            // 29/11, punto 3: foto con la ruta marcada y vídeo del bloque.
+            'photoRutaUrl' => $b['photo_ruta_url'], 'videoUrl' => $b['video_url'],
             'status' => $b['status'],
         );
     }, $blocks);
@@ -23411,6 +23435,24 @@ function progreso_equip_update_comp_block($request) {
             $upd['photo_attachment_id'] = null; $fmt[] = '%d';
         }
     }
+    // 29/11, punto 3: igual que photoUrl de arriba, para "quitar" la foto con la ruta marcada o
+    // el vídeo (subirlas es aparte, por /photo-ruta y /video).
+    if ($request->get_param('photoRutaUrl') !== null) {
+        $nueva_url = sanitize_text_field((string) $request->get_param('photoRutaUrl'));
+        $upd['photo_ruta_url'] = $nueva_url; $fmt[] = '%s';
+        if ($nueva_url === '' && !empty($bloque_antes['photo_ruta_attachment_id'])) {
+            wp_delete_attachment(intval($bloque_antes['photo_ruta_attachment_id']), true);
+            $upd['photo_ruta_attachment_id'] = null; $fmt[] = '%d';
+        }
+    }
+    if ($request->get_param('videoUrl') !== null) {
+        $nueva_url = sanitize_text_field((string) $request->get_param('videoUrl'));
+        $upd['video_url'] = $nueva_url; $fmt[] = '%s';
+        if ($nueva_url === '' && !empty($bloque_antes['video_attachment_id'])) {
+            wp_delete_attachment(intval($bloque_antes['video_attachment_id']), true);
+            $upd['video_attachment_id'] = null; $fmt[] = '%d';
+        }
+    }
     if ($request->get_param('tested') !== null) { $upd['tested'] = $request->get_param('tested') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('xPct') !== null) { $upd['x_pct'] = floatval($request->get_param('xPct')); $fmt[] = '%f'; }
     if ($request->get_param('yPct') !== null) { $upd['y_pct'] = floatval($request->get_param('yPct')); $fmt[] = '%f'; }
@@ -23566,6 +23608,13 @@ function progreso_equip_delete_comp_block($request) {
     if (!empty($block['photo_attachment_id'])) {
         wp_delete_attachment(intval($block['photo_attachment_id']), true);
     }
+    // 29/11, punto 3: igual para la foto de la ruta y el vídeo, que ya existían antes de borrar.
+    if (!empty($block['photo_ruta_attachment_id'])) {
+        wp_delete_attachment(intval($block['photo_ruta_attachment_id']), true);
+    }
+    if (!empty($block['video_attachment_id'])) {
+        wp_delete_attachment(intval($block['video_attachment_id']), true);
+    }
     $wpdb->delete(progreso_equip_table('comp_blocks'), array('id' => $id), array('%d'));
     return rest_ensure_response(array('success' => true));
 }
@@ -23602,6 +23651,37 @@ function progreso_equip_upload_comp_block_photo($request) {
         array('id' => $id), array('%s', '%d'), array('%d')
     );
     return rest_ensure_response(array('success' => true, 'photoUrl' => $url));
+}
+
+// 29/11, punto 3: igual que progreso_equip_upload_comp_block_photo() de arriba, pero
+// parametrizada — la usan /photo-ruta y /video (foto con la ruta marcada y vídeo del bloque).
+// media_handle_upload() no distingue tipo de fichero, así que sirve igual para el vídeo.
+function progreso_equip_upload_comp_block_media($request, $columna_url, $columna_attachment_id, $clave_respuesta) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $bloque = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", $id), ARRAY_A);
+    if (!$bloque) return new WP_Error('not_found', 'Bloque no encontrado.', array('status' => 404));
+
+    $files = $request->get_file_params();
+    if (empty($files['file'])) return new WP_Error('no_file', 'Falta el fichero.', array('status' => 400));
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+    require_once ABSPATH . 'wp-admin/includes/media.php';
+    require_once ABSPATH . 'wp-admin/includes/image.php';
+
+    $attachment_id = media_handle_upload('file', 0);
+    if (is_wp_error($attachment_id)) return $attachment_id;
+    $url = wp_get_attachment_url($attachment_id);
+
+    if (!empty($bloque[$columna_attachment_id])) {
+        wp_delete_attachment(intval($bloque[$columna_attachment_id]), true);
+    }
+
+    $wpdb->update(
+        progreso_equip_table('comp_blocks'),
+        array($columna_url => $url, $columna_attachment_id => $attachment_id),
+        array('id' => $id), array('%s', '%d'), array('%d')
+    );
+    return rest_ensure_response(array('success' => true, $clave_respuesta => $url));
 }
 
 // ============================================================
@@ -23709,6 +23789,26 @@ function blokes_marcar_completado_placeholder_si_no_estaba($placeholder_id, $pos
     }
 }
 
+// 29/11, punto 3: aplica al bloke real (ya en blog 1, post_status a punto de ser 'publish') la
+// foto inicial (destacada/featured) y la galería (foto con la ruta marcada + vídeo) del bloque
+// de compe — se llama al apagar el modo compe, a mano o automático, siempre con la fila de
+// comp_blocks YA FRESCA de la base de datos (no un "pendiente" guardado solo al activar la
+// compe: Setter sube/cambia estas fotos durante toda la compe, así que lo del momento de
+// activar quedaba obsoleto en cuanto subían la de verdad).
+function progreso_equip_aplicar_media_comp_block($post_id, $b) {
+    if (!empty($b['photo_attachment_id'])) {
+        set_post_thumbnail($post_id, intval($b['photo_attachment_id']));
+    } elseif (!empty($b['photo_url'])) {
+        // Por si no hubiera attachment_id guardado (bloques de antes de este cambio).
+        $attachment_id = attachment_url_to_postid($b['photo_url']);
+        if ($attachment_id) set_post_thumbnail($post_id, $attachment_id);
+    }
+    $galeria = array();
+    if (!empty($b['photo_ruta_attachment_id'])) $galeria[] = intval($b['photo_ruta_attachment_id']);
+    if (!empty($b['video_attachment_id'])) $galeria[] = intval($b['video_attachment_id']);
+    if ($galeria) update_field('bloke_gallery', $galeria, $post_id);
+}
+
 // POST /equipacion/competitions/{id}/modo-compe — body {activo: bool}. Solo un socio (Ramiro,
 // 07/11 08:46: "lo enciende/apaga un socio"). Al ENCENDER: crea (si no existía ya) un bloke real
 // por cada uno de los 16 comp_blocks, oculto (post_status 'draft') hasta que alguien lo publique
@@ -23791,7 +23891,11 @@ function progreso_equip_set_modo_compe($request) {
             update_post_meta($post_id, '_comp_competition_id', $id);
             update_post_meta($post_id, '_comp_block_id', intval($b['id']));
             update_post_meta($post_id, '_comp_block_number', intval($b['number']));
-            if ($b['photo_url']) update_post_meta($post_id, '_comp_photo_pendiente', $b['photo_url']);
+            // 29/11, punto 3: la foto (inicial, ruta, vídeo) ya NO se guarda como "pendiente" en
+            // post meta aquí — Setter sube/cambia fotos en comp_blocks durante toda la compe, así
+            // que una foto de PRIMER guardado quedaba obsoleta en cuanto subían otra. Ahora se
+            // lee directo de comp_blocks (la fila de verdad) al apagar — progreso_equip_
+            // aplicar_media_comp_block(), más abajo.
             $bloques_tocados[] = $post_id;
         }
         if ($es_multisite) restore_current_blog();
@@ -23823,12 +23927,7 @@ function progreso_equip_set_modo_compe($request) {
             if ($post && $post->post_status !== 'publish') {
                 wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
             }
-            $photo_pendiente = get_post_meta($post_id, '_comp_photo_pendiente', true);
-            if ($photo_pendiente) {
-                $attachment_id = attachment_url_to_postid($photo_pendiente);
-                if ($attachment_id) set_post_thumbnail($post_id, $attachment_id);
-                delete_post_meta($post_id, '_comp_photo_pendiente');
-            }
+            progreso_equip_aplicar_media_comp_block($post_id, $b);
             $bloques_tocados[] = $post_id;
         }
         // Resultados ya validados → completions normales (zona personal + ligas). Nunca los
@@ -23876,12 +23975,7 @@ function progreso_equip_apagar_compe_auto($comp) {
         if ($post && $post->post_status !== 'publish') {
             wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
         }
-        $photo_pendiente = get_post_meta($post_id, '_comp_photo_pendiente', true);
-        if ($photo_pendiente) {
-            $attachment_id = attachment_url_to_postid($photo_pendiente);
-            if ($attachment_id) set_post_thumbnail($post_id, $attachment_id);
-            delete_post_meta($post_id, '_comp_photo_pendiente');
-        }
+        progreso_equip_aplicar_media_comp_block($post_id, $b);
         $bloques_tocados[] = $post_id;
     }
     foreach ($resultados as $r) {
