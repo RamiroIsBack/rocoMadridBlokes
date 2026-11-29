@@ -965,6 +965,126 @@ function InformePorFormaDeCobro({ rows, config, gestoria }) {
   )
 }
 
+// ─── Hoja de control del mes (29/11, Álvaro) ─────────────────────────────────
+// El informe general («Nom. RM <mes>») es una lista para ir marcando: qué se paga por la remesa de
+// la gestoría, por transferencia y en efectivo, cada línea con su cuenta exacta, lo ya pagado
+// descontado, ✓ si ya está pagado en Blokes o ☐ si falta. Lo de la gestoría va junto a la remesa.
+function HojaDeControl({ rows, config, gestoria }) {
+  const gest = gestoria?.amounts || null
+  const enEfectivo = r => r.pay_mode !== 'nomina' && config?.pay_channel?.[r.id] === 'efectivo'
+  const extrasTxt = r => r.hours > 0
+    ? (r.rate == null && !r.extras ? ` + ${fmtHours(r.hours)} h extra sin precio` : ` + ${fmtHours(r.hours)} h extra ${fmtEur(r.extras)}`)
+    : ''
+  const yaPagado = r => {
+    const ps = r.partials || []
+    if (!ps.length) return null
+    const total = ps.reduce((s, x) => s + x.amount, 0)
+    return { total, txt: ps.map(x => `${formaPago(x.method).label} ${fmtEur(x.amount)}`).join(' + ') }
+  }
+  const remesa = [], transf = [], efect = []
+  rows.filter(r => r.total > 0.005 || r.hours > 0).forEach(r => {
+    const pagado = yaPagado(r)
+    const menos = pagado ? ` − ya pagado ${fmtEur(pagado.total)} (${pagado.txt})` : ''
+    if (r.pay_mode === 'nomina') {
+      const nom = r.absent ? 'sin asistencia' : `nómina ${fmtEur((r.base || 0) - (r.contract_extra || 0))}`
+      const fuera = r.contract_extra ? ` + fuera de contrato ${fmtEur(r.contract_extra)}` : ''
+      const mixto = r.cash_total != null
+      // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo
+      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : r.total
+      const pendBanco = mixto ? (r.nomina_outstanding || 0) : (r.outstanding || 0)
+      remesa.push({ r, desc: `${nom}${fuera}${mixto && !r.extras_in_bank ? '' : extrasTxt(r)}${menos}`, importe: porBanco, falta: pendBanco, gest: gest ? gest[r.id] : undefined, pagadoEl: r.payment?.date })
+      if (mixto) {
+        const ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
+        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r)}${r.cash_estimated ? ' (estimado hasta la remesa)' : ''}`, importe: ef, falta: r.cash_paid ? 0 : (r.extras_outstanding ?? ef), pagadoEl: r.cash_paid?.date })
+      }
+      return
+    }
+    let calc
+    if (r.pay_mode === 'horas') {
+      const w = parseFloat(config?.weekly_hours?.[r.id]) || 0
+      calc = r.base != null ? `${fmtHours(w)} h/sem × ${fmtEur(r.rate)} × 4 = ${fmtEur(r.base)}` : ''
+    } else {
+      calc = r.base != null ? `fijo ${fmtEur(r.base)}` : ''
+    }
+    const desc = (calc ? calc + extrasTxt(r) : extrasTxt(r).replace(/^ \+ /, '')) + (r.rate != null && !calc && r.hours > 0 ? ` (${fmtEur(r.rate)}/h)` : '') + menos
+    ;(enEfectivo(r) ? efect : transf).push({ r, desc, importe: r.total, falta: r.outstanding || 0 })
+  })
+
+  const total  = rows.reduce((s, r) => s + (r.total || 0), 0)
+  const falta  = rows.reduce((s, r) => s + Math.max(0, r.outstanding || 0), 0)
+  const bloque = (letra, titulo, lineas, conGestoria) => {
+    if (!lineas.length) return null
+    const sumImp = lineas.reduce((s, l) => s + l.importe, 0)
+    const sumFal = lineas.reduce((s, l) => s + Math.max(0, l.falta), 0)
+    const sumGes = conGestoria && gest ? lineas.reduce((s, l) => s + (l.gest || 0), 0) : null
+    return (
+      <div className="pr-grupo">
+        <h2 className="pr-title">{letra}. {titulo}</h2>
+        <table className="pr-table pr-control">
+          <thead>
+            <tr>
+              <th className="pr-control__chk" />
+              <th>Persona</th>
+              <th>Qué se paga</th>
+              <th className="num">Importe</th>
+              {conGestoria && gest && <th className="num">Gestoría</th>}
+              <th className="num">Falta</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lineas.map(l => {
+              const dif = l.gest != null ? Math.round((l.gest - l.importe) * 100) / 100 : null
+              const hecho = l.falta <= 0.01
+              return (
+                <tr key={l.r.id} className={hecho ? 'pr-control--hecho' : ''}>
+                  <td className="pr-control__chk">{hecho ? '✓' : '☐'}</td>
+                  <td className="nowrap"><strong>{l.r.name}</strong></td>
+                  <td>{l.desc}{hecho && l.pagadoEl ? ` · pagado ${fmtDate(l.pagadoEl).slice(0, 5)}` : ''}</td>
+                  <td className="num">{fmtEur(l.importe)}</td>
+                  {conGestoria && gest && (
+                    <td className={`num${dif != null && Math.abs(dif) > 0.01 ? ' pr-warn' : ''}`}>
+                      {l.gest == null ? 'no está' : Math.abs(dif) <= 0.01 ? `${fmtEur(l.gest)} ✓` : `${fmtEur(l.gest)} (${dif > 0 ? '+' : ''}${fmtEur(dif)})`}
+                    </td>
+                  )}
+                  <td className="num">{hecho ? '—' : <strong>{fmtEur(l.falta)}</strong>}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td /><td>Total</td><td />
+              <td className="num">{fmtEur(sumImp)}</td>
+              {conGestoria && gest && <td className={`num${Math.abs(sumGes - sumImp) > 0.01 ? ' pr-warn' : ''}`}>{fmtEur(sumGes)}{Math.abs(sumGes - sumImp) <= 0.01 ? ' ✓' : ''}</td>}
+              <td className="num">{fmtEur(sumFal)}</td>
+            </tr>
+          </tfoot>
+        </table>
+        {conGestoria && gest && Math.abs(sumGes - sumImp) > 0.01 && (
+          <p className="pr-note pr-warn">La remesa de la gestoría ({fmtEur(sumGes)}) no coincide con la de Blokes ({fmtEur(sumImp)}): revisa las filas en rojo antes de mandarla.</p>
+        )}
+        {conGestoria && !gest && (
+          <p className="pr-note">Sin comparar con la gestoría: en «🔍 Revisar nóminas de la gestoría» sube su PDF y pulsa «Añadir al informe».</p>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <section className="pr-section">
+      <div className="pr-kpis">
+        <div className="pr-kpi"><span className="pr-kpi__label">Total del mes</span><span className="pr-kpi__value">{fmtEur(total)}</span></div>
+        <div className="pr-kpi"><span className="pr-kpi__label">Ya pagado</span><span className="pr-kpi__value">{fmtEur(total - falta)}</span></div>
+        <div className="pr-kpi pr-kpi--total"><span className="pr-kpi__label">Falta por pagar</span><span className="pr-kpi__value">{fmtEur(falta)}</span></div>
+      </div>
+      {bloque('A', 'Remesa de la gestoría (por banco)', remesa, true)}
+      {bloque('B', 'Transferencias', transf, false)}
+      {bloque('C', 'Efectivo', efect, false)}
+      <p className="pr-note">☐ falta por pagar · ✓ ya pagado en Blokes. Las horas extra ya están sumadas en cada línea (detalle en el anexo).</p>
+    </section>
+  )
+}
+
 function PayrollReport({ month, person, personal, notes, rows, entries, totals, byId, config, gestoria }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
   const row   = person ? rows[0] : null
@@ -986,7 +1106,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
           </div>
         </div>
         <div className="pr-header__doc">
-          <p className="pr-header__kind">{person ? 'Informe de nómina' : 'Informe mensual de nóminas'}</p>
+          <p className="pr-header__kind">{person ? 'Informe de nómina' : `Nom. RM ${monthLabel(month)}`}</p>
           <p className="pr-header__period">{monthLabel(month)}</p>
         </div>
       </header>
@@ -998,8 +1118,8 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
         <div><dt>Fecha de emisión</dt><dd>{today}</dd></div>
       </dl>
 
-      {/* ── Resumen en cifras ── */}
-      <div className="pr-kpis">
+      {/* ── Resumen en cifras (solo en el de una persona; el general lleva los suyos en la hoja de control) ── */}
+      {person && <div className="pr-kpis">
         <div className="pr-kpi">
           <span className="pr-kpi__label">Nómina base</span>
           <span className="pr-kpi__value">{person && !hasBase(person.type) ? '—' : fmtEur(sum.base ?? 0)}</span>
@@ -1016,7 +1136,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
           <span className="pr-kpi__label">Total a percibir</span>
           <span className="pr-kpi__value">{fmtEur(sum.total)}</span>
         </div>
-      </div>
+      </div>}
 
       {/* ── Datos personales ── */}
       {person && (
@@ -1034,7 +1154,8 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
       )}
 
       {/* ── Informe general (25/11): por forma de cobro y cuánto sale por cada vía ── */}
-      {!person && <InformePorFormaDeCobro rows={rows} config={config} gestoria={gestoria} />}
+      {/* 29/11: hoja de control (antes: por forma de cobro + vías + pagado/pendiente) */}
+      {!person && <HojaDeControl rows={rows} config={config} gestoria={gestoria} />}
 
       {/* ── Nómina ── */}
       {person && <section className="pr-section">
@@ -1103,7 +1224,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
 
       {/* ── Detalle de horas extra ── */}
       <section className="pr-section">
-        <h2 className="pr-title">{person ? '3.' : '3.'} Detalle de horas extra (con su motivo)</h2>
+        <h2 className="pr-title">{person ? '3. Detalle de horas extra (con su motivo)' : `Anexo · Horas extra de ${monthLabel(month).toLowerCase()} (ya incluidas arriba)`}</h2>
         {entries.length === 0 ? <p className="pr-empty">No hay horas extra registradas este mes.</p> : (
           <>
             <table className="pr-table">
@@ -1361,9 +1482,9 @@ export default function PayrollSection() {
   // Solo se monta uno a la vez para que el PDF no lleve los dos.
   const [docKind, setDocKind] = useState('informe')
   function handlePrint() {
-    const who = selPerson ? selPerson.name.replace(/\s+/g, '_') : 'todas'
+    // 29/11: el informe se llama «Nom. RM Noviembre 2026» (y el de una persona, «… - Nombre»)
     flushSync(() => setDocKind('informe'))
-    printReport(`Nomina_${who}_${month}`)
+    printReport(`Nom. RM ${monthLabel(month)}${selPerson ? ` - ${selPerson.name}` : ''}`)
   }
   function handlePedido() {
     flushSync(() => setDocKind('gestoria'))

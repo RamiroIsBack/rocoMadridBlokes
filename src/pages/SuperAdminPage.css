@@ -1417,6 +1417,10 @@ details[open] .sa-collapsible__arrow {
 .pr-subtitle { font-size: 10pt; font-weight: 700; margin: 10px 0 2px; }
 .pr-muted { color: var(--pr-muted); font-size: 8.5pt; margin: 0 0 4px; }
 .pr-warn, .pr-warn td { color: #b91c1c; font-weight: 700; }
+.pr-control td { vertical-align: top; }
+.pr-control__chk { width: 14pt; text-align: center; font-size: 11pt; }
+.pr-control--hecho td { color: var(--pr-muted); }
+.pr-control--hecho .pr-control__chk { color: #15803d; font-weight: 700; }
 .pr-list { margin: 4px 0 0 16px; padding: 0; }
 .pr-list li { margin-bottom: 3px; }
 .pr-subtotal td { background: var(--pr-soft); font-size: 9pt; }
