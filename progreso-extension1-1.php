@@ -23849,6 +23849,95 @@ function progreso_equip_set_modo_compe($request) {
     return rest_ensure_response(array('success' => true, 'data' => array('modoActivo' => $activo, 'bloques' => $bloques_tocados)));
 }
 
+// Apagado automático al pasar compEndDate (Ramiro, 29/11, punto 2) — misma lógica que la rama
+// "apagar" de progreso_equip_set_modo_compe() de arriba (blokes publicados, fotos pendientes
+// aplicadas, tops validados a completions normales), duplicada aquí a propósito en vez de
+// reutilizar esa función: ahí lo primero es blokes_es_socio(), que no existe en un cron (nadie
+// logueado) — así no hace falta tocar el endpoint que ya usa el botón manual.
+function progreso_equip_apagar_compe_auto($comp) {
+    global $wpdb;
+    $id = intval($comp['id']);
+    $blocks = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $id
+    ), ARRAY_A);
+    $resultados = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND top = 1 AND participante_tipo IN ('user', 'placeholder')", $id
+    ), ARRAY_A);
+    $bloque_a_post = array();
+    foreach ($blocks as $b) { $bloque_a_post[intval($b['id'])] = intval($b['bloke_post_id']); }
+
+    $es_multisite = is_multisite();
+    $bloques_tocados = array();
+    if ($es_multisite) switch_to_blog(1);
+    foreach ($blocks as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        if (!$post_id) continue;
+        $post = get_post($post_id);
+        if ($post && $post->post_status !== 'publish') {
+            wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
+        }
+        $photo_pendiente = get_post_meta($post_id, '_comp_photo_pendiente', true);
+        if ($photo_pendiente) {
+            $attachment_id = attachment_url_to_postid($photo_pendiente);
+            if ($attachment_id) set_post_thumbnail($post_id, $attachment_id);
+            delete_post_meta($post_id, '_comp_photo_pendiente');
+        }
+        $bloques_tocados[] = $post_id;
+    }
+    foreach ($resultados as $r) {
+        $post_id = $bloque_a_post[intval($r['comp_block_id'])] ?? 0;
+        if (!$post_id) continue;
+        if ($r['participante_tipo'] === 'placeholder') {
+            blokes_marcar_completado_placeholder_si_no_estaba(intval($r['participante_id']), $post_id);
+        } else {
+            blokes_marcar_completado_si_no_estaba(intval($r['participante_id']), $post_id);
+        }
+    }
+    if ($es_multisite) restore_current_blog();
+
+    $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
+
+    // Aviso en el Diario (Ramiro, 29/11): recordatorio sin asignar — socios y gestión lo ven
+    // siempre (diario_item_visible), y sin asignar también lo ve el resto del equipo.
+    diario_items_ensure_table();
+    $now = current_time('mysql');
+    $wpdb->insert(diario_items_table(), array(
+        'kind' => 'recordatorio',
+        'title' => 'Compe "' . $comp['name'] . '" apagada automáticamente',
+        'detail' => count($bloques_tocados) . ' bloque(s) publicados en la Colección. Revisa fotos/vídeo y pásalos a Tareas y Setter cuando puedas.',
+        'status' => 'pendiente', 'urgent' => 0, 'qty' => '', 'due_date' => '',
+        'assignee' => '', 'requester' => 'Sistema', 'answer' => '',
+        'created_by' => 'Sistema (auto)', 'created_uid' => 0, 'updated_by' => 'Sistema (auto)',
+        'created_at' => $now, 'updated_at' => $now,
+    ));
+
+    error_log('[blokes-compe] Compe ' . $id . ' (' . $comp['name'] . ') apagada automáticamente — ' . count($bloques_tocados) . ' bloques publicados.');
+
+    return $bloques_tocados;
+}
+
+// Revisa cada hora si alguna compe activa (no de prueba) ya pasó su compEndDate a las 23:59
+// hora de Madrid, y la apaga sola — mismo patrón de cron que ya usa el resto del plugin
+// (blokes_auto_factura_cron, blokes_sync_grupos_cron...).
+add_action('blokes_compe_auto_apagar_cron', function () {
+    global $wpdb;
+    $tz = new DateTimeZone('Europe/Madrid');
+    $ahora = new DateTime('now', $tz);
+    $comps = $wpdb->get_results(
+        "SELECT * FROM " . progreso_equip_table('competitions') . " WHERE modo_activo = 1 AND is_test = 0", ARRAY_A
+    );
+    foreach ($comps as $comp) {
+        $fin = $comp['comp_end_date'] ?: $comp['comp_date'];
+        if (!$fin) continue;
+        $limite = DateTime::createFromFormat('Y-m-d H:i:s', $fin . ' 23:59:59', $tz);
+        if (!$limite || $ahora < $limite) continue;
+        progreso_equip_apagar_compe_auto($comp);
+    }
+});
+add_action('init', function () {
+    if (!wp_next_scheduled('blokes_compe_auto_apagar_cron')) wp_schedule_event(time() + 300, 'hourly', 'blokes_compe_auto_apagar_cron');
+});
+
 // GET /progreso/v1/compe/estado — público (sin login), lo usa tanto el móvil para saber si
 // mostrar "apuntar resultados" como (más adelante) la pantalla de la tele. Nunca enseña la foto
 // de los bloques (eso solo se revela al apagar el modo compe) ni ningún dato de quién ha hecho
