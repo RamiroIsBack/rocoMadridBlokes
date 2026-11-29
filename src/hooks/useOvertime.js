@@ -76,6 +76,7 @@ export const usePayrollHistory = (to, months = 12) => useRequest(`/payroll-histo
 // config: { base: {id: €}, rates: {id: €/h} } — un valor vacío borra ese importe
 export const savePayrollConfig = (config) => request('/payroll-config', 'PUT', config).then(json => json.config)
 export const savePayrollGestoria = (month, amounts) => request('/payroll-gestoria', 'PUT', { month, amounts }).then(json => json.gestoria)
+export const setPayrollExtrasVia = (month, person, via) => request('/payroll-extras-via', 'PUT', { month, person, via }).then(json => json.extras_via)
 
 // Ficha personal (solo socios). fields: { full_name, dni, birth_date, address, phone, email }
 export const savePayrollPersonal = (id, fields) =>

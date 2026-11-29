@@ -4,7 +4,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
 import {
-  usePayroll, usePayrollHistory, savePayrollConfig, savePayrollPersonal, setOvertimeStatus, setPayrollAbsence, movePayrollPayments, editPayrollOvertime,
+  usePayroll, usePayrollHistory, savePayrollConfig, savePayrollPersonal, setOvertimeStatus, setPayrollAbsence, movePayrollPayments, editPayrollOvertime, setPayrollExtrasVia,
   setPayrollPayment, setPayrollCash, deletePayrollPartial, addPayrollPartial,
   typeLabel, hasBase, sortByType, addOvertimePerson, updateOvertimePerson, PERSON_TYPES,
 } from '../hooks/useOvertime'
@@ -693,7 +693,7 @@ function PersonFile({ person, row, personal, onSaved }) {
 
 // ─── Pagos del mes de una persona (en la ficha desplegada) ──────────────────
 // Controles finos: nómina, horas extra, efectivo del pago mixto y pagos parciales (con ✕).
-function PersonPayments({ row, month, busy, run, onToggleNomina }) {
+function PersonPayments({ row, month, busy, run, onToggleNomina, extrasVia = {} }) {
   const absenceBtn = row.base_nominal != null && (
     <button
       className={`sa-pay-action${row.absent ? ' sa-pay-action--on' : ''}`} disabled={busy}
@@ -743,6 +743,18 @@ function PersonPayments({ row, month, busy, run, onToggleNomina }) {
                 allPaid ? `✓ ${row.name}: extras pendientes` : `✓ ${row.name}: extras pagados`,
               )}
             >{allPaid ? 'Pagado' : row.partial_extras > 0 ? `Parcial · falta ${fmtEur(row.extras_outstanding)}` : 'Pendiente'}</button>
+            {/* 29/11: si la gestoría no las mete en la nómina, este mes se pagan aparte */}
+            {row.pay_mode === 'nomina' && row.cash_total == null && (
+              <select
+                className="sa-pay-input sa-pay-mode" disabled={busy} value={extrasVia[row.id] || ''}
+                title="Por dónde se pagan las horas extra de este mes"
+                onChange={e => run(() => setPayrollExtrasVia(month, row.id, e.target.value), `✓ ${row.name}: horas extra ${e.target.value ? `por ${e.target.value}` : 'en la nómina'}`)}
+              >
+                <option value="">van en la nómina</option>
+                <option value="transferencia">🏦 aparte, por transferencia</option>
+                <option value="efectivo">💶 aparte, en efectivo</option>
+              </select>
+            )}
           </div>
         )}
         {row.cash_total != null && (
@@ -969,7 +981,7 @@ function InformePorFormaDeCobro({ rows, config, gestoria }) {
 // El informe general («Nom. RM <mes>») es una lista para ir marcando: qué se paga por la remesa de
 // la gestoría, por transferencia y en efectivo, cada línea con su cuenta exacta, lo ya pagado
 // descontado, ✓ si ya está pagado en Blokes o ☐ si falta. Lo de la gestoría va junto a la remesa.
-function HojaDeControl({ rows, config, gestoria }) {
+function HojaDeControl({ rows, config, gestoria, extrasVia = {} }) {
   const gest = gestoria?.amounts || null
   const enEfectivo = r => r.pay_mode !== 'nomina' && config?.pay_channel?.[r.id] === 'efectivo'
   const extrasTxt = r => r.hours > 0
@@ -989,10 +1001,15 @@ function HojaDeControl({ rows, config, gestoria }) {
       const nom = r.absent ? 'sin asistencia' : `nómina ${fmtEur((r.base || 0) - (r.contract_extra || 0))}`
       const fuera = r.contract_extra ? ` + fuera de contrato ${fmtEur(r.contract_extra)}` : ''
       const mixto = r.cash_total != null
+      // 29/11: horas extra aparte este mes (la gestoría no las mete): la remesa lleva solo la nómina
+      const aparte = !mixto && r.extras > 0.005 && extrasVia[r.id]
       // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo
-      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : r.total
-      const pendBanco = mixto ? (r.nomina_outstanding || 0) : (r.outstanding || 0)
-      remesa.push({ r, desc: `${nom}${fuera}${mixto && !r.extras_in_bank ? '' : extrasTxt(r)}${menos}`, importe: porBanco, falta: pendBanco, gest: gest ? gest[r.id] : undefined, pagadoEl: r.payment?.date })
+      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : aparte ? (r.base || 0) : r.total
+      const pendBanco = mixto || aparte ? (r.nomina_outstanding || 0) : (r.outstanding || 0)
+      remesa.push({ r, desc: `${nom}${fuera}${(mixto && !r.extras_in_bank) || aparte ? '' : extrasTxt(r)}${menos}`, importe: porBanco, falta: pendBanco, gest: gest ? gest[r.id] : undefined, pagadoEl: r.payment?.date })
+      if (aparte) {
+        ;(aparte === 'efectivo' ? efect : transf).push({ r, desc: `${extrasTxt(r).replace(/^ \+ /, '')} (aparte de la nómina: la gestoría no las incluye)`, importe: r.extras, falta: r.extras_outstanding ?? r.extras })
+      }
       if (mixto) {
         const ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
         efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r)}${r.cash_estimated ? ' (estimado hasta la remesa)' : ''}`, importe: ef, falta: r.cash_paid ? 0 : (r.extras_outstanding ?? ef), pagadoEl: r.cash_paid?.date })
@@ -1085,7 +1102,7 @@ function HojaDeControl({ rows, config, gestoria }) {
   )
 }
 
-function PayrollReport({ month, person, personal, notes, rows, entries, totals, byId, config, gestoria }) {
+function PayrollReport({ month, person, personal, notes, rows, entries, totals, byId, config, gestoria, extrasVia }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
   const row   = person ? rows[0] : null
   // Cifras del informe: las de la persona o las totales del mes
@@ -1155,7 +1172,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
 
       {/* ── Informe general (25/11): por forma de cobro y cuánto sale por cada vía ── */}
       {/* 29/11: hoja de control (antes: por forma de cobro + vías + pagado/pendiente) */}
-      {!person && <HojaDeControl rows={rows} config={config} gestoria={gestoria} />}
+      {!person && <HojaDeControl rows={rows} config={config} gestoria={gestoria} extrasVia={extrasVia} />}
 
       {/* ── Nómina ── */}
       {person && <section className="pr-section">
@@ -1288,7 +1305,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
 // nómina, qué hay que añadir este mes (horas fuera de contrato y horas extra pendientes, con
 // fecha y motivo), y los criterios fijos. Así las nóminas vienen bien y no hay que explicar
 // variaciones después. Quien cobra por transferencia no aparece.
-function lineasGestoria(r, entries, config) {
+function lineasGestoria(r, entries, config, extrasVia = {}) {
   const lineas = []
   if ((r.contract_extra || 0) > 0.01) {
     const w = parseFloat(config?.weekly_hours?.[r.id]) || 0
@@ -1299,17 +1316,18 @@ function lineasGestoria(r, entries, config) {
       horas: (w - c) * 4, rate: r.rate, importe: r.contract_extra,
     })
   }
-  entries.filter(e => e.professor === r.id && e.status !== 'pagado').forEach(e => lineas.push({
+  // 29/11: si este mes sus horas extra se pagan aparte (transferencia/efectivo), no se piden a la gestoría
+  entries.filter(e => e.professor === r.id && e.status !== 'pagado' && !extrasVia[r.id]).forEach(e => lineas.push({
     key: e.id, que: `Horas extra del ${fmtDate(e.date)}${e.reason ? ` · ${e.reason}` : ''}`,
     horas: e.hours, rate: e.rate, importe: e.amount || 0,
   }))
   return lineas
 }
 
-function GestoriaPedido({ month, rows, entries, config, personal }) {
+function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {} }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
   const enNomina = rows.filter(r => r.pay_mode === 'nomina' && r.type !== 'socio')
-  const datos = enNomina.map(r => ({ r, lineas: lineasGestoria(r, entries, config) }))
+  const datos = enNomina.map(r => ({ r, lineas: lineasGestoria(r, entries, config, extrasVia) }))
   const total = datos.reduce((s, d) => s + d.lineas.reduce((t, l) => t + l.importe, 0), 0)
 
   return createPortal(
@@ -1572,7 +1590,7 @@ export default function PayrollSection() {
             />
           )}
           {selPerson && rowById[selPerson.id] && (
-            <PersonPayments row={rowById[selPerson.id]} month={month} busy={busy} run={run} onToggleNomina={toggleNomina} />
+            <PersonPayments row={rowById[selPerson.id]} month={month} busy={busy} run={run} onToggleNomina={toggleNomina} extrasVia={data.extras_via || {}} />
           )}
         </div>
       )}
@@ -1887,11 +1905,11 @@ export default function PayrollSection() {
         <PayrollReport
           month={month} person={selPerson} personal={selPerson ? personal[selPerson.id] || {} : {}}
           notes={notes} rows={shownRows} entries={shownEntries} totals={totals} byId={byId} config={data.config}
-          gestoria={data.gestoria}
+          gestoria={data.gestoria} extrasVia={data.extras_via || {}}
         />
       )}
       {data && docKind === 'gestoria' && (
-        <GestoriaPedido month={month} rows={rows} entries={entries} config={data.config} personal={personal} />
+        <GestoriaPedido month={month} rows={rows} entries={entries} config={data.config} personal={personal} extrasVia={data.extras_via || {}} />
       )}
     </div>
   )

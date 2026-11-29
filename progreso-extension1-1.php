@@ -19238,6 +19238,11 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_save_config',
         'permission_callback' => $socio_perm,
     ));
+    register_rest_route('superadmin/v1', '/payroll-extras-via', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_save_extras_via',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-gestoria', array(
         'methods'             => 'PUT',
         'callback'            => 'payroll_save_gestoria',
@@ -20069,6 +20074,7 @@ function payroll_get($request) {
             'config'   => payroll_config_response($base, $rates),
             'personal' => (object) payroll_get_personal(),
             'gestoria' => payroll_get_gestoria()[$month] ?? null,
+            'extras_via' => (object) (payroll_get_extras_via()[$month] ?? array()),
         )
     ));
 }
@@ -20194,6 +20200,27 @@ function payroll_get_pay_channels() {
 // 27/11: lo que dice la gestoría que va a pagar a cada uno (líquido) en el mes, guardado desde
 // «Revisar nóminas de la gestoría» → «Añadir al informe». Solo nombre→importe (nada de NIF/IBAN).
 // { 'AAAA-MM': { amounts: { id: importe }, saved_at, saved_by } }
+// 29/11: las horas extra de quien cobra por nómina pueden ir aparte un mes (la gestoría no las
+// mete): { 'AAAA-MM': { id: 'transferencia'|'efectivo' } }. Sin poner = en la nómina.
+function payroll_get_extras_via() {
+    $stored = get_option('blokes_payroll_extras_via', array());
+    return is_array($stored) ? $stored : array();
+}
+function payroll_save_extras_via($request) {
+    $body   = $request->get_json_params();
+    $month  = sanitize_text_field($body['month'] ?? '');
+    $person = sanitize_title($body['person'] ?? '');
+    $via    = (string) ($body['via'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    if (overtime_person_index(overtime_get_people(), $person) < 0) return new WP_Error('not_found', 'Persona no encontrada', array('status' => 404));
+    $all = payroll_get_extras_via();
+    if (in_array($via, array('transferencia', 'efectivo'), true)) $all[$month][$person] = $via;
+    else unset($all[$month][$person]);
+    if (empty($all[$month])) unset($all[$month]);
+    update_option('blokes_payroll_extras_via', $all, false);
+    return rest_ensure_response(array('success' => true, 'extras_via' => (object) ($all[$month] ?? array())));
+}
+
 function payroll_get_gestoria() {
     $stored = get_option('blokes_payroll_gestoria', array());
     return is_array($stored) ? $stored : array();
