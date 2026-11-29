@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import MainPage from './pages/MainPage'
 import AdminApp from './admin/AdminApp'
@@ -219,6 +220,27 @@ export default function App() {
       .catch(() => {})
   }, [])
 
+  // Mapa a pantalla completa (Ramiro, 29/11, punto 7): al girar el móvil a horizontal se abre
+  // solo; el botón ⛶ hace lo mismo a mano para quien tenga la rotación bloqueada. Una sola
+  // bandera para los dos casos — girar el móvil ya la pone a 'landscape' automáticamente, el
+  // botón la fuerza con 'manual'; cualquiera de los dos cierra solo si el otro también deja de
+  // pedirla (al volver a vertical Y sin forzarlo a mano).
+  const [pantallaCompletaLandscape, setPantallaCompletaLandscape] = useState(false)
+  const [pantallaCompletaManual, setPantallaCompletaManual] = useState(false)
+  const mapaPantallaCompleta = mapaAbierto && (pantallaCompletaLandscape || pantallaCompletaManual)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(orientation: landscape) and (max-width: 900px)')
+    const onChange = e => setPantallaCompletaLandscape(e.matches)
+    onChange(mq)
+    if (mq.addEventListener) mq.addEventListener('change', onChange)
+    else mq.addListener(onChange)
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange)
+      else mq.removeListener(onChange)
+    }
+  }, [])
+
   // El mapa de salas se pliega por defecto en móvil/tablet (Ramiro, 09/11 06:26: "la cabecera
   // ocupa toda la primera pantalla" — el mapa era buena parte de eso, y además los círculos se
   // salían del dibujo en pantallas estrechas). En ordenador sigue siempre abierto.
@@ -243,6 +265,59 @@ export default function App() {
       body: JSON.stringify({ tipo: 'standalone_open' }),
     }).catch(() => {})
   }, [])
+
+  // Contenido del mapa de la cabecera — se usa dos veces (normal y a pantalla completa, punto
+  // 7), un solo sitio donde cambiarlo.
+  const mapaContenido = (
+    <>
+      {/* 23/11: con el mapa oculto, en su sitio queda el isotipo (solo en ordenador) */}
+      {!mapaAbierto && <img src={isotipo} alt="" aria-hidden="true" className="app-header__salas-iso" />}
+      {/* 29/11, punto 6: con compe activa, el mapa de salas de siempre sale vacío (los
+          bloques de la compe son borrador, no cuentan ahí) — se enseña en su lugar el
+          mapa de la pared con los bloques reales. Al apagar la compe, vuelve solo
+          (compeEstado deja de llegar activo y este bloque deja de pintarse). */}
+      {mapaAbierto && compeEstado && <MapaCompeHeader bloques={compeEstado.bloques} />}
+      {mapaAbierto && !compeEstado && <img
+        src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
+        alt="Salas Rocoteca Madrid"
+        className="app-header__salas"
+      />}
+      {mapaAbierto && !compeEstado && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
+        const colorCounts = subsalaStats[subsala]
+        const resaltada = subsalaResaltada === subsala
+        // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
+        // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
+        // enseña un marcador, para que resaltar no se quede sin efecto visible.
+        if (!colorCounts && !resaltada) return null
+        return (
+          <div
+            key={subsala}
+            className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
+            style={{ position: 'absolute', ...pos }}
+          >
+            {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
+              <div
+                key={color}
+                className="map-bubble"
+                style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text }}
+              >
+                {count}
+              </div>
+            )) : (
+              <div className="map-bubble map-bubble--marcador" />
+            )}
+            {(hechosPorSubsala[subsala] || []).slice(0, 6).map((color, i) => (
+              <span key={'hecho-' + i} className="map-sticker" title="Lo has completado"
+                style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text, '--giro': ((i % 3) - 1) * 9 + 'deg' }}>✓</span>
+            ))}
+            {(hechosPorSubsala[subsala] || []).length > 6 && (
+              <span className="map-sticker map-sticker--mas">+{hechosPorSubsala[subsala].length - 6}</span>
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
 
   return (
     <BrowserRouter basename={detectBasename()}>
@@ -389,53 +464,37 @@ export default function App() {
           </div>
 
           <div className="app-header__salas-wrap">
-            {/* 23/11: con el mapa oculto, en su sitio queda el isotipo (solo en ordenador) */}
-            {!mapaAbierto && <img src={isotipo} alt="" aria-hidden="true" className="app-header__salas-iso" />}
-            {/* 29/11, punto 6: con compe activa, el mapa de salas de siempre sale vacío (los
-                bloques de la compe son borrador, no cuentan ahí) — se enseña en su lugar el
-                mapa de la pared con los bloques reales. Al apagar la compe, vuelve solo
-                (compeEstado deja de llegar activo y este bloque deja de pintarse). */}
-            {mapaAbierto && compeEstado && <MapaCompeHeader bloques={compeEstado.bloques} />}
-            {mapaAbierto && !compeEstado && <img
-              src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
-              alt="Salas Rocoteca Madrid"
-              className="app-header__salas"
-            />}
-            {mapaAbierto && !compeEstado && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
-              const colorCounts = subsalaStats[subsala]
-              const resaltada = subsalaResaltada === subsala
-              // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
-              // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
-              // enseña un marcador, para que resaltar no se quede sin efecto visible.
-              if (!colorCounts && !resaltada) return null
-              return (
-                <div
-                  key={subsala}
-                  className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
-                  style={{ position: 'absolute', ...pos }}
-                >
-                  {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
-                    <div
-                      key={color}
-                      className="map-bubble"
-                      style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text }}
-                    >
-                      {count}
-                    </div>
-                  )) : (
-                    <div className="map-bubble map-bubble--marcador" />
-                  )}
-                  {(hechosPorSubsala[subsala] || []).slice(0, 6).map((color, i) => (
-                    <span key={'hecho-' + i} className="map-sticker" title="Lo has completado"
-                      style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text, '--giro': ((i % 3) - 1) * 9 + 'deg' }}>✓</span>
-                  ))}
-                  {(hechosPorSubsala[subsala] || []).length > 6 && (
-                    <span className="map-sticker map-sticker--mas">+{hechosPorSubsala[subsala].length - 6}</span>
-                  )}
-                </div>
-              )
-            })}
+            {mapaContenido}
+            {/* 29/11, punto 7: botón ⛶ para abrir el mapa a pantalla completa a mano — para
+                quien tenga la rotación del móvil bloqueada (girar el móvil hace lo mismo
+                solo, ver el useEffect de pantallaCompletaLandscape más arriba). */}
+            {mapaAbierto && (
+              <button
+                type="button"
+                className="app-header__mapa-expandir"
+                onClick={() => setPantallaCompletaManual(true)}
+                aria-label="Ver el mapa a pantalla completa"
+                title="Ver el mapa a pantalla completa"
+              >⛶</button>
+            )}
           </div>
+          {/* Mapa a pantalla completa (punto 7) — portal a document.body: un position:fixed
+              dentro de la cabecera podría quedar atrapado por el transform de .app-nav--floating
+              al hacer scroll, en vez de cubrir toda la pantalla de verdad. */}
+          {mapaPantallaCompleta && createPortal(
+            <div className="app-header__mapa-overlay">
+              <button
+                type="button"
+                className="app-header__mapa-overlay-cerrar"
+                onClick={() => { setPantallaCompletaManual(false); setPantallaCompletaLandscape(false) }}
+                aria-label="Cerrar el mapa a pantalla completa"
+              >✕</button>
+              <div className="app-header__salas-wrap app-header__salas-wrap--overlay">
+                {mapaContenido}
+              </div>
+            </div>,
+            document.body
+          )}
 
           <SaludoSeccion sd={sd} />
 
