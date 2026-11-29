@@ -24104,10 +24104,22 @@ function progreso_compe_estado($request) {
     foreach ($totales_filas as $f) {
         $totales[intval($f['comp_block_id'])] = array('tops' => intval($f['tops']), 'bonus' => intval($f['bonus']));
     }
+    // 29/11 (Ramiro): nº de estrellas de cada bloque, para el contador bajo la estrella de la
+    // tarjeta en Los Blokes (igual que en un bloke normal) — bloke_interactions vive en el
+    // bloke de verdad, blog 1, nunca en las tablas de equipación de este blog (3).
+    $estrellas = array();
+    if (is_multisite()) switch_to_blog(1);
+    foreach ($blocks as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        if (!$post_id) continue;
+        $interactions = get_field('bloke_interactions', $post_id);
+        $estrellas[intval($b['id'])] = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+    }
+    if (is_multisite()) restore_current_blog();
     return rest_ensure_response(array('success' => true, 'data' => array(
         'activo' => true, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
         'compDate' => $comp['comp_date'], 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date'],
-        'bloques' => array_map(function($b) use ($sala_de, $sala_label, $totales) {
+        'bloques' => array_map(function($b) use ($sala_de, $sala_label, $totales, $estrellas) {
             $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
             $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
             $tot = $totales[intval($b['id'])] ?? array('tops' => 0, 'bonus' => 0);
@@ -24121,6 +24133,7 @@ function progreso_compe_estado($request) {
                 'xPct' => $b['x_pct'] !== null ? floatval($b['x_pct']) : null,
                 'yPct' => $b['y_pct'] !== null ? floatval($b['y_pct']) : null,
                 'tops' => $tot['tops'], 'bonus' => $tot['bonus'],
+                'starCount' => $estrellas[intval($b['id'])] ?? 0,
             );
         }, $blocks),
     )));

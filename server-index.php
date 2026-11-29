@@ -129,7 +129,7 @@ header('Content-Type: text/html; charset=UTF-8');
 <meta name="robots" content="noindex,nofollow">
 <title>Blokes — Rocoteca Madrid</title>
 <!-- App instalable (PWA): manifest + iconos + service worker (lo registra main.jsx) -->
-<link rel="manifest" href="<?php echo esc_url($app_url . 'manifest.webmanifest'); ?>">
+<link rel="manifest" href="<?php echo esc_url($app_url . 'manifest.webmanifest?v=2'); ?>">
 <meta name="theme-color" content="#e9eef6">
 <script>
   // Modo claro/oscuro fijado antes del CSS para que no parpadee; por defecto claro (21/11).

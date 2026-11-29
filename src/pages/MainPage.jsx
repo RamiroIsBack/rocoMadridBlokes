@@ -110,7 +110,7 @@ function ColeccionModoCompe({ estado }) {
   // esta compe (no aplica en tablet: ahí no hay "yo", cada toque pregunta quién es primero).
   // ★ valora el bloque — mismo useCompletions/rateBloke que una colección normal; la estrella ya
   // queda puesta en el bloke al pasar a la colección de verdad.
-  const { myRatings, rateBloke } = useCompletions()
+  const { myRatings, ratingCountOverrides, rateBloke } = useCompletions()
   const [misResultados, setMisResultados] = useState({})
   useEffect(() => {
     if (isTablet || !window.blokesSiteData?.isLoggedIn || !estado?.competitionId) return
@@ -239,6 +239,10 @@ function ColeccionModoCompe({ estado }) {
           const topActivo = !!miResultado?.top
           const bonusActivo = !!miResultado && !miResultado.top
           const starActivo = !isTablet && !!(b.blokePostId && myRatings[String(b.blokePostId)])
+          // 29/11 (Ramiro): mismo contador que un bloke normal, bajo la estrella — suma las
+          // valoraciones de TODOS en este bloque (b.starCount, del backend), con el ajuste al
+          // momento tras votar (ratingCountOverrides, igual que en la colección normal).
+          const starCount = ratingCountOverrides[b.blokePostId]?.star_1 ?? b.starCount ?? 0
           return (
             <a
               key={b.compBlockId}
@@ -263,11 +267,16 @@ function ColeccionModoCompe({ estado }) {
                   <button
                     type="button"
                     className={`event-card__rating-btn event-card__rating-btn--star${starActivo ? ' event-card__rating-btn--active' : ''}`}
-                    onClick={e => { e.preventDefault(); if (!starActivo && b.blokePostId) rateBloke(b.blokePostId, 'star_1') }}
+                    onClick={e => { e.preventDefault(); if (!starActivo && b.blokePostId) rateBloke(b.blokePostId, 'star_1', { star_1: starCount }) }}
                     title="¡Blokazo!"
                     aria-label="¡Blokazo!"
                   >
                     <span className={`event-card__rating-emoji${!starActivo ? ' event-card__rating-emoji--inactive' : ''}`}>⭐</span>
+                    {starCount > 0 && (
+                      <span className="event-card__rating-count event-card__rating-count--star">
+                        {starCount}
+                      </span>
+                    )}
                   </button>
                 )}
                 <button

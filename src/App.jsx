@@ -226,29 +226,13 @@ export default function App() {
   // 22/11 (Álvaro): con sesión iniciada el mapa sale siempre abierto (también en el móvil)
   const [mapaAbierto, setMapaAbierto] = useState(() => !!window.blokesSiteData?.isLoggedIn || (typeof window !== 'undefined' && window.innerWidth >= 1000))
 
-  // Mapa a pantalla completa (Ramiro, 29/11, punto 7): al girar el móvil a horizontal se abre
-  // solo; el botón ⛶ hace lo mismo a mano para quien tenga la rotación bloqueada. Una sola
-  // bandera para los dos casos — girar el móvil ya la pone a 'landscape' automáticamente, el
-  // botón la fuerza con 'manual'; cualquiera de los dos cierra solo si el otro también deja de
-  // pedirla (al volver a vertical Y sin forzarlo a mano).
-  // 🐞 29/11 19:06→19:37: este bloque usaba mapaAbierto ANTES de su propio useState (TDZ,
-  // ReferenceError en producción, revertido) — va DESPUÉS de mapaAbierto a propósito, no tocar
-  // el orden.
-  const [pantallaCompletaLandscape, setPantallaCompletaLandscape] = useState(false)
+  // Mapa a pantalla completa (Ramiro, 29/11, punto 7) — SOLO a mano, con el botón ⛶. Girar el
+  // móvil ya NO abre esto: Ramiro lo probó y no lo quería como un diálogo que se queda ahí hasta
+  // tocar la X — en horizontal quiere la MISMA página (cabecera, mapa, franja, tarjetas, scroll
+  // normal), solo con el mapa más ancho — eso es puro CSS (@media orientation:landscape), ver
+  // .app-header__salas-wrap en App.css, sin JS ni estado de por medio.
   const [pantallaCompletaManual, setPantallaCompletaManual] = useState(false)
-  const mapaPantallaCompleta = mapaAbierto && (pantallaCompletaLandscape || pantallaCompletaManual)
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia('(orientation: landscape) and (max-width: 900px)')
-    const onChange = e => setPantallaCompletaLandscape(e.matches)
-    onChange(mq)
-    if (mq.addEventListener) mq.addEventListener('change', onChange)
-    else mq.addListener(onChange)
-    return () => {
-      if (mq.removeEventListener) mq.removeEventListener('change', onChange)
-      else mq.removeListener(onChange)
-    }
-  }, [])
+  const mapaPantallaCompleta = mapaAbierto && pantallaCompletaManual
 
   // Cabecera de una sola fila en móvil/tablet (Ramiro, 09/11 07:05): apodo, Log out, Ver como,
   // suscripción y el logo de "ver mapa" ya no se quedan siempre desplegados ahí — se pliegan en
@@ -469,9 +453,8 @@ export default function App() {
 
           <div className="app-header__salas-wrap">
             {mapaContenido}
-            {/* 29/11, punto 7: botón ⛶ para abrir el mapa a pantalla completa a mano — para
-                quien tenga la rotación del móvil bloqueada (girar el móvil hace lo mismo
-                solo, ver el useEffect de pantallaCompletaLandscape más arriba). */}
+            {/* 29/11, punto 7: botón ⛶ para abrir el mapa a pantalla completa a mano — opción
+                aparte, independiente de girar el móvil (eso ahora es solo CSS, más abajo). */}
             {mapaAbierto && (
               <button
                 type="button"
@@ -490,7 +473,7 @@ export default function App() {
               <button
                 type="button"
                 className="app-header__mapa-overlay-cerrar"
-                onClick={() => { setPantallaCompletaManual(false); setPantallaCompletaLandscape(false) }}
+                onClick={() => setPantallaCompletaManual(false)}
                 aria-label="Cerrar el mapa a pantalla completa"
               >✕</button>
               <div className="app-header__salas-wrap app-header__salas-wrap--overlay">

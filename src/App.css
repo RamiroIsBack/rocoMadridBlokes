@@ -548,6 +548,23 @@
 }
 .app-header__salas-wrap--overlay .map-compe-bloque { width: 36px; height: 36px; margin-left: -18px; margin-top: -18px; font-size: 15px; }
 
+/* Móvil en horizontal (29/11 19:xx, Ramiro: "NO lo quiere" como diálogo a pantalla completa al
+   girar — eso se quitó, ver pantallaCompletaManual en App.jsx) — la página sigue siendo la
+   misma, con scroll normal; lo único que cambia es que el mapa de la cabecera se ensancha al
+   ancho completo de la pantalla (alto proporcional, los números se escalan con él). Puro
+   CSS/layout, sin JS ni estado: width:100vw con el truco clásico de "salir" del padding del
+   contenedor (margin-left:50% + translateX(-50%), no depende de cuánto sea ese padding).
+   max-height:500px para no afectar a tablets en horizontal, que ya tienen sitio de sobra. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header__salas-wrap {
+    width: 100vw; max-width: 100vw;
+    margin-left: 50%; transform: translateX(-50%);
+  }
+  .app-header__salas { width: 100%; height: auto; max-height: none; }
+  .map-compe-frame { width: 100%; height: auto; }
+  .map-compe-bloque { width: 32px; height: 32px; margin-left: -16px; margin-top: -16px; font-size: 14px; }
+}
+
 
 /* Remove old title style */
 .app-header__title {
