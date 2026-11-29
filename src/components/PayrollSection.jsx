@@ -1022,6 +1022,7 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
     return { total, txt: ps.map(x => `${formaPago(x.method).label} ${fmtEur(x.amount)}`).join(' + ') }
   }
   const remesa = [], transf = [], efect = []
+  const ajuste = { total: 0, falta: 0 }   // lo que cambia por usar los importes de la gestoría
   rows.filter(r => r.total > 0.005 || r.hours > 0).forEach(r => {
     const pagado = yaPagado(r)
     const menos = pagado ? ` − ya pagado ${fmtEur(pagado.total)} (${pagado.txt})` : ''
@@ -1036,15 +1037,31 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
       // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo
       const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : aparte ? (r.base || 0) - ce : r.total
       const pendBanco = mixto ? (r.nomina_outstanding || 0) : aparte ? Math.max(0, (r.nomina_outstanding || 0) - ce) : (r.outstanding || 0)
-      remesa.push({ r, desc: `${nom}${aparte ? '' : fuera}${(mixto && !r.extras_in_bank) || aparte ? '' : extrasTxt(r)}${menos}`, importe: porBanco, falta: pendBanco, gest: gest ? gest[r.id] : undefined, pagadoEl: r.payment?.date })
+      // 30/11: lo que se paga de verdad es lo de la gestoría (huelga, retenciones de las extras…):
+      // si está, manda; la línea dice el descuento. Con la remesa ya cargada, manda lo que pagó el banco.
+      const g = gest && gest[r.id] != null && !r.payment ? gest[r.id] : null
+      const dg = g != null ? Math.round((g - porBanco) * 100) / 100 : 0
+      const txtG = Math.abs(dg) > 0.005 ? (dg < 0 ? ` − descuento de la gestoría ${fmtEur(-dg)}` : ` + ajuste de la gestoría ${fmtEur(dg)}`) : ''
+      const faltaG = pendBanco > 0.01 ? Math.max(0, pendBanco + dg) : pendBanco
+      ajuste.total += dg; ajuste.falta += faltaG - pendBanco
+      remesa.push({ r, desc: `${nom}${aparte ? '' : fuera}${(mixto && !r.extras_in_bank) || aparte ? '' : extrasTxt(r)}${txtG}${menos}`, importe: g != null ? g : porBanco, blokes: porBanco, falta: faltaG, sinGestoria: !!gest && gest[r.id] == null && !r.payment, pagadoEl: r.payment?.date })
       if (aparte) {
         const partes = [ce > 0.005 ? `fuera de contrato ${fmtEur(ce)}` : '', extrasTxt(r).replace(/^ \+ /, '')].filter(Boolean).join(' + ')
         const faltaAparte = ((r.nomina_outstanding || 0) - pendBanco) + (r.extras_outstanding ?? r.extras)
         ;(aparte === 'efectivo' ? efect : transf).push({ r, desc: `${partes} (aparte de la nómina: la gestoría no lo incluye)`, importe: ce + r.extras, falta: faltaAparte })
       }
       if (mixto) {
-        const ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
-        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r)}${r.cash_estimated ? ' (estimado hasta la remesa)' : ''}`, importe: ef, falta: r.cash_paid ? 0 : (r.extras_outstanding ?? ef), pagadoEl: r.cash_paid?.date })
+        let ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
+        let faltaEf = r.cash_paid ? 0 : (r.extras_outstanding ?? ef)
+        let nota = r.cash_estimated ? ' (estimado hasta la remesa)' : ''
+        // Con lo de la gestoría, el efectivo es lo que falta hasta el total pactado sobre su nómina real
+        if (g != null && !r.cash_paid && r.cash_estimated) {
+          const nominaReal = g - (r.extras_in_bank ? r.extras : 0)
+          const efReal = Math.max(0, Math.round((r.cash_total - nominaReal + (r.extras_in_bank ? 0 : r.extras)) * 100) / 100)
+          ajuste.total += efReal - ef; ajuste.falta += efReal - faltaEf
+          ef = efReal; faltaEf = efReal; nota = ' (según la nómina de la gestoría)'
+        }
+        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r)}${nota}`, importe: ef, falta: faltaEf, pagadoEl: r.cash_paid?.date })
       }
       return
     }
@@ -1070,13 +1087,13 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
     }
   })
 
-  const total  = rows.reduce((s, r) => s + (r.total || 0), 0)
-  const falta  = rows.reduce((s, r) => s + Math.max(0, r.outstanding || 0), 0)
+  const total  = rows.reduce((s, r) => s + (r.total || 0), 0) + ajuste.total
+  const falta  = rows.reduce((s, r) => s + Math.max(0, r.outstanding || 0), 0) + ajuste.falta
   const bloque = (letra, titulo, lineas, conGestoria) => {
     if (!lineas.length) return null
     const sumImp = lineas.reduce((s, l) => s + l.importe, 0)
     const sumFal = lineas.reduce((s, l) => s + Math.max(0, l.falta), 0)
-    const sumGes = conGestoria && gest ? lineas.reduce((s, l) => s + (l.gest || 0), 0) : null
+    const sumBlk = conGestoria && gest ? lineas.reduce((s, l) => s + (l.blokes ?? l.importe), 0) : null
     return (
       <div className="pr-grupo">
         <h2 className="pr-title">{letra}. {titulo}</h2>
@@ -1086,25 +1103,23 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
               <th className="pr-control__chk" />
               <th>Persona</th>
               <th>Qué se paga</th>
-              <th className="num">Importe</th>
-              {conGestoria && gest && <th className="num">Gestoría</th>}
+              <th className="num">{conGestoria && gest ? 'Importe (gestoría)' : 'Importe'}</th>
+              {conGestoria && gest && <th className="num">Calculado en Blokes</th>}
               <th className="num">Falta</th>
             </tr>
           </thead>
           <tbody>
             {lineas.map(l => {
-              const dif = l.gest != null ? Math.round((l.gest - l.importe) * 100) / 100 : null
+              const dif = l.blokes != null ? Math.round((l.importe - l.blokes) * 100) / 100 : 0
               const hecho = l.falta <= 0.01
               return (
                 <tr key={l.r.id} className={hecho ? 'pr-control--hecho' : ''}>
                   <td className="pr-control__chk">{hecho ? '✓' : '☐'}</td>
                   <td className="nowrap"><strong>{l.r.name}</strong></td>
-                  <td>{l.desc}{hecho && l.pagadoEl ? ` · pagado ${fmtDate(l.pagadoEl).slice(0, 5)}` : ''}</td>
+                  <td>{l.desc}{hecho && l.pagadoEl ? ` · pagado ${fmtDate(l.pagadoEl).slice(0, 5)}` : ''}{l.sinGestoria ? <span className="pr-warn"> · no está en lo de la gestoría</span> : ''}</td>
                   <td className="num">{fmtEur(l.importe)}</td>
                   {conGestoria && gest && (
-                    <td className={`num${dif != null && Math.abs(dif) > 0.01 ? ' pr-warn' : ''}`}>
-                      {l.gest == null ? 'no está' : Math.abs(dif) <= 0.01 ? `${fmtEur(l.gest)} ✓` : `${fmtEur(l.gest)} (${dif > 0 ? '+' : ''}${fmtEur(dif)})`}
-                    </td>
+                    <td className="num pr-muted-cell">{Math.abs(dif) > 0.005 ? `${fmtEur(l.blokes)} (${dif > 0 ? '+' : ''}${fmtEur(dif)})` : '='}</td>
                   )}
                   <td className="num">{hecho ? '—' : <strong>{fmtEur(l.falta)}</strong>}</td>
                 </tr>
@@ -1115,16 +1130,16 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
             <tr>
               <td /><td>Total</td><td />
               <td className="num">{fmtEur(sumImp)}</td>
-              {conGestoria && gest && <td className={`num${Math.abs(sumGes - sumImp) > 0.01 ? ' pr-warn' : ''}`}>{fmtEur(sumGes)}{Math.abs(sumGes - sumImp) <= 0.01 ? ' ✓' : ''}</td>}
+              {conGestoria && gest && <td className="num pr-muted-cell">{fmtEur(sumBlk)}</td>}
               <td className="num">{fmtEur(sumFal)}</td>
             </tr>
           </tfoot>
         </table>
-        {conGestoria && gest && Math.abs(sumGes - sumImp) > 0.01 && (
-          <p className="pr-note pr-warn">La remesa de la gestoría ({fmtEur(sumGes)}) no coincide con la de Blokes ({fmtEur(sumImp)}): revisa las filas en rojo antes de mandarla.</p>
+        {conGestoria && gest && Math.abs(sumBlk - sumImp) > 0.01 && (
+          <p className="pr-note">La remesa va con los importes de la gestoría ({fmtEur(sumImp)}); Blokes calculaba {fmtEur(sumBlk)}. La diferencia ({fmtEur(sumImp - sumBlk)}) son los descuentos de la gestoría (huelga, bajas, retenciones de las horas extra…), explicados en cada línea.</p>
         )}
         {conGestoria && !gest && (
-          <p className="pr-note">Sin comparar con la gestoría: en «🔍 Revisar nóminas de la gestoría» sube su PDF y pulsa «Añadir al informe».</p>
+          <p className="pr-note pr-warn">Todavía sin los importes de la gestoría: son los que calcula Blokes, sin descuentos. En «🔍 Revisar nóminas de la gestoría» sube su PDF y pulsa «Añadir al informe».</p>
         )}
       </div>
     )
