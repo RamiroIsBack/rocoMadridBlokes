@@ -502,6 +502,19 @@
 }
 .map-compe-bloque:hover { transform: scale(1.15); }
 
+/* Aviso al tocar un número del mapa de la compe (29/11 19:48, Ramiro) — totales de tops/bonus
+   de ese bloque, junto al número, se cierra solo. */
+.map-compe-aviso {
+  position: absolute; z-index: 4;
+  transform: translate(-50%, calc(-100% - 10px));
+  background: rgba(13, 13, 13, 0.95); color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 6px; padding: 6px 10px;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+  pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
 /* Mapa a pantalla completa (29/11, punto 7): al girar el móvil a horizontal (JS, matchMedia
    orientation:landscape) o con el botón ⛶, el mapa pasa a un overlay fijo que ocupa toda la
    pantalla, en grande; al cerrar (✕) o volver a vertical, desaparece solo. */

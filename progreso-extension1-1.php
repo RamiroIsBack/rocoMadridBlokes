@@ -24064,12 +24064,27 @@ function progreso_compe_estado($request) {
     // si el bloque no tiene subzona asignada todavía, "zona por confirmar" en vez de adivinar.
     $sala_de = array(1 => 'entrada', 2 => 'entrada', 3 => 'sala_grande', 4 => 'sala_grande', 5 => 'sala_grande', 6 => 'sala_grande', 7 => 'sala_grande', 8 => 'cueva');
     $sala_label = array('entrada' => 'Entrada', 'sala_grande' => 'Sala Grande', 'cueva' => 'Cueva');
+    // 29/11 (Ramiro): totales de tops/bonus de cada bloque, para el aviso que sale al tocar un
+    // número en el mapa de la cabecera — de TODOS los participantes (con cuenta, alumnos
+    // manuales y pases rápidos), no solo los que ya cuentan para ligas. "Bonus" = llegó a la
+    // zona pero no hizo top (top=1 ya implica zona=1 en progreso_compe_apuntar_resultado, así
+    // que no se cuenta dos veces).
+    $totales_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, SUM(top) AS tops, SUM(CASE WHEN zona = 1 AND top = 0 THEN 1 ELSE 0 END) AS bonus
+         FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d GROUP BY comp_block_id",
+        $comp['id']
+    ), ARRAY_A);
+    $totales = array();
+    foreach ($totales_filas as $f) {
+        $totales[intval($f['comp_block_id'])] = array('tops' => intval($f['tops']), 'bonus' => intval($f['bonus']));
+    }
     return rest_ensure_response(array('success' => true, 'data' => array(
         'activo' => true, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
         'compDate' => $comp['comp_date'], 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date'],
-        'bloques' => array_map(function($b) use ($sala_de, $sala_label) {
+        'bloques' => array_map(function($b) use ($sala_de, $sala_label, $totales) {
             $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
             $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
+            $tot = $totales[intval($b['id'])] ?? array('tops' => 0, 'bonus' => 0);
             return array(
                 'compBlockId' => intval($b['id']), 'blokePostId' => intval($b['bloke_post_id']),
                 'numero' => intval($b['number']), 'color' => $b['grade_color'],
@@ -24079,6 +24094,7 @@ function progreso_compe_estado($request) {
                 // Organización y la tele (antes no se exponían aquí, solo en /compe/proxima).
                 'xPct' => $b['x_pct'] !== null ? floatval($b['x_pct']) : null,
                 'yPct' => $b['y_pct'] !== null ? floatval($b['y_pct']) : null,
+                'tops' => $tot['tops'], 'bonus' => $tot['bonus'],
             );
         }, $blocks),
     )));

@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation } from 'react-router-dom'
 import MainPage from './pages/MainPage'
 import AdminApp from './admin/AdminApp'
 import StatsPage from './pages/StatsPage'
@@ -698,12 +698,21 @@ const GRADO_COMPE_A_COLOR_BUBBLE = {
 }
 
 // Mapa de la pared en la cabecera mientras hay compe activa (Ramiro, 29/11, punto 6) — mismos
-// bloques, xPct/yPct y color de dificultad que el mapa de Organización y la tele. Vive en su
-// propio componente (no dentro de App() directamente) porque useNavigate() solo funciona
-// dentro de <BrowserRouter>, y App() lo renderiza, no vive dentro de él.
+// bloques, xPct/yPct y color de dificultad que el mapa de Organización y la tele.
 function MapaCompeHeader({ bloques }) {
-  const navigate = useNavigate()
+  // 29/11 19:48 (Ramiro, anula lo de navegar a /compe): tocar un número NO lleva a ningún
+  // sitio — enseña un aviso pequeño junto al número con los totales de ese bloque (de toda la
+  // compe), que se cierra solo a los 3,5 s o al tocar fuera.
+  const [abierto, setAbierto] = useState(null)
+  useEffect(() => {
+    if (abierto == null) return
+    const timer = setTimeout(() => setAbierto(null), 3500)
+    const fuera = () => setAbierto(null)
+    document.addEventListener('pointerdown', fuera)
+    return () => { clearTimeout(timer); document.removeEventListener('pointerdown', fuera) }
+  }, [abierto])
   const colocados = bloques.filter(b => b.xPct != null && b.yPct != null)
+  const bloqueAbierto = colocados.find(b => b.compBlockId === abierto) || null
   return (
     // 29/11 19:06 (cowork): los números salían fuera de la imagen — con object-fit:contain en
     // un contenedor más ancho que la foto (1600×570), la imagen queda centrada con huecos a
@@ -729,13 +738,26 @@ function MapaCompeHeader({ bloques }) {
               background: colorInfo?.bg || '#fbbf24',
               color: colorInfo?.text || '#1a1400',
             }}
-            onClick={() => navigate('/compe')}
-            title={`Bloque ${b.numero} — toca para apuntar tu resultado en Compe`}
+            onClick={e => { e.stopPropagation(); setAbierto(v => v === b.compBlockId ? null : b.compBlockId) }}
+            title={`Bloque ${b.numero}`}
           >
             {b.numero}
           </button>
         )
       })}
+      {bloqueAbierto && (
+        <div
+          className="map-compe-aviso"
+          style={{ left: `${bloqueAbierto.xPct}%`, top: `${bloqueAbierto.yPct}%` }}
+          onPointerDown={e => e.stopPropagation()}
+        >
+          {(bloqueAbierto.tops || bloqueAbierto.bonus) ? (
+            <>Bloque {bloqueAbierto.numero} · {(bloqueAbierto.color || '').toLowerCase()} — {bloqueAbierto.tops || 0} tops · {bloqueAbierto.bonus || 0} bonus</>
+          ) : (
+            <>Bloque {bloqueAbierto.numero} · todavía sin tops</>
+          )}
+        </div>
+      )}
     </div>
   )
 }
