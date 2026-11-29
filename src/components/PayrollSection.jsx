@@ -1382,10 +1382,53 @@ function lineasGestoria(r, entries, config, extrasVia = {}) {
   return lineas
 }
 
-function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {} }) {
-  const today = fmtDate(new Date().toISOString().slice(0, 10))
+// 30/11: antes de imprimir el pedido, elegir a quién incluir y si es una rectificación de nóminas
+// ya hechas (p. ej. noviembre: solo Eva y Lucía; Sigurd y Álvaro L. ya iban con sus pluses).
+function PedidoPanel({ month, rows, entries, config, extrasVia, personal, sel, setSel, rect, setRect, onPrint, onClose }) {
   const enNomina = rows.filter(r => r.pay_mode === 'nomina' && r.type !== 'socio')
+  const datos = enNomina.map(r => ({ r, lineas: lineasGestoria(r, entries, config, extrasVia) })).filter(d => d.lineas.length)
+  const marcado = id => sel ? sel.has(id) : true
+  const toggle = id => setSel(s => { const n = new Set(s || datos.map(d => d.r.id)); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const elegidos = datos.filter(d => marcado(d.r.id))
+  return (
+    <div className="sa-pay-file">
+      <div className="sa-pay-file__head">
+        <div>
+          <h3 className="sa-pay-file__title">📨 Pedido a la gestoría · {monthLabel(month)}</h3>
+          <p className="sa-pay-file__meta">Marca a quién hay que añadir algo en su nómina. Lo que la gestoría ya ha incluido (por ejemplo, como plus), desmárcalo para no pagarlo dos veces.</p>
+        </div>
+        <button type="button" className="sa-pay-action" onClick={onClose}>Cerrar</button>
+      </div>
+      {datos.length === 0 && <p className="sa-pay-muted">Este mes no hay nada que añadir a ninguna nómina.</p>}
+      <ul className="sa-pedido">
+        {datos.map(({ r, lineas }) => (
+          <li key={r.id}>
+            <label>
+              <input type="checkbox" checked={marcado(r.id)} onChange={() => toggle(r.id)} />{' '}
+              <b>{personal[r.id]?.full_name || r.name}</b> · {fmtEur(lineas.reduce((t, l) => t + l.importe, 0))}
+            </label>
+            <ul>{lineas.map(l => <li key={l.key} className="sa-pay-muted">{l.que} · {fmtHours(l.horas)} h × {l.rate == null ? '—' : fmtEur(l.rate)} = {fmtEur(l.importe)}</li>)}</ul>
+          </li>
+        ))}
+      </ul>
+      <label className="sa-pedido__rect">
+        <input type="checkbox" checked={rect} onChange={e => setRect(e.target.checked)} />{' '}
+        Es una <b>rectificación</b>: la gestoría ya hizo las nóminas de {monthLabel(month).toLowerCase()} y tiene que corregirlas
+      </label>
+      <div className="sa-pay-actions">
+        <button type="button" className="sa-list-save__btn" disabled={!elegidos.length} onClick={onPrint}>
+          📨 Generar PDF ({elegidos.length} {elegidos.length === 1 ? 'persona' : 'personas'})
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {}, sel = null, rect = false }) {
+  const today = fmtDate(new Date().toISOString().slice(0, 10))
+  const enNomina = rows.filter(r => r.pay_mode === 'nomina' && r.type !== 'socio' && (!sel || sel.has(r.id)))
   const datos = enNomina.map(r => ({ r, lineas: lineasGestoria(r, entries, config, extrasVia) }))
+    .filter(d => !(rect || sel) || d.lineas.length)
   const total = datos.reduce((s, d) => s + d.lineas.reduce((t, l) => t + l.importe, 0), 0)
 
   return createPortal(
@@ -1399,7 +1442,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {}
           </div>
         </div>
         <div className="pr-header__doc">
-          <p className="pr-header__kind">Pedido de nóminas a la gestoría</p>
+          <p className="pr-header__kind">{rect ? 'Rectificación de nóminas' : 'Pedido de nóminas a la gestoría'}</p>
           <p className="pr-header__period">{monthLabel(month)}</p>
         </div>
       </header>
@@ -1407,14 +1450,22 @@ function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {}
       <dl className="pr-meta">
         <div><dt>Para</dt><dd>Gestoría</dd></div>
         <div><dt>Nóminas de</dt><dd>{monthLabel(month)}</dd></div>
-        <div><dt>Referencia</dt><dd>PED-{month}</dd></div>
+        <div><dt>Referencia</dt><dd>{rect ? 'RECT' : 'PED'}-{month}</dd></div>
         <div><dt>Fecha</dt><dd>{today}</dd></div>
       </dl>
 
-      <p className="pr-note">
-        Os pedimos que en las nóminas de {monthLabel(month).toLowerCase()} incluyáis lo siguiente. Todo va a <b>€/hora en bruto</b> y
-        como <b>«Plus Productividad»</b>. Quien no aparece en la tabla lleva su nómina habitual sin cambios.
-      </p>
+      {rect ? (
+        <p className="pr-note">
+          Os pedimos que <b>rectifiquéis las nóminas de {monthLabel(month).toLowerCase()}</b> de las personas siguientes, añadiendo lo que se
+          indica. Todo va a <b>€/hora en bruto</b> y como <b>«Plus Productividad»</b>. El resto de nóminas de {monthLabel(month).toLowerCase()} están bien
+          como nos las mandasteis. Cuando las tengáis, ¿nos reenviáis las nóminas rectificadas y el listado para la remesa? Gracias.
+        </p>
+      ) : (
+        <p className="pr-note">
+          Os pedimos que en las nóminas de {monthLabel(month).toLowerCase()} incluyáis lo siguiente. Todo va a <b>€/hora en bruto</b> y
+          como <b>«Plus Productividad»</b>. Quien no aparece en la tabla lleva su nómina habitual sin cambios.
+        </p>
+      )}
 
       <section className="pr-section">
         <h2 className="pr-title">1. Qué añadir a cada nómina</h2>
@@ -1514,6 +1565,11 @@ export default function PayrollSection() {
   const [showRemesa, setShowRemesa] = useState(false)
   const [showPartial, setShowPartial] = useState(false)
   const [showMover, setShowMover] = useState(false)
+  // 30/11: panel del pedido a la gestoría (a quién incluir y si es rectificación)
+  const [showPedido, setShowPedido] = useState(false)
+  const [pedidoSel, setPedidoSel]   = useState(null)
+  const [pedidoRect, setPedidoRect] = useState(false)
+  useEffect(() => { setPedidoSel(null) }, [month])
   const [showGestoria, setShowGestoria] = useState(false)
   const cardPeople   = sortByType(people.filter(p => p.active || rows.some(r => r.id === p.id)))
   const rowById      = Object.fromEntries(rows.map(r => [r.id, r]))
@@ -1564,7 +1620,7 @@ export default function PayrollSection() {
   }
   function handlePedido() {
     flushSync(() => setDocKind('gestoria'))
-    printReport(`Pedido_gestoria_${month}`)
+    printReport(`${pedidoRect ? 'Rectificación nóminas' : 'Pedido gestoría'} ${monthLabel(month)}`)
   }
 
   async function run(action, okMsg) {
@@ -1684,7 +1740,7 @@ export default function PayrollSection() {
               </button>
             )}
             {data && (
-              <button className="sa-pay-action sa-pay-print" onClick={handlePedido} title="Lo que hay que añadir a cada nómina este mes (horas extra con su motivo y horas fuera de contrato), para mandarlo a la gestoría">
+              <button className="sa-pay-action sa-pay-print" onClick={() => setShowPedido(s => !s)} title="Lo que hay que añadir a cada nómina este mes (horas extra con su motivo y horas fuera de contrato), para mandarlo a la gestoría">
                 📨 Pedido a la gestoría (PDF)
               </button>
             )}
@@ -1713,6 +1769,13 @@ export default function PayrollSection() {
                   month={month} people={people} rows={rows} personal={personal}
                   onDone={async msg => { await refreshAll(); setFeedback(msg); setTimeout(() => setFeedback(''), 4000) }}
                   onClose={() => setShowRemesa(false)}
+                />
+              )}
+              {showPedido && (
+                <PedidoPanel
+                  month={month} rows={rows} entries={entries} config={data.config} extrasVia={data.extras_via || {}} personal={personal}
+                  sel={pedidoSel} setSel={setPedidoSel} rect={pedidoRect} setRect={setPedidoRect}
+                  onPrint={handlePedido} onClose={() => setShowPedido(false)}
                 />
               )}
               {showPartial && (
@@ -1967,7 +2030,7 @@ export default function PayrollSection() {
         />
       )}
       {data && docKind === 'gestoria' && (
-        <GestoriaPedido month={month} rows={rows} entries={entries} config={data.config} personal={personal} extrasVia={data.extras_via || {}} />
+        <GestoriaPedido month={month} rows={rows} entries={entries} config={data.config} personal={personal} extrasVia={data.extras_via || {}} sel={pedidoSel} rect={pedidoRect} />
       )}
     </div>
   )

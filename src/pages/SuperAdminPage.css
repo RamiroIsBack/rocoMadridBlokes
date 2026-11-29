@@ -962,6 +962,10 @@ details[open] .sa-collapsible__arrow {
 .sa-pay-print { margin-right: 8px; }
 .sa-pay-print--main { background: var(--color-accent); border-color: var(--color-accent); color: #1d1d1b; font-weight: 800; box-shadow: 0 2px 8px rgba(208, 156, 1, 0.35); }
 .sa-pay-print--main:hover { background: var(--color-accent-hover, var(--color-accent)); color: #1d1d1b; }
+.sa-pedido { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sa-pedido > li > ul { margin: 2px 0 0 26px; padding: 0; list-style: none; font-size: 0.85rem; }
+.sa-pedido label, .sa-pedido__rect { cursor: pointer; }
+.sa-pedido__rect { display: block; margin: 6px 0 10px; font-size: 0.9rem; }
 .sa-pay-people { margin-bottom: 20px; padding: 14px 16px; }
 .sa-pay-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .sa-pay-chip {
