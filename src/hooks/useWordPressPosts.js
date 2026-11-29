@@ -315,10 +315,12 @@ export function useWordPressPosts() {
                         setLoading(false)
                         return
                     } else {
-                        // No posts in WordPress - fall back to mock
-                        console.log('No WordPress posts found, using mock data')
-                        setCards(MOCK_CARDS)
-                        setDataSource('mock')
+                        // Sin blokes publicados de verdad (p. ej. se retiraron todos antes de una
+                        // compe) — vacío de verdad, nunca los de prueba (Ramiro, 29/11: se le
+                        // enseñaron "El Mono"/"El Laberinto"/etc. al quitar los últimos 3 blokes).
+                        console.log('No WordPress posts found')
+                        setCards([])
+                        setDataSource('empty')
                         setError(null)
                         setLoading(false)
                         return

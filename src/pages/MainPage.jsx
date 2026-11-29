@@ -359,7 +359,7 @@ function MainPage() {
 
         {!loading && !error && filteredCards.length === 0 && (
           <div className="empty-state">
-            <p>No hay problemas en esta categoría todavía.</p>
+            <p>{cards.length === 0 ? 'No hay blokes publicados ahora mismo.' : 'No hay problemas en esta categoría todavía.'}</p>
           </div>
         )}
 
