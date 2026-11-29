@@ -3645,6 +3645,7 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
           block={blocks.find(b => b.id === editingBlockId)}
           config={config} holdsets={holdsets} holdsetsError={holdsetsError} workers={workers || []} blocks={blocks}
           workerId={workerId}
+          maxUploadMb={comp.maxUploadMb}
           onCreateHoldset={crearHoldset}
           onClose={() => setEditingBlockId(null)}
           onSaved={patch => { setBlocks(cur => cur.map(b => b.id === editingBlockId ? { ...b, ...patch } : b)) }}
@@ -3728,7 +3729,7 @@ function describeCambioFicha(campo, antes, despues, holdsets) {
 // Ficha de un bloque de compe: subzona, color, presas, volúmenes, equipador, foto (subida
 // desde el móvil) y probado sí/no — Álvaro la rellena tocando una burbuja del mapa (Ramiro,
 // 1/11 17:20).
-function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, blocks, workerId, onCreateHoldset, onClose, onSaved, onSwapped }) {
+function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, blocks, workerId, onCreateHoldset, onClose, onSaved, onSwapped, maxUploadMb }) {
   const showToast = useToast()
   const [fijado, setFijado] = useState(false)
   const [swapping, setSwapping] = useState(false)
@@ -3901,9 +3902,21 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
     } catch (e) { window.alert(e.message) } finally { setSwapping(false); setCambiandoNumero(false) }
   }
 
+  // 29/11 (urgente, Ramiro): avisar ANTES de subir (sobre todo para el vídeo, que puede pesar
+  // bastante más que una foto) en vez de esperar a que el servidor lo rechace — maxUploadMb
+  // viene de verdad del servidor (wp_max_upload_size), no es un número inventado.
+  const demasiadoGrande = file => {
+    if (!maxUploadMb || !file) return false
+    const fileMb = file.size / 1048576
+    if (fileMb <= maxUploadMb) return false
+    window.alert(`El fichero pesa ${fileMb.toFixed(1)} MB y el límite de este servidor es ${maxUploadMb} MB — comprímelo (sobre todo si es vídeo) o pide a cowork que suba el límite del servidor.`)
+    return true
+  }
+
   const uploadPhoto = async e => {
     const file = e.target.files?.[0]
     if (!file) return
+    if (demasiadoGrande(file)) { e.target.value = ''; return }
     setUploading(true)
     try {
       const formData = new FormData()
@@ -3943,6 +3956,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
   const uploadMedia = (ruta, setUrl, setSubiendo) => async e => {
     const file = e.target.files?.[0]
     if (!file) return
+    if (demasiadoGrande(file)) { e.target.value = ''; return }
     setSubiendo(true)
     try {
       const formData = new FormData()
@@ -4193,7 +4207,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
             )}
           </>
         )}
-        <input type="file" accept="image/*" capture="environment" onChange={uploadPhoto} disabled={uploading || saving} />
+        <input type="file" accept="image/*" onChange={uploadPhoto} disabled={uploading || saving} />
         {uploading && <span className="org__hint">Subiendo...</span>}
       </div>
       {/* 29/11, punto 3: foto con la ruta marcada y vídeo — el público solo ve el número
@@ -4216,11 +4230,12 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
             )}
           </>
         )}
-        <input type="file" accept="image/*" capture="environment" onChange={uploadPhotoRuta} disabled={uploadingRuta || saving} />
+        <input type="file" accept="image/*" onChange={uploadPhotoRuta} disabled={uploadingRuta || saving} />
         {uploadingRuta && <span className="org__hint">Subiendo...</span>}
       </div>
       <div className="org__add-row">
         <label>Vídeo</label>
+        {maxUploadMb && <span className="org__hint">Máx. {maxUploadMb} MB (límite de este servidor)</span>}
         {videoUrl && (
           <>
             <video src={videoUrl} controls className="org__comp-block-photo" />
@@ -4236,7 +4251,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
             )}
           </>
         )}
-        <input type="file" accept="video/*" capture="environment" onChange={uploadVideo} disabled={uploadingVideo || saving} />
+        <input type="file" accept="video/*" onChange={uploadVideo} disabled={uploadingVideo || saving} />
         {uploadingVideo && <span className="org__hint">Subiendo...</span>}
       </div>
       <label className="org__add-row org__add-row--check">

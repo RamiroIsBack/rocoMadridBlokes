@@ -23211,6 +23211,10 @@ function progreso_equip_get_competition_detail($request) {
             'status' => $b['status'],
         );
     }, $blocks);
+    // 29/11 (urgente, Ramiro): límite real de subida de este servidor (el menor entre
+    // upload_max_filesize y post_max_size, que es lo que de verdad deja pasar PHP) — para el
+    // aviso de "vídeo demasiado grande" en la ficha del bloque, en vez de adivinar un número.
+    $data['maxUploadMb'] = round(wp_max_upload_size() / 1048576, 1);
     return rest_ensure_response(array('success' => true, 'data' => $data));
 }
 
@@ -23622,6 +23626,24 @@ function progreso_equip_delete_comp_block($request) {
 // POST /equipacion/comp-blocks/{id}/photo — sube la foto del bloque desde el móvil (Álvaro no
 // va a usar la API para pegar una URL, Ramiro 1/11 17:20). Misma mecánica que el avatar del
 // perfil (`blokes_api_upload_avatar`): `media_handle_upload` a la mediateca de WordPress.
+// 29/11 (urgente, Ramiro): aviso claro si el fichero supera el límite de subida del
+// servidor (el menor entre upload_max_filesize y post_max_size, que es lo que de verdad
+// deja pasar PHP), antes de intentar media_handle_upload() — importante sobre todo para
+// el vídeo, que puede pesar bastante más que una foto.
+function progreso_equip_validar_tamano_subida($file) {
+    $max = wp_max_upload_size();
+    if ($file['size'] > $max) {
+        $max_mb = round($max / 1048576, 1);
+        $file_mb = round($file['size'] / 1048576, 1);
+        return new WP_Error(
+            'file_too_big',
+            "El fichero pesa {$file_mb} MB y el límite de este servidor es {$max_mb} MB — comprímelo (sobre todo si es vídeo) o pide a cowork que suba el límite del servidor.",
+            array('status' => 413)
+        );
+    }
+    return true;
+}
+
 function progreso_equip_upload_comp_block_photo($request) {
     global $wpdb;
     $id = intval($request['id']);
@@ -23630,6 +23652,8 @@ function progreso_equip_upload_comp_block_photo($request) {
 
     $files = $request->get_file_params();
     if (empty($files['file'])) return new WP_Error('no_file', 'Falta el fichero.', array('status' => 400));
+    $validacion = progreso_equip_validar_tamano_subida($files['file']);
+    if (is_wp_error($validacion)) return $validacion;
     require_once ABSPATH . 'wp-admin/includes/file.php';
     require_once ABSPATH . 'wp-admin/includes/media.php';
     require_once ABSPATH . 'wp-admin/includes/image.php';
@@ -23664,6 +23688,8 @@ function progreso_equip_upload_comp_block_media($request, $columna_url, $columna
 
     $files = $request->get_file_params();
     if (empty($files['file'])) return new WP_Error('no_file', 'Falta el fichero.', array('status' => 400));
+    $validacion = progreso_equip_validar_tamano_subida($files['file']);
+    if (is_wp_error($validacion)) return $validacion;
     require_once ABSPATH . 'wp-admin/includes/file.php';
     require_once ABSPATH . 'wp-admin/includes/media.php';
     require_once ABSPATH . 'wp-admin/includes/image.php';
