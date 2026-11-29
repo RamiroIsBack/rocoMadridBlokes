@@ -24,7 +24,7 @@ export default function GestoriaReview({ month, people, personal, config, guarda
     try {
       const r = await parseNominasGestoriaPdf(f)
       setResult(r)
-      setLines(emparejarGestoria(r.lineas, people, personal))
+      setLines(emparejarGestoria(r.lineas, people, personal, enNomina))
     } catch (err) { setError(err.message) } finally { setBusy(false) }
   }
 

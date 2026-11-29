@@ -743,18 +743,23 @@ function PersonPayments({ row, month, busy, run, onToggleNomina, extrasVia = {} 
                 allPaid ? `✓ ${row.name}: extras pendientes` : `✓ ${row.name}: extras pagados`,
               )}
             >{allPaid ? 'Pagado' : row.partial_extras > 0 ? `Parcial · falta ${fmtEur(row.extras_outstanding)}` : 'Pendiente'}</button>
-            {/* 29/11: si la gestoría no las mete en la nómina, este mes se pagan aparte */}
-            {row.pay_mode === 'nomina' && row.cash_total == null && (
-              <select
-                className="sa-pay-input sa-pay-mode" disabled={busy} value={extrasVia[row.id] || ''}
-                title="Por dónde se pagan las horas extra de este mes"
-                onChange={e => run(() => setPayrollExtrasVia(month, row.id, e.target.value), `✓ ${row.name}: horas extra ${e.target.value ? `por ${e.target.value}` : 'en la nómina'}`)}
-              >
-                <option value="">van en la nómina</option>
-                <option value="transferencia">🏦 aparte, por transferencia</option>
-                <option value="efectivo">💶 aparte, en efectivo</option>
-              </select>
-            )}
+          </div>
+        )}
+        {/* 29/11: si la gestoría no mete en la nómina las horas extra ni las de fuera de contrato, este mes se pagan aparte */}
+        {row.pay_mode === 'nomina' && row.cash_total == null && (hasHours || (row.contract_extra || 0) > 0.005) && (
+          <div>
+            <span className="sa-pay-person-pay__label">
+              {[(row.contract_extra || 0) > 0.005 ? `Fuera de contrato ${fmtEur(row.contract_extra)}` : '', hasHours ? 'horas extra' : ''].filter(Boolean).join(' y ')}
+            </span>
+            <select
+              className="sa-pay-input sa-pay-mode" disabled={busy} value={extrasVia[row.id] || ''}
+              title="Por dónde se pagan este mes las horas extra y las de fuera de contrato"
+              onChange={e => run(() => setPayrollExtrasVia(month, row.id, e.target.value), `✓ ${row.name}: ${e.target.value ? `aparte, por ${e.target.value}` : 'en la nómina'}`)}
+            >
+              <option value="">van en la nómina</option>
+              <option value="transferencia">🏦 aparte, por transferencia</option>
+              <option value="efectivo">💶 aparte, en efectivo</option>
+            </select>
           </div>
         )}
         {row.cash_total != null && (
@@ -1001,14 +1006,18 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {} }) {
       const nom = r.absent ? 'sin asistencia' : `nómina ${fmtEur((r.base || 0) - (r.contract_extra || 0))}`
       const fuera = r.contract_extra ? ` + fuera de contrato ${fmtEur(r.contract_extra)}` : ''
       const mixto = r.cash_total != null
-      // 29/11: horas extra aparte este mes (la gestoría no las mete): la remesa lleva solo la nómina
-      const aparte = !mixto && r.extras > 0.005 && extrasVia[r.id]
+      // 29/11: horas extra y horas fuera de contrato aparte este mes (la gestoría no las mete):
+      // la remesa lleva solo la nómina del recibo y lo demás va por transferencia o en efectivo
+      const ce = r.contract_extra || 0
+      const aparte = !mixto && (r.extras > 0.005 || ce > 0.005) && extrasVia[r.id]
       // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo
-      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : aparte ? (r.base || 0) : r.total
-      const pendBanco = mixto || aparte ? (r.nomina_outstanding || 0) : (r.outstanding || 0)
-      remesa.push({ r, desc: `${nom}${fuera}${(mixto && !r.extras_in_bank) || aparte ? '' : extrasTxt(r)}${menos}`, importe: porBanco, falta: pendBanco, gest: gest ? gest[r.id] : undefined, pagadoEl: r.payment?.date })
+      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : aparte ? (r.base || 0) - ce : r.total
+      const pendBanco = mixto ? (r.nomina_outstanding || 0) : aparte ? Math.max(0, (r.nomina_outstanding || 0) - ce) : (r.outstanding || 0)
+      remesa.push({ r, desc: `${nom}${aparte ? '' : fuera}${(mixto && !r.extras_in_bank) || aparte ? '' : extrasTxt(r)}${menos}`, importe: porBanco, falta: pendBanco, gest: gest ? gest[r.id] : undefined, pagadoEl: r.payment?.date })
       if (aparte) {
-        ;(aparte === 'efectivo' ? efect : transf).push({ r, desc: `${extrasTxt(r).replace(/^ \+ /, '')} (aparte de la nómina: la gestoría no las incluye)`, importe: r.extras, falta: r.extras_outstanding ?? r.extras })
+        const partes = [ce > 0.005 ? `fuera de contrato ${fmtEur(ce)}` : '', extrasTxt(r).replace(/^ \+ /, '')].filter(Boolean).join(' + ')
+        const faltaAparte = ((r.nomina_outstanding || 0) - pendBanco) + (r.extras_outstanding ?? r.extras)
+        ;(aparte === 'efectivo' ? efect : transf).push({ r, desc: `${partes} (aparte de la nómina: la gestoría no lo incluye)`, importe: ce + r.extras, falta: faltaAparte })
       }
       if (mixto) {
         const ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
@@ -1307,7 +1316,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
 // variaciones después. Quien cobra por transferencia no aparece.
 function lineasGestoria(r, entries, config, extrasVia = {}) {
   const lineas = []
-  if ((r.contract_extra || 0) > 0.01) {
+  if ((r.contract_extra || 0) > 0.01 && !extrasVia[r.id]) {
     const w = parseFloat(config?.weekly_hours?.[r.id]) || 0
     const c = parseFloat(config?.contract_hours?.[r.id]) || 0
     lineas.push({
