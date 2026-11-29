@@ -105,6 +105,22 @@ function ColeccionModoCompe({ estado }) {
   // verdad (reintenta con el mismo resultadoElegido). `busy` evita doble envío.
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   const [busy, setBusy] = useState(false)
+  // 29/11 19:48 (Ramiro): las tarjetas de la compe llevan los mismos botones ✓/★ que un bloke
+  // normal. ✓ marcado = ya apuntado (top o bonus) — igual que CompePage.jsx, "mis resultados" de
+  // esta compe (no aplica en tablet: ahí no hay "yo", cada toque pregunta quién es primero).
+  // ★ valora el bloque — mismo useCompletions/rateBloke que una colección normal; la estrella ya
+  // queda puesta en el bloke al pasar a la colección de verdad.
+  const { myRatings, rateBloke } = useCompletions()
+  const [misResultados, setMisResultados] = useState({})
+  useEffect(() => {
+    if (isTablet || !window.blokesSiteData?.isLoggedIn || !estado?.competitionId) return
+    fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/mis-resultados?competitionId=${estado.competitionId}`, {
+      credentials: 'include', headers: getAuthHeadersCompe(),
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then(j => setMisResultados(j?.data || {}))
+      .catch(() => {})
+  }, [isTablet, estado?.competitionId])
 
   const tocar = useCallback((e, b) => {
     e.preventDefault()
@@ -132,6 +148,11 @@ function ColeccionModoCompe({ estado }) {
     setBusy(true)
     try {
       const r = await apuntarCompeParaIdentidad(p.bloque.compBlockId, p.identity, resultado, categoria)
+      // Sin tablet, tocar() siempre apunta a "uno mismo" (nunca pasa por el picker) — así que
+      // esto es siempre "mi" resultado, seguro de reflejar en el botón ✓ de la tarjeta.
+      if (p.identity.kind === 'self') {
+        setMisResultados(prev => ({ ...prev, [p.bloque.compBlockId]: { top: resultado === 'top', zona: true } }))
+      }
       setPidiendoResultado(null)
       setCelebration({ nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0 })
     } catch (e) {
@@ -149,7 +170,12 @@ function ColeccionModoCompe({ estado }) {
     const p = pidiendoResultado
     if (!p) return
     setBusy(true)
-    try { await apuntarCompeParaIdentidad(p.bloque.compBlockId, p.identity, 'ninguno') } catch (e) { console.error(e) }
+    try {
+      await apuntarCompeParaIdentidad(p.bloque.compBlockId, p.identity, 'ninguno')
+      if (p.identity.kind === 'self') {
+        setMisResultados(prev => { const next = { ...prev }; delete next[p.bloque.compBlockId]; return next })
+      }
+    } catch (e) { console.error(e) }
     finally { setBusy(false); setPidiendoResultado(null) }
   }, [pidiendoResultado])
 
@@ -190,12 +216,18 @@ function ColeccionModoCompe({ estado }) {
           numero={pidiendoResultado.bloque.numero}
           nombre={pidiendoResultado.identity.name}
           mostrarCategoria={pidiendoResultado.mostrarCategoria}
-          resultadoActual={null}
+          resultadoActual={
+            pidiendoResultado.identity.kind === 'self'
+              ? (misResultados[pidiendoResultado.bloque.compBlockId]?.top ? 'top' : misResultados[pidiendoResultado.bloque.compBlockId]?.zona ? 'bonus' : null)
+              : null
+          }
           onElegirResultado={elegirResultado}
           onElegirCategoria={elegirCategoria}
           onQuitar={quitarResultado}
           onCerrar={cerrarSinApuntar}
           busy={busy}
+          starActive={!isTablet && !!(pidiendoResultado.bloque.blokePostId && myRatings[String(pidiendoResultado.bloque.blokePostId)])}
+          onToggleStar={!isTablet && pidiendoResultado.bloque.blokePostId ? () => rateBloke(pidiendoResultado.bloque.blokePostId, 'star_1') : undefined}
         />
       )}
       <div className="cards-grid compe-cards-grid">
@@ -203,6 +235,10 @@ function ColeccionModoCompe({ estado }) {
           // Nunca dar por hecho que son 16 — Ramiro, 11/11 05:01: tiene que poder añadir
           // bloques (17, 18...) sin que la escala de color se quede corta.
           const color = colorPorNumeroBloque(b.numero, estado.bloques.length)
+          const miResultado = misResultados[b.compBlockId]
+          const topActivo = !!miResultado?.top
+          const bonusActivo = !!miResultado && !miResultado.top
+          const starActivo = !isTablet && !!(b.blokePostId && myRatings[String(b.blokePostId)])
           return (
             <a
               key={b.compBlockId}
@@ -218,6 +254,32 @@ function ColeccionModoCompe({ estado }) {
               >
                 {b.sala ? `${b.sala} · zona ${b.subzona}` : 'Zona por confirmar'}
               </span>
+              {/* 29/11 19:48 (Ramiro): mismos botones ✓/★ que una tarjeta de bloke normal, en el
+                  mismo sitio y aspecto — ✓ abre el mismo diálogo que tocar la tarjeta (marcado si
+                  ya hay top/bonus apuntado); ★ valora, igual que en Apuntar (no en tablet: ahí no
+                  hay "yo"). */}
+              <div className="compe-card__acciones" onClick={e => e.stopPropagation()}>
+                {!isTablet && (
+                  <button
+                    type="button"
+                    className={`event-card__rating-btn event-card__rating-btn--star${starActivo ? ' event-card__rating-btn--active' : ''}`}
+                    onClick={e => { e.preventDefault(); if (!starActivo && b.blokePostId) rateBloke(b.blokePostId, 'star_1') }}
+                    title="¡Blokazo!"
+                    aria-label="¡Blokazo!"
+                  >
+                    <span className={`event-card__rating-emoji${!starActivo ? ' event-card__rating-emoji--inactive' : ''}`}>⭐</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`event-card__done-btn${(topActivo || bonusActivo) ? ' event-card__done-btn--active' : ''}`}
+                  onClick={e => tocar(e, b)}
+                  title={topActivo ? 'Top apuntado' : bonusActivo ? 'Bonus apuntado' : 'Apunta tu Top o Bonus'}
+                  aria-label={topActivo ? 'Top apuntado' : bonusActivo ? 'Bonus apuntado' : 'Apunta tu Top o Bonus'}
+                >
+                  ✓
+                </button>
+              </div>
             </a>
           )
         })}

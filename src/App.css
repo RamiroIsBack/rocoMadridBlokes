@@ -919,6 +919,15 @@
   font-size: clamp(0.75rem, 11cqw, 1.6rem);
   font-weight: 700; text-align: center; line-height: 1.15; padding: 0 6%;
 }
+/* 29/11 19:48 (Ramiro): botones ✓/★ de la tarjeta, mismo sitio y aspecto que en un bloke
+   normal (.event-card__rating-btn/.event-card__done-btn, reutilizadas tal cual). */
+.compe-card__acciones {
+  display: flex; align-items: center; gap: 10%; margin-top: 2%;
+}
+.compe-card__acciones .event-card__rating-btn,
+.compe-card__acciones .event-card__done-btn {
+  width: clamp(28px, 13cqw, 44px); height: clamp(28px, 13cqw, 44px);
+}
 /* Navegadores sin container queries: se queda en el tamaño mínimo del clamp (legible, aunque
    no llene la tarjeta) en vez de romperse — degradación aceptable. */
 
