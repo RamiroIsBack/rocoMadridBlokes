@@ -1416,6 +1416,7 @@ details[open] .sa-collapsible__arrow {
 .pr-grupo { margin: 0 0 12px; break-inside: avoid; }
 .pr-subtitle { font-size: 10pt; font-weight: 700; margin: 10px 0 2px; }
 .pr-muted { color: var(--pr-muted); font-size: 8.5pt; margin: 0 0 4px; }
+.pr-warn, .pr-warn td { color: #b91c1c; font-weight: 700; }
 .pr-list { margin: 4px 0 0 16px; padding: 0; }
 .pr-list li { margin-bottom: 3px; }
 .pr-subtotal td { background: var(--pr-soft); font-size: 9pt; }

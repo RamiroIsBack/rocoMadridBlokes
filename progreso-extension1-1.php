@@ -19238,6 +19238,11 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_save_config',
         'permission_callback' => $socio_perm,
     ));
+    register_rest_route('superadmin/v1', '/payroll-gestoria', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_save_gestoria',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-payments/import', array(
         'methods'             => 'POST',
         'callback'            => 'payroll_import_payments',
@@ -20063,6 +20068,7 @@ function payroll_get($request) {
             'people'   => $people,
             'config'   => payroll_config_response($base, $rates),
             'personal' => (object) payroll_get_personal(),
+            'gestoria' => payroll_get_gestoria()[$month] ?? null,
         )
     ));
 }
@@ -20174,7 +20180,40 @@ function payroll_config_response($base, $rates) {
         'weekly_hours'   => (object) payroll_get_weekly_hours(),
         'pay_mode'       => (object) payroll_get_pay_modes(),
         'contract_hours' => (object) payroll_get_contract_hours(),
+        'pay_channel'    => (object) payroll_get_pay_channels(),
     );
+}
+
+// 27/11: quien cobra «por horas» o «fijo» puede cobrar en EFECTIVO en vez de por transferencia
+// (p. ej. Sunny). { id: 'efectivo' } — sin poner = transferencia. Solo cambia el informe.
+function payroll_get_pay_channels() {
+    $stored = get_option('blokes_payroll_pay_channel', array());
+    return is_array($stored) ? $stored : array();
+}
+
+// 27/11: lo que dice la gestoría que va a pagar a cada uno (líquido) en el mes, guardado desde
+// «Revisar nóminas de la gestoría» → «Añadir al informe». Solo nombre→importe (nada de NIF/IBAN).
+// { 'AAAA-MM': { amounts: { id: importe }, saved_at, saved_by } }
+function payroll_get_gestoria() {
+    $stored = get_option('blokes_payroll_gestoria', array());
+    return is_array($stored) ? $stored : array();
+}
+function payroll_save_gestoria($request) {
+    $body  = $request->get_json_params();
+    $month = sanitize_text_field($body['month'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    $people  = overtime_get_people();
+    $amounts = array();
+    foreach ((is_array($body['amounts'] ?? null) ? $body['amounts'] : array()) as $id => $v) {
+        $id = sanitize_title($id);
+        if (overtime_person_index($people, $id) < 0) continue;
+        $amounts[$id] = round((float) $v, 2);
+    }
+    $all = payroll_get_gestoria();
+    if ($amounts) $all[$month] = array('amounts' => $amounts, 'saved_at' => current_time('mysql'), 'saved_by' => activities_who());
+    else unset($all[$month]);
+    update_option('blokes_payroll_gestoria', $all, false);
+    return rest_ensure_response(array('success' => true, 'gestoria' => $all[$month] ?? null));
 }
 
 // ── Pago mixto banco + efectivo ──
@@ -20354,6 +20393,16 @@ function payroll_save_config($request) {
             else unset($modes[$id]);
         }
         update_option('blokes_payroll_pay_mode', $modes, false);
+    }
+    if (isset($body['pay_channel']) && is_array($body['pay_channel'])) {
+        $ch = payroll_get_pay_channels();
+        foreach ($body['pay_channel'] as $id => $v) {
+            $id = sanitize_title($id);
+            if (overtime_person_index($people, $id) < 0) continue;
+            if ($v === 'efectivo') $ch[$id] = 'efectivo';
+            else unset($ch[$id]);
+        }
+        update_option('blokes_payroll_pay_channel', $ch, false);
     }
     if (isset($body['weekly_hours'])) {
         update_option('blokes_payroll_weekly_hours', $merge(payroll_get_weekly_hours(), $body['weekly_hours']), false);

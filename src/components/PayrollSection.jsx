@@ -338,6 +338,7 @@ function PayrollConfig({ people, config, onSaved }) {
     cash: cfg.cash_total?.[p.id] ?? '',
     hours: cfg.weekly_hours?.[p.id] ?? '',
     mode: payModeDe(p, cfg),
+    via: cfg.pay_channel?.[p.id] === 'efectivo' ? 'efectivo' : 'transferencia',
     contract: cfg.contract_hours?.[p.id] ?? '',
   }]))
   const horario = useHorasHorario()
@@ -380,8 +381,10 @@ function PayrollConfig({ people, config, onSaved }) {
       const hours = {}
       const modes = {}
       const contract = {}
+      const channel = {}
       for (const p of active) {
         const mode = form[p.id]?.mode
+        channel[p.id] = mode !== 'nomina' && form[p.id]?.via === 'efectivo' ? 'efectivo' : ''
         // Por horas: la base la calcula el servidor; no se toca lo que hubiera guardado
         if (hasBase(p.type) && mode !== 'horas') base[p.id] = form[p.id]?.base ?? ''
         if (hasBase(p.type)) cash[p.id] = mode === 'nomina' ? (form[p.id]?.cash ?? '') : ''
@@ -391,7 +394,7 @@ function PayrollConfig({ people, config, onSaved }) {
         modes[p.id] = mode
         contract[p.id] = mode === 'nomina' ? (form[p.id]?.contract ?? '') : ''
       }
-      const saved = await savePayrollConfig({ base, rates, notes, cash_total: cash, weekly_hours: hours, pay_mode: modes, contract_hours: contract })
+      const saved = await savePayrollConfig({ base, rates, notes, cash_total: cash, weekly_hours: hours, pay_mode: modes, contract_hours: contract, pay_channel: channel })
       setForm(toForm(saved))
       setFeedback('✓ Guardado')
       onSaved()
@@ -411,8 +414,8 @@ function PayrollConfig({ people, config, onSaved }) {
       <p className="sa-pay-note">
         <b>Cómo cobra</b> cada persona: <b>Nómina</b> (va en la nómina de la gestoría: pon el neto del recibo; las horas extra
         van dentro de la nómina y, si das las «h/sem de contrato», las horas pactadas que pasen del contrato se suman solas
-        cada mes a su €/h); <b>Por horas</b> (transferencia: la web calcula horas/sem × €/h × 4); <b>Fijo</b> (transferencia
-        por un importe acordado). «Total pactado» solo en nómina, para quien cobra parte en efectivo: el efectivo es lo que
+        cada mes a su €/h); <b>Por horas</b> (la web calcula horas/sem × €/h × 4); <b>Fijo</b> (un importe acordado).
+        Por horas y fijo se pagan por transferencia o en efectivo (elígelo debajo). «Total pactado» solo en nómina, para quien cobra parte en efectivo: el efectivo es lo que
         falta hasta ese total. Al marcar horas como pagadas se guarda el €/h de ese momento, así que cambiarlo no altera lo ya pagado.
       </p>
       <AltaPersona onChanged={onSaved} />
@@ -442,6 +445,13 @@ function PayrollConfig({ people, config, onSaved }) {
                   <select className="sa-pay-input sa-pay-mode" value={form[p.id]?.mode || 'horas'} onChange={e => set(p.id, 'mode', e.target.value)}>
                     {PAY_MODES.filter(m => hasBase(p.type) || m.id === 'horas').map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
                   </select>
+                  {/* 27/11: por horas o fijo, ¿por transferencia o en efectivo? */}
+                  {form[p.id]?.mode !== 'nomina' && (
+                    <select className="sa-pay-input sa-pay-mode" value={form[p.id]?.via || 'transferencia'} onChange={e => set(p.id, 'via', e.target.value)} title="Cómo se le paga">
+                      <option value="transferencia">🏦 transferencia</option>
+                      <option value="efectivo">💶 efectivo</option>
+                    </select>
+                  )}
                 </td>
                 <td className="sa-pay-num">
                   {form[p.id]?.mode === 'horas'
@@ -580,6 +590,10 @@ const fmtPersonal = (field, value) =>
 function PersonCards({ people, selected, onSelect }) {
   return (
     <div className="sa-pay-chips">
+      {/* 27/11: «Todos» vuelve a ver a todo el mundo junto sin salir de la página */}
+      <button className={`sa-pay-chip${!selected ? ' sa-pay-chip--active' : ''}`} onClick={() => onSelect(null)} aria-pressed={!selected}>
+        Todos
+      </button>
       {people.map(p => {
         const isSel = selected === p.id
         return (
@@ -786,6 +800,51 @@ function reportRef(month, person) {
   return `NOM-${month}-${person ? person.id.toUpperCase() : 'GENERAL'}`
 }
 
+// 27/11: «Ya pagado y lo que falta»: por persona, lo que se le ha pagado este mes (remesa, Bizum,
+// transferencias, efectivo) y lo que queda, con la vía por la que se le paga lo que falta.
+function PagadoYPendiente({ rows, enEfectivo, efectivoDe }) {
+  const filas = rows.filter(r => r.total > 0.01).map(r => {
+    const hechos = []
+    if (r.payment?.amount != null) hechos.push({ icon: '🏦', label: 'remesa', amount: r.payment.amount, date: r.payment.date })
+    else if (r.payment) hechos.push({ icon: '✓', label: 'nómina marcada', amount: null, date: r.payment.date })
+    ;(r.partials || []).forEach(x => hechos.push({ icon: formaPago(x.method).icon, label: formaPago(x.method).label, amount: x.amount, date: x.date }))
+    if (r.cash_paid) hechos.push({ icon: '💶', label: 'efectivo pactado', amount: r.cash_paid.amount, date: r.cash_paid.date })
+    const pendiente = Math.max(0, r.outstanding || 0)
+    let via = 'transferencia'
+    if (r.pay_mode === 'nomina') via = r.payment ? (r.cash_total != null ? 'efectivo' : 'efectivo / transferencia') : (efectivoDe(r) > 0 ? 'remesa + efectivo' : 'remesa')
+    else if (enEfectivo(r)) via = 'efectivo'
+    return { r, hechos, pendiente, via }
+  })
+  const totalPend = filas.reduce((s, f) => s + f.pendiente, 0)
+  const totalPag  = filas.reduce((s, f) => s + Math.max(0, f.r.total - f.pendiente), 0)
+  return (
+    <>
+      <h2 className="pr-title">3. Ya pagado y lo que falta</h2>
+      <table className="pr-table">
+        <thead>
+          <tr><th>Persona</th><th className="num">Total</th><th>Ya pagado</th><th className="num">Falta</th><th>Lo que falta, por</th></tr>
+        </thead>
+        <tbody>
+          {filas.map(({ r, hechos, pendiente, via }) => (
+            <tr key={r.id}>
+              <td className="nowrap">{r.name}</td>
+              <td className="num">{fmtEur(r.total)}</td>
+              <td>{hechos.length ? hechos.map((h, i) => (
+                <span key={i} className="nowrap">{i > 0 && ' · '}{h.icon} {h.amount != null ? fmtEur(h.amount) : ''} {h.label}{h.date ? ` ${fmtDate(h.date).slice(0, 5)}` : ''}</span>
+              )) : <span className="pr-muted">—</span>}</td>
+              <td className="num">{pendiente > 0.01 ? <strong>{fmtEur(pendiente)}</strong> : '✓'}</td>
+              <td>{pendiente > 0.01 ? via : ''}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr><td>Total</td><td className="num">{fmtEur(totalPag + totalPend)}</td><td>pagado {fmtEur(totalPag)}</td><td className="num">{fmtEur(totalPend)}</td><td /></tr>
+        </tfoot>
+      </table>
+    </>
+  )
+}
+
 // Informe del mes (general): todos agrupados por cómo cobran, con el cálculo de cada importe, y
 // al final cuánto sale por remesa (nóminas), por transferencias y en efectivo.
 const GRUPOS_COBRO = [
@@ -794,21 +853,29 @@ const GRUPOS_COBRO = [
   { id: 'fijo',   title: 'Por transferencia · importe fijo', desc: 'Importe acordado + horas extra.' },
 ]
 
-function InformePorFormaDeCobro({ rows, config }) {
+function InformePorFormaDeCobro({ rows, config, gestoria }) {
   const efectivoDe = r => r.cash_total != null ? (r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)) : 0
+  // 27/11: quien cobra por horas o fijo puede cobrar en efectivo (Configuración › Cómo cobra)
+  const enEfectivo = r => r.pay_mode !== 'nomina' && config?.pay_channel?.[r.id] === 'efectivo'
   const vias = { remesa: 0, transferencia: 0, efectivo: 0 }
   rows.forEach(r => {
     const ef = efectivoDe(r)
     vias.efectivo += ef
     if (r.pay_mode === 'nomina') vias.remesa += Math.max(0, r.total - ef)
+    else if (enEfectivo(r)) vias.efectivo += r.total
     else vias.transferencia += r.total
   })
+  // 27/11: lo que dice la gestoría (guardado desde «Revisar nóminas de la gestoría»)
+  const gest = gestoria?.amounts || null
+  const enNomina = rows.filter(r => r.pay_mode === 'nomina')
+  const remesaGestoria = gest ? enNomina.reduce((s, r) => s + (gest[r.id] || 0), 0) : null
   const calculo = r => {
+    const via = enEfectivo(r) ? ' · en efectivo' : ''
     if (r.pay_mode === 'horas') {
       const w = parseFloat(config?.weekly_hours?.[r.id]) || 0
-      return w && r.rate != null ? `${fmtHours(w)} h × ${fmtEur(r.rate)} × 4` : 'sin horas pactadas'
+      return (w && r.rate != null ? `${fmtHours(w)} h × ${fmtEur(r.rate)} × 4` : 'sin horas pactadas') + via
     }
-    if (r.pay_mode === 'fijo') return 'acuerdo'
+    if (r.pay_mode === 'fijo') return 'acuerdo' + via
     const partes = []
     if (r.cash_total != null) partes.push(`banco ${fmtEur(Math.max(0, r.total - efectivoDe(r)))} + efectivo ${fmtEur(efectivoDe(r))} (total pactado ${fmtEur(r.cash_total)})`)
     if (r.absent) partes.push('sin asistencia')
@@ -835,21 +902,30 @@ function InformePorFormaDeCobro({ rows, config }) {
                   <th className="num">Horas extra</th>
                   <th className="num">Extras</th>
                   <th className="num">Total</th>
+                  {g.id === 'nomina' && gest && <th className="num">Gestoría</th>}
+                  {g.id === 'nomina' && gest && <th className="num">Dif.</th>}
                   <th>Cálculo / cómo se paga</th>
                 </tr>
               </thead>
               <tbody>
-                {lista.map(r => (
-                  <tr key={r.id}>
-                    <td className="nowrap">{r.name}{r.type !== 'profesor' && <span className="pr-tag">{typeLabel(r.type)}</span>}</td>
-                    <td className="num">{r.base == null ? '—' : fmtEur(r.base - (r.contract_extra || 0))}</td>
-                    {g.id === 'nomina' && <td className="num">{r.contract_extra ? fmtEur(r.contract_extra) : '—'}</td>}
-                    <td className="num">{r.hours ? fmtHours(r.hours) : '—'}</td>
-                    <td className="num">{r.extras ? fmtEur(r.extras) : '—'}</td>
-                    <td className="num"><strong>{fmtEur(r.total)}</strong></td>
-                    <td>{calculo(r)}</td>
-                  </tr>
-                ))}
+                {lista.map(r => {
+                  // Lo que debería ir por banco (sin el efectivo del pago mixto) frente a lo de la gestoría
+                  const porBanco = Math.max(0, r.total - efectivoDe(r))
+                  const dif = gest && gest[r.id] != null ? Math.round((gest[r.id] - porBanco) * 100) / 100 : null
+                  return (
+                    <tr key={r.id}>
+                      <td className="nowrap">{r.name}{r.type !== 'profesor' && <span className="pr-tag">{typeLabel(r.type)}</span>}</td>
+                      <td className="num">{r.base == null ? '—' : fmtEur(r.base - (r.contract_extra || 0))}</td>
+                      {g.id === 'nomina' && <td className="num">{r.contract_extra ? fmtEur(r.contract_extra) : '—'}</td>}
+                      <td className="num">{r.hours ? fmtHours(r.hours) : '—'}</td>
+                      <td className="num">{r.extras ? fmtEur(r.extras) : '—'}</td>
+                      <td className="num"><strong>{fmtEur(r.total)}</strong></td>
+                      {g.id === 'nomina' && gest && <td className="num">{gest[r.id] != null ? fmtEur(gest[r.id]) : 'no está'}</td>}
+                      {g.id === 'nomina' && gest && <td className={`num${dif != null && Math.abs(dif) > 0.01 ? ' pr-warn' : ''}`}>{dif == null ? '—' : Math.abs(dif) <= 0.01 ? '✓' : `${dif > 0 ? '+' : ''}${fmtEur(dif)}`}</td>}
+                      <td>{calculo(r)}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -859,7 +935,15 @@ function InformePorFormaDeCobro({ rows, config }) {
       <h2 className="pr-title">2. Cuánto sale por cada vía</h2>
       <table className="pr-table pr-vias">
         <tbody>
-          <tr><td>Remesa de nóminas (gestoría, por banco)</td><td className="num">{fmtEur(vias.remesa)}</td></tr>
+          <tr><td>Remesa de nóminas (gestoría, por banco) · según Blokes</td><td className="num">{fmtEur(vias.remesa)}</td></tr>
+          {gest && (
+            <tr className={Math.abs(remesaGestoria - vias.remesa) > 0.01 ? 'pr-warn' : ''}>
+              <td>Remesa según la gestoría{Math.abs(remesaGestoria - vias.remesa) > 0.01
+                ? ` · diferencia ${remesaGestoria - vias.remesa > 0 ? '+' : ''}${fmtEur(remesaGestoria - vias.remesa)}: revisa las filas marcadas antes de mandar la remesa`
+                : ' · ✓ coincide'}</td>
+              <td className="num">{fmtEur(remesaGestoria)}</td>
+            </tr>
+          )}
           <tr><td>Transferencias (por horas y fijos)</td><td className="num">{fmtEur(vias.transferencia)}</td></tr>
           <tr><td>Efectivo</td><td className="num">{fmtEur(vias.efectivo)}</td></tr>
         </tbody>
@@ -867,6 +951,11 @@ function InformePorFormaDeCobro({ rows, config }) {
           <tr><td>Total del mes</td><td className="num">{fmtEur(vias.remesa + vias.transferencia + vias.efectivo)}</td></tr>
         </tfoot>
       </table>
+      {!gest && enNomina.length > 0 && (
+        <p className="pr-note">Sin comparar con la gestoría: en «🔍 Revisar nóminas de la gestoría» sube su PDF y pulsa «Añadir al informe».</p>
+      )}
+
+      <PagadoYPendiente rows={rows} enEfectivo={enEfectivo} efectivoDe={efectivoDe} />
       <p className="pr-note">
         La remesa real puede ser algo menor: las horas extra y las horas fuera de contrato se piden en bruto y la gestoría
         descuenta la Seguridad Social del trabajador. Si alguien tiene huelga o baja, su nómina también baja: compruébalo con
@@ -876,7 +965,7 @@ function InformePorFormaDeCobro({ rows, config }) {
   )
 }
 
-function PayrollReport({ month, person, personal, notes, rows, entries, totals, byId, config }) {
+function PayrollReport({ month, person, personal, notes, rows, entries, totals, byId, config, gestoria }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
   const row   = person ? rows[0] : null
   // Cifras del informe: las de la persona o las totales del mes
@@ -945,7 +1034,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
       )}
 
       {/* ── Informe general (25/11): por forma de cobro y cuánto sale por cada vía ── */}
-      {!person && <InformePorFormaDeCobro rows={rows} config={config} />}
+      {!person && <InformePorFormaDeCobro rows={rows} config={config} gestoria={gestoria} />}
 
       {/* ── Nómina ── */}
       {person && <section className="pr-section">
@@ -1416,7 +1505,7 @@ export default function PayrollSection() {
             <>
               {showGestoria && (
                 <GestoriaReview
-                  key={month} month={month} people={people} personal={personal} config={data.config}
+                  key={month} month={month} people={people} personal={personal} config={data.config} guardada={data.gestoria}
                   onConfigSaved={refreshAll} onClose={() => setShowGestoria(false)}
                 />
               )}
@@ -1675,6 +1764,7 @@ export default function PayrollSection() {
         <PayrollReport
           month={month} person={selPerson} personal={selPerson ? personal[selPerson.id] || {} : {}}
           notes={notes} rows={shownRows} entries={shownEntries} totals={totals} byId={byId} config={data.config}
+          gestoria={data.gestoria}
         />
       )}
       {data && docKind === 'gestoria' && (

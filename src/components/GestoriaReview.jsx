@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { parseNominasGestoriaPdf, emparejarGestoria } from '../utils/nominasGestoriaParser'
-import { savePayrollConfig, sortByType, hasBase } from '../hooks/useOvertime'
+import { savePayrollConfig, savePayrollGestoria, sortByType, hasBase } from '../hooks/useOvertime'
 import { monthLabel, fmtEur } from '../utils/monthFormat'
 
 // «Revisar nóminas de la gestoría» (23/11): antes de pagar, compara lo que la gestoría va a pagar
 // a cada persona (líquido de su listado o de sus nóminas) con la nómina pactada en Blokes
 // (Configuración). SOLO COMPARA: no marca nada como pagado. El PDF se lee en el navegador.
-export default function GestoriaReview({ month, people, personal, config, onConfigSaved, onClose }) {
+export default function GestoriaReview({ month, people, personal, config, guardada, onConfigSaved, onClose }) {
   const [result, setResult] = useState(null)
   const [lines, setLines]   = useState([])
   const [busy, setBusy]     = useState(false)
@@ -42,6 +42,18 @@ export default function GestoriaReview({ month, people, personal, config, onConf
     try {
       await savePayrollConfig({ base: { [l.person]: l.amount } })
       setAviso(`✓ Nómina base de ${p?.name} actualizada a ${fmtEur(l.amount)}`)
+      await onConfigSaved()
+    } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }
+
+  async function añadirAlInforme() {
+    const amounts = {}
+    comparadas.forEach(l => { if (l.person) amounts[l.person] = Math.round(((amounts[l.person] || 0) + l.amount) * 100) / 100 })
+    if (otroMes && !window.confirm(`El PDF parece de ${result.months.map(monthLabel).join(', ')} y lo vas a guardar en ${monthLabel(month)}. ¿Seguimos?`)) return
+    setBusy(true); setError('')
+    try {
+      await savePayrollGestoria(month, amounts)
+      setAviso(`✓ ${Object.keys(amounts).length} importes de la gestoría añadidos al Informe de ${monthLabel(month).toLowerCase()} (${fmtEur(Object.values(amounts).reduce((s, v) => s + v, 0))}).`)
       await onConfigSaved()
     } catch (err) { setError(err.message) } finally { setBusy(false) }
   }
@@ -144,6 +156,13 @@ export default function GestoriaReview({ month, people, personal, config, onConf
                 ))}
               </tbody>
             </table>
+          </div>
+          {/* 27/11: guardar lo de la gestoría (solo persona → importe) para compararlo en el Informe del mes */}
+          <div className="sa-pay-actions">
+            <button type="button" className="sa-list-save__btn" disabled={busy || !comparadas.some(l => l.person)} onClick={añadirAlInforme}>
+              📎 Añadir al informe de {monthLabel(month).toLowerCase()}
+            </button>
+            {guardada && <span className="sa-pay-muted"> Ya hay {Object.keys(guardada.amounts || {}).length} importes de la gestoría en el informe (guardados {guardada.saved_at?.slice(8, 10)}/{guardada.saved_at?.slice(5, 7)}); volver a pulsar los sustituye.</span>}
           </div>
           <p className="sa-pay-note">
             «Pactado en Blokes» es la nómina base de Configuración. Si la diferencia es un error de la gestoría, díselo antes de pagar;
