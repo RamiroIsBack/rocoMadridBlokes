@@ -23874,7 +23874,7 @@ function progreso_compe_estado($request) {
     }
     if (!$comp) return rest_ensure_response(array('success' => true, 'data' => array('activo' => false)));
     $blocks = $wpdb->get_results($wpdb->prepare(
-        "SELECT id, number, grade_color, bloke_post_id, subzone FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $comp['id']
+        "SELECT id, number, grade_color, bloke_post_id, subzone, x_pct, y_pct FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $comp['id']
     ), ARRAY_A);
     // "Dónde está cada bloque" (Ramiro, 09/11 05:45): misma subzona que ya guarda Organización
     // (comp_blocks.subzone) y la misma tabla sala↔subzona de progreso_equip_set_modo_compe() —
@@ -23891,6 +23891,11 @@ function progreso_compe_estado($request) {
                 'compBlockId' => intval($b['id']), 'blokePostId' => intval($b['bloke_post_id']),
                 'numero' => intval($b['number']), 'color' => $b['grade_color'],
                 'subzona' => $subzona, 'sala' => $sala ? $sala_label[$sala] : null,
+                // 29/11 (Ramiro): el mapa de la cabecera de Blokes necesita la posición real en
+                // la pared durante la compe — mismo x_pct/y_pct que ya usan el mapa de
+                // Organización y la tele (antes no se exponían aquí, solo en /compe/proxima).
+                'xPct' => $b['x_pct'] !== null ? floatval($b['x_pct']) : null,
+                'yPct' => $b['y_pct'] !== null ? floatval($b['y_pct']) : null,
             );
         }, $blocks),
     )));

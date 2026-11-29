@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
-import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import MainPage from './pages/MainPage'
 import AdminApp from './admin/AdminApp'
 import StatsPage from './pages/StatsPage'
@@ -32,11 +32,13 @@ import { useDiarioAccess, useDiarioItems, diarioPendientes } from './hooks/useDi
 import logotipo from './assets/brand/logotipo-4-tintas-iso-negro.png'
 import logotipoOscuro from './assets/brand/logotipo-4-tintas-iso-negro-oscuro.png'
 import isotipo from './assets/brand/isotipo-negro-2-tintas.png'
+import mapaEquipacion from './assets/mapa-equipacion.jpg'
 import './App.css'
 
 // Imagen corporativa: enlaces de la cabecera
 const CLASES_URL = 'https://rocomadrid.com/club/actividades-para-socios/'
 const TECNIFICACION_URL = 'https://rocomadrid.com/club/tecnificacion/'
+const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
@@ -203,6 +205,18 @@ export default function App() {
     }
     window.addEventListener('blokes:resaltar-subsala', onResaltar)
     return () => window.removeEventListener('blokes:resaltar-subsala', onResaltar)
+  }, [])
+
+  // Mapa de la pared durante la compe activa (Ramiro, 29/11, punto 6): con modo compe los
+  // bloques son borrador y no cuentan en el mapa de salas de siempre (sale vacío) — mientras
+  // hay compe, el mapa de la cabecera pasa a la pared con los bloques reales. Público (sin
+  // login), mismo endpoint que /compe y la tele.
+  const [compeEstado, setCompeEstado] = useState(null)
+  useEffect(() => {
+    fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/estado`)
+      .then(r => r.json())
+      .then(j => setCompeEstado(j?.data?.activo ? j.data : null))
+      .catch(() => {})
   }, [])
 
   // El mapa de salas se pliega por defecto en móvil/tablet (Ramiro, 09/11 06:26: "la cabecera
@@ -377,12 +391,17 @@ export default function App() {
           <div className="app-header__salas-wrap">
             {/* 23/11: con el mapa oculto, en su sitio queda el isotipo (solo en ordenador) */}
             {!mapaAbierto && <img src={isotipo} alt="" aria-hidden="true" className="app-header__salas-iso" />}
-            {mapaAbierto && <img
+            {/* 29/11, punto 6: con compe activa, el mapa de salas de siempre sale vacío (los
+                bloques de la compe son borrador, no cuentan ahí) — se enseña en su lugar el
+                mapa de la pared con los bloques reales. Al apagar la compe, vuelve solo
+                (compeEstado deja de llegar activo y este bloque deja de pintarse). */}
+            {mapaAbierto && compeEstado && <MapaCompeHeader bloques={compeEstado.bloques} />}
+            {mapaAbierto && !compeEstado && <img
               src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
               alt="Salas Rocoteca Madrid"
               className="app-header__salas"
             />}
-            {mapaAbierto && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
+            {mapaAbierto && !compeEstado && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
               const colorCounts = subsalaStats[subsala]
               const resaltada = subsalaResaltada === subsala
               // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
@@ -603,6 +622,40 @@ function SaludoSeccion({ sd }) {
       {nombre && <strong className="app-header__hola">Hola, {nombre}</strong>}
       {frase && <span className="app-header__frase">{frase}</span>}
     </div>
+  )
+}
+
+// Mapa de la pared en la cabecera mientras hay compe activa (Ramiro, 29/11, punto 6) — mismos
+// bloques, xPct/yPct y color de dificultad que el mapa de Organización y la tele. Vive en su
+// propio componente (no dentro de App() directamente) porque useNavigate() solo funciona
+// dentro de <BrowserRouter>, y App() lo renderiza, no vive dentro de él.
+function MapaCompeHeader({ bloques }) {
+  const navigate = useNavigate()
+  const colocados = bloques.filter(b => b.xPct != null && b.yPct != null)
+  return (
+    <>
+      <img
+        src={mapaEquipacion}
+        alt="Mapa de la pared — compe en marcha"
+        className="app-header__salas app-header__salas--compe"
+      />
+      {colocados.map(b => (
+        <button
+          key={b.compBlockId}
+          type="button"
+          className="map-compe-bloque"
+          style={{
+            left: `${b.xPct}%`, top: `${b.yPct}%`,
+            background: COLOR_BUBBLE[b.color]?.bg || '#15803d',
+            color: COLOR_BUBBLE[b.color]?.text || '#fff',
+          }}
+          onClick={() => navigate('/compe')}
+          title={`Bloque ${b.numero} — toca para apuntar tu resultado en Compe`}
+        >
+          {b.numero}
+        </button>
+      ))}
+    </>
   )
 }
 

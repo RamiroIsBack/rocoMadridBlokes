@@ -475,6 +475,29 @@
   }
 }
 
+/* Mapa de la pared en la cabecera durante la compe (29/11, punto 6) — mismos bloques/posición
+   que Organización y la tele, con el color de dificultad del bloque y tocable para ir a
+   Compe. object-fit: contain, igual que el mapa de salas de siempre. */
+.app-header__salas--compe { object-fit: contain; }
+.map-compe-bloque {
+  position: absolute;
+  width: 24px; height: 24px;
+  margin-left: -12px; margin-top: -12px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.8);
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+  line-height: 1;
+}
+.map-compe-bloque:hover { transform: scale(1.15); }
+
 
 /* Remove old title style */
 .app-header__title {
