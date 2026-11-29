@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { StrictMode, Component } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App'
@@ -58,8 +58,30 @@ window.addEventListener('appinstalled', () => {
   }).catch(() => {})
 })
 
+// Rescate (30/11): si la app falla al pintarse, React la desmonta y se queda en blanco. En vez de
+// eso se enseña la pantalla de rescate de server-index.php (error + «Borrar datos y volver a cargar»).
+class Rescate extends Component {
+  constructor(props) { super(props); this.state = { roto: false } }
+  static getDerivedStateFromError() { return { roto: true } }
+  componentDidCatch(error) {
+    if (typeof window.blokesRescate === 'function') window.blokesRescate(`App: ${error?.message || error}`)
+  }
+  render() {
+    if (!this.state.roto) return this.props.children
+    // Respaldo si no existe la pantalla de rescate (p. ej. en desarrollo con index.html)
+    return typeof window.blokesRescate === 'function' ? null : (
+      <div style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
+        <p>Blokes no ha podido arrancar. Prueba a recargar la página.</p>
+        <button onClick={() => location.reload()}>Recargar</button>
+      </div>
+    )
+  }
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <App />
+    <Rescate>
+      <App />
+    </Rescate>
   </StrictMode>
 )

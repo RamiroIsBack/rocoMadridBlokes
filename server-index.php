@@ -155,6 +155,52 @@ header('Content-Type: text/html; charset=UTF-8');
 </head>
 <body>
 <div id="root"></div>
+<script>
+  // Rescate (30/11, Álvaro): en un móvil Blokes se quedaba en blanco al arrancar y en incógnito
+  // sí iba (datos guardados del propio móvil). Si a los 12 s la app no ha pintado nada, o falla
+  // al arrancar, se enseña el error y un botón que borra lo guardado en este dispositivo, cierra
+  // la sesión y vuelve a cargar. Va aquí (y no en la app) para que funcione aunque la app no arranque.
+  (function () {
+    var errores = []
+    function anota(t) { if (t && errores.length < 4) errores.push(String(t).slice(0, 300)) }
+    window.addEventListener('error', function (e) { anota((e.message || 'Error') + (e.filename ? ' — ' + e.filename.split('/').pop() + ':' + e.lineno : '')); revisaPronto() })
+    window.addEventListener('unhandledrejection', function (e) { anota('Promesa: ' + ((e.reason && (e.reason.message || e.reason)) || '?')); revisaPronto() })
+    function vacia() { var r = document.getElementById('root'); return !r || !r.firstElementChild }
+    function borrarTodo() {
+      try { localStorage.clear() } catch (e) {}
+      try { sessionStorage.clear() } catch (e) {}
+      try { document.cookie.split(';').forEach(function (c) { var n = c.split('=')[0].trim(); if (n) { document.cookie = n + '=; Max-Age=0; path=/'; document.cookie = n + '=; Max-Age=0; path=/blokes/' } }) } catch (e) {}
+      var pasos = []
+      try { if (navigator.serviceWorker) pasos.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister() })) })) } catch (e) {}
+      try { if (window.caches) pasos.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k) })) })) } catch (e) {}
+      var salir = window.blokesSiteData && window.blokesSiteData.logoutUrl
+      Promise.all(pasos).catch(function () {}).then(function () { if (salir) location.href = salir; else location.reload() })
+    }
+    window.blokesRescate = function (motivo) {
+      if (motivo) anota(motivo)
+      if (document.getElementById('blokes-rescate')) return
+      var d = document.createElement('div')
+      d.id = 'blokes-rescate'
+      d.setAttribute('style', 'position:fixed;inset:0;z-index:99999;background:#D0962B;color:#1f1f1f;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center')
+      d.innerHTML = '<div style="max-width:420px;background:#fff;border-radius:16px;padding:22px 20px;box-shadow:0 10px 30px rgba(0,0,0,.25)">'
+        + '<p style="font-size:18px;font-weight:700;margin:0 0 8px">Blokes no ha podido arrancar en este dispositivo</p>'
+        + '<p style="font-size:14px;margin:0 0 14px">Suele arreglarse borrando lo que la web tiene guardado en este móvil. Tendrás que volver a iniciar sesión.</p>'
+        + '<button id="blokes-rescate-borrar" style="display:block;width:100%;padding:12px;border:0;border-radius:10px;background:#1f1f1f;color:#fff;font-size:16px;font-weight:700;margin-bottom:8px">Borrar datos y volver a cargar</button>'
+        + '<button id="blokes-rescate-reintentar" style="display:block;width:100%;padding:10px;border:1px solid #1f1f1f;border-radius:10px;background:#fff;color:#1f1f1f;font-size:15px">Reintentar</button>'
+        + '<p id="blokes-rescate-error" style="font-size:11px;color:#555;margin:14px 0 0;text-align:left;word-break:break-word"></p></div>'
+      document.body.appendChild(d)
+      document.getElementById('blokes-rescate-error').textContent = errores.length ? 'Detalle (para soporte): ' + errores.join(' | ') + ' · ' + navigator.userAgent : 'Detalle (para soporte): la app no respondió a tiempo · ' + navigator.userAgent
+      document.getElementById('blokes-rescate-borrar').onclick = borrarTodo
+      document.getElementById('blokes-rescate-reintentar').onclick = function () { location.reload() }
+    }
+    var pronto = null
+    // Tras un error: si a los 6 s sigue sin pintarse nada. Sin errores: 8 s después de cargar la
+    // página entera (el JS pesa ~2,6 MB y en datos móviles tarda), y como tope 45 s.
+    function revisaPronto() { if (!pronto) pronto = setTimeout(function () { pronto = null; if (vacia()) window.blokesRescate() }, 6000) }
+    window.addEventListener('load', function () { setTimeout(function () { if (vacia()) window.blokesRescate() }, 8000) })
+    setTimeout(function () { if (vacia()) window.blokesRescate() }, 45000)
+  })()
+</script>
 <?php if ($js_url): ?>
 <script type="module" src="<?php echo esc_url($js_url); ?>"></script>
 <?php endif; ?>
