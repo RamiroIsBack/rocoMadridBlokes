@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
+import { useCompletions } from '../hooks/useCompletions'
 import cartelCompe from '../assets/cartel-compe-1fase-26-27.jpg'
 import './CompePage.css'
 
@@ -137,6 +138,10 @@ export default function CompePage() {
   // { compBlockId, numero, mostrarCategoria, resultadoElegido }
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   const [mostrarTemporada, setMostrarTemporada] = useState(false)
+  // 29/11 (Ramiro): valorar con estrella un bloque de la compe, igual que un bloke normal — el
+  // mismo hook que ya usa Colección (useCompletions/rateBloke), apunta directo al bloke oculto
+  // (blokePostId) del backend, así que la valoración ya se queda puesta cuando se publique.
+  const { myRatings, rateBloke } = useCompletions()
 
   const cargar = useCallback(() => {
     setLoading(true)
@@ -159,7 +164,7 @@ export default function CompePage() {
 
   useEffect(() => { cargar() }, [cargar])
 
-  const abrirModal = b => setPidiendoResultado({ compBlockId: b.compBlockId, numero: b.numero, mostrarCategoria: false, resultadoElegido: null })
+  const abrirModal = b => setPidiendoResultado({ compBlockId: b.compBlockId, blokePostId: b.blokePostId, numero: b.numero, mostrarCategoria: false, resultadoElegido: null })
   const cerrarModal = () => setPidiendoResultado(null)
 
   async function intentarGuardar(resultado, categoria) {
@@ -262,6 +267,8 @@ export default function CompePage() {
           onQuitar={quitarResultado}
           onCerrar={cerrarModal}
           busy={guardando}
+          starActive={!!(pidiendoResultado.blokePostId && myRatings[String(pidiendoResultado.blokePostId)])}
+          onToggleStar={pidiendoResultado.blokePostId ? () => rateBloke(pidiendoResultado.blokePostId, 'star_1') : undefined}
         />
       )}
 
