@@ -625,6 +625,15 @@ function SaludoSeccion({ sd }) {
   )
 }
 
+// Organización/CompBlockFicha guarda el color en español y en mayúsculas (grade_color: VERDE,
+// AZUL...), no las claves de COLOR_BUBBLE de aquí (verde, azul en minúscula e inglés en
+// algunos casos) — sin esta traducción, COLOR_BUBBLE[b.color] siempre da undefined y el
+// fallback pintaba TODOS los bloques en verde, pareciendo un único color (cowork, 29/11 19:06).
+const GRADO_COMPE_A_COLOR_BUBBLE = {
+  INTRO: 'green', VERDE: 'green', AZUL: 'blue', AMARILLO: 'yellow',
+  ROJO: 'red', NEGRO: 'black', BLANCO: 'blanco',
+}
+
 // Mapa de la pared en la cabecera mientras hay compe activa (Ramiro, 29/11, punto 6) — mismos
 // bloques, xPct/yPct y color de dificultad que el mapa de Organización y la tele. Vive en su
 // propio componente (no dentro de App() directamente) porque useNavigate() solo funciona
@@ -633,29 +642,38 @@ function MapaCompeHeader({ bloques }) {
   const navigate = useNavigate()
   const colocados = bloques.filter(b => b.xPct != null && b.yPct != null)
   return (
-    <>
+    // 29/11 19:06 (cowork): los números salían fuera de la imagen — con object-fit:contain en
+    // un contenedor más ancho que la foto (1600×570), la imagen queda centrada con huecos a
+    // los lados y un % de la IMAGEN ya no coincide con el mismo % del CONTENEDOR. Este marco
+    // fuerza la misma proporción que la foto (sin huecos), así las burbujas se colocan
+    // relativas a la imagen de verdad.
+    <div className="map-compe-frame">
       <img
         src={mapaEquipacion}
         alt="Mapa de la pared — compe en marcha"
         className="app-header__salas app-header__salas--compe"
       />
-      {colocados.map(b => (
-        <button
-          key={b.compBlockId}
-          type="button"
-          className="map-compe-bloque"
-          style={{
-            left: `${b.xPct}%`, top: `${b.yPct}%`,
-            background: COLOR_BUBBLE[b.color]?.bg || '#15803d',
-            color: COLOR_BUBBLE[b.color]?.text || '#fff',
-          }}
-          onClick={() => navigate('/compe')}
-          title={`Bloque ${b.numero} — toca para apuntar tu resultado en Compe`}
-        >
-          {b.numero}
-        </button>
-      ))}
-    </>
+      {colocados.map(b => {
+        const colorKey = GRADO_COMPE_A_COLOR_BUBBLE[b.color] || null
+        const colorInfo = colorKey ? COLOR_BUBBLE[colorKey] : null
+        return (
+          <button
+            key={b.compBlockId}
+            type="button"
+            className="map-compe-bloque"
+            style={{
+              left: `${b.xPct}%`, top: `${b.yPct}%`,
+              background: colorInfo?.bg || '#fbbf24',
+              color: colorInfo?.text || '#1a1400',
+            }}
+            onClick={() => navigate('/compe')}
+            title={`Bloque ${b.numero} — toca para apuntar tu resultado en Compe`}
+          >
+            {b.numero}
+          </button>
+        )
+      })}
+    </div>
   )
 }
 
