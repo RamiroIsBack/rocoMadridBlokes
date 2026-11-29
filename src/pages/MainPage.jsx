@@ -190,7 +190,7 @@ function ColeccionModoCompe({ estado }) {
         padding: '10px 12px', borderRadius: 10, marginBottom: 16,
       }}>
         🧗 <strong>Modo compe activo — {estado.nombre}</strong><br />
-        Norma de honor: apunta tus tops en{' '}
+        Norma de honor: apunta tus tops y bonus aquí mismo o en{' '}
         <a href="/blokes/compe" style={{ color: '#fbbf24', fontWeight: 600 }}>Compe</a>, que un
         compañero o profe te haya visto hacerlos.
       </div>
