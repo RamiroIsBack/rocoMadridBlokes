@@ -1586,6 +1586,12 @@ export default function PayrollSection() {
                 🔍 Revisar nóminas de la gestoría
               </button>
             )}
+            {/* 29/11: el informe, destacado y junto a «Revisar» */}
+            {data && (
+              <button className="sa-pay-action sa-pay-print sa-pay-print--main" onClick={handlePrint}>
+                ⎙ {selPerson ? `Informe de ${selPerson.name}` : 'Informe del mes'} (PDF)
+              </button>
+            )}
             {data && (
               <button className="sa-pay-action sa-pay-print" onClick={() => setShowRemesa(s => !s)}>
                 ⬆ Cargar remesa (PDF)
@@ -1606,11 +1612,6 @@ export default function PayrollSection() {
                 📨 Pedido a la gestoría (PDF)
               </button>
             )}
-            {data && (
-              <button className="sa-pay-action sa-pay-print" onClick={handlePrint}>
-                ⎙ {selPerson ? `Informe de ${selPerson.name}` : 'Informe del mes'} (PDF)
-              </button>
-            )}
             {/* 25/11: ◀ mes ▶ siempre juntos en una línea (antes se partían al bajar de renglón) */}
             <span className="sa-pay-monthnav">
               <button className="sa-period__btn" onClick={() => setMonth(m => shiftMonth(m, -1))} aria-label="Mes anterior">◀</button>
@@ -1628,6 +1629,21 @@ export default function PayrollSection() {
                 <GestoriaReview
                   key={month} month={month} people={people} personal={personal} config={data.config} guardada={data.gestoria}
                   onConfigSaved={refreshAll} onClose={() => setShowGestoria(false)}
+                />
+              )}
+              {/* 29/11: se abren aquí arriba, junto a su botón */}
+              {showRemesa && (
+                <RemittanceImport
+                  month={month} people={people} rows={rows} personal={personal}
+                  onDone={async msg => { await refreshAll(); setFeedback(msg); setTimeout(() => setFeedback(''), 4000) }}
+                  onClose={() => setShowRemesa(false)}
+                />
+              )}
+              {showPartial && (
+                <PartialPayment
+                  month={month} rows={rows}
+                  onDone={async msg => { await refreshAll(); setFeedback(msg); setTimeout(() => setFeedback(''), 4000) }}
+                  onClose={() => setShowPartial(false)}
                 />
               )}
               {showMover && (
@@ -1664,21 +1680,7 @@ export default function PayrollSection() {
 
               {!selPerson && <ResumenPagos rows={rows} entries={entries} totals={totals} month={month} />}
 
-              {showRemesa && (
-                <RemittanceImport
-                  month={month} people={people} rows={rows} personal={personal}
-                  onDone={async msg => { await refreshAll(); setFeedback(msg); setTimeout(() => setFeedback(''), 4000) }}
-                  onClose={() => setShowRemesa(false)}
-                />
-              )}
 
-              {showPartial && (
-                <PartialPayment
-                  month={month} rows={rows}
-                  onDone={async msg => { await refreshAll(); setFeedback(msg); setTimeout(() => setFeedback(''), 4000) }}
-                  onClose={() => setShowPartial(false)}
-                />
-              )}
 
               {/* ── Detalle plegado (23/11): tabla por persona y horas extra; se abre solo al elegir a alguien ── */}
               <details className="nomina-plegable" open={verDetalle} onToggle={e => setVerDetalle(e.currentTarget.open)}>

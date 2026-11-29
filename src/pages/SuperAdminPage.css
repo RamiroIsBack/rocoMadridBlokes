@@ -960,6 +960,8 @@ details[open] .sa-collapsible__arrow {
 
 /* ── Nóminas: fichas ── */
 .sa-pay-print { margin-right: 8px; }
+.sa-pay-print--main { background: var(--color-accent); border-color: var(--color-accent); color: #1d1d1b; font-weight: 800; box-shadow: 0 2px 8px rgba(208, 156, 1, 0.35); }
+.sa-pay-print--main:hover { background: var(--color-accent-hover, var(--color-accent)); color: #1d1d1b; }
 .sa-pay-people { margin-bottom: 20px; padding: 14px 16px; }
 .sa-pay-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .sa-pay-chip {
