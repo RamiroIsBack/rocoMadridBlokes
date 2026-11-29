@@ -64,10 +64,29 @@
 }
 .cl-hl.tagon .cl-tag { opacity: 1; }
 
+/* 29/11 20:5x: "Últimos tops" (fijo, 3 filas) ~1/4 de .cl-col-u, "⭐ Bloques más valorados"
+   (dinámico) el resto ~3/4 — proporción por flex-grow, no por alto fijo, para que se adapte a
+   cualquier pantalla igual que ya hace el resto de esta página. */
+.cl-ult-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cl-val-wrap { flex: 3; min-height: 0; display: flex; flex-direction: column; margin-top: 1.2vh; }
+
 .cl-ult { list-style: none; margin: 0; padding: 0; font-size: clamp(0.6rem, 1.5vh, 1rem); overflow: hidden; flex: 1; min-height: 0; }
 .cl-ult li { display: flex; align-items: center; gap: 0.6vw; padding: 0.6vh 0; border-bottom: 1px solid #1f2937; animation: cl-in .5s; }
 .cl-dot { width: 0.7em; height: 0.7em; border-radius: 50%; flex-shrink: 0; }
 @keyframes cl-in { from { opacity: 0; transform: translateY(-6px); } }
+
+.cl-val { list-style: none; margin: 0; padding: 0; font-size: clamp(0.7rem, 1.9vh, 1.2rem); overflow: hidden; flex: 1; min-height: 0; }
+.cl-val li {
+  display: flex; align-items: center; gap: 0.7vw; padding: 0.6vh 0; border-bottom: 1px solid #1f2937;
+  animation: cl-in .5s; font-variant-numeric: tabular-nums;
+}
+.cl-val-num {
+  width: 1.7em; height: 1.7em; min-width: 1.7em; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.9em;
+}
+.cl-val-sala { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #9ca3af; }
+.cl-val-estr { font-weight: 800; color: #fbbf24; flex-shrink: 0; }
+.cl-val-vacio { color: #6b7280; border: none; padding: 0.6vh 0; }
 
 /* 3-column variant (?vista=columnas) */
 .cl-tri { display: flex; gap: 1.4vw; flex: 1; min-height: 0; padding: 0.4vh 2vw 0; }

@@ -22,7 +22,10 @@ import './CompeClasificacionLive.css'
 const PAGE_MS = 8000
 const MIN_ROW_PX_ROT = 30 // alto mínimo de fila legible en la vista rotativa (1 lista grande)
 const MIN_ROW_PX_TRI = 24 // igual, pero en columnas (letra más pequeña, 3 listas a la vez)
-const MIN_ULT_PX = 26 // igual para "Últimos tops", que tampoco se corte por abajo
+// 29/11 20:5x (Ramiro): "Últimos tops" pasa a ser fijo (solo los 3 más recientes, ~1/4 de la
+// columna); debajo, "⭐ Bloques más valorados" se reparte el resto y sí es dinámico (nunca un
+// número fijo, "los que quepan bien grandes" — mismo principio que el resto de esta pantalla).
+const MIN_VAL_PX = 34
 
 // "?vista=rotativo|columnas" en la URL de la tele (20/11 06:30) — para comparar las dos en la
 // tele real sin tocar código, igual que ya existe "?escala=" en esta misma página.
@@ -62,7 +65,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
   const catTitleRef = useRef(null)
   const catPagRef = useRef(null)
   const triRef = useRef(null)
-  const ultRef = useRef(null)
+  const valRef = useRef(null)
 
   const [view, setView] = useState(vistaInicialDesdeUrl())
   const viewRef = useRef(view)
@@ -70,7 +73,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
 
   const debugOn = useRef(debugActivo()).current
   const [debugInfo, setDebugInfo] = useState(null)
-  const [ultimosCount, setUltimosCount] = useState(8)
+  const [valoradosCount, setValoradosCount] = useState(8)
 
   // Estado imperativo de la animación — no re-renderiza React, solo pinta el DOM directamente.
   const st = useRef({
@@ -405,14 +408,14 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
 
   useEffect(() => () => { clearTimeout(st.rotTimer); clearInterval(st.triTimer) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // "Últimos tops": mismo principio que la clasificación — cuántas caben con la altura real,
-  // nunca un número fijo, para que tampoco se corte por abajo (22/11 14:00).
+  // "⭐ Bloques más valorados": mismo principio que la clasificación — cuántos caben con la
+  // altura real, nunca un número fijo, para que tampoco se corte por abajo (22/11 14:00).
   useEffect(() => {
-    const el = ultRef.current
+    const el = valRef.current
     if (!el) return
     const medir = () => {
       const h = el.clientHeight || 0
-      setUltimosCount(h > 0 ? Math.max(3, Math.floor(h / MIN_ULT_PX)) : 8)
+      setValoradosCount(h > 0 ? Math.max(1, Math.floor(h / MIN_VAL_PX)) : 8)
     }
     medir()
     const ro = new ResizeObserver(medir)
@@ -420,7 +423,10 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
     return () => ro.disconnect()
   }, [])
 
-  const ultimos = (clasif?.ultimosValidados || []).slice(0, ultimosCount)
+  // Solo los 3 más recientes (antes eran "los que quepan" — ahora el hueco de "Últimos tops" es
+  // fijo, ~1/4 de la columna, y el resto es para "Bloques más valorados").
+  const ultimos = (clasif?.ultimosValidados || []).slice(0, 3)
+  const valorados = (clasif?.bloquesValorados || []).slice(0, valoradosCount)
 
   return (
     <div className={`cl-stage${view === '3' ? ' v3' : ''}`} ref={stageRef}>
@@ -431,16 +437,31 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
           <div className="cl-list" ref={listRef}></div>
         </section>
         <section className="cl-col-u">
-          <div className="cl-h2"><span>Últimos tops</span></div>
-          <ul className="cl-ult" ref={ultRef}>
-            {ultimos.map((u, i) => (
-              <li key={u.id ?? i}>
-                <span className="cl-dot" style={{ background: colorPorNumeroBloque(u.numero, totalBloques).bg }} />
-                <span><strong>{u.nombreMostrar}</strong> · +{u.puntos} pts · bloque {u.numero} · {u.hace}</span>
-              </li>
-            ))}
-            {ultimos.length === 0 && <li style={{ color: '#6b7280', border: 'none' }}>Nada apuntado todavía.</li>}
-          </ul>
+          <div className="cl-ult-wrap">
+            <div className="cl-h2"><span>Últimos tops</span></div>
+            <ul className="cl-ult">
+              {ultimos.map((u, i) => (
+                <li key={u.id ?? i}>
+                  <span className="cl-dot" style={{ background: colorPorNumeroBloque(u.numero, totalBloques).bg }} />
+                  <span><strong>{u.nombreMostrar}</strong> · +{u.puntos} pts · bloque {u.numero} · {u.hace}</span>
+                </li>
+              ))}
+              {ultimos.length === 0 && <li style={{ color: '#6b7280', border: 'none' }}>Nada apuntado todavía.</li>}
+            </ul>
+          </div>
+          <div className="cl-val-wrap">
+            <div className="cl-h2"><span>⭐ Bloques más valorados</span></div>
+            <ul className="cl-val" ref={valRef}>
+              {valorados.map((b, i) => (
+                <li key={i}>
+                  <span className="cl-val-num" style={{ background: colorPorNumeroBloque(b.numero, totalBloques).bg, color: colorPorNumeroBloque(b.numero, totalBloques).text }}>{b.numero}</span>
+                  <span className="cl-val-sala">{b.sala || ''}</span>
+                  <span className="cl-val-estr">⭐ {b.estrellas}</span>
+                </li>
+              ))}
+              {valorados.length === 0 && <li className="cl-val-vacio">Todavía nadie ha valorado ningún bloque.</li>}
+            </ul>
+          </div>
         </section>
       </div>
       <div className="cl-tri" ref={triRef}></div>

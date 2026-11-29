@@ -24825,6 +24825,21 @@ function progreso_compe_clasificacion($request) {
     ), ARRAY_A);
     $puntos_tabla = blokes_compe_puntos_tabla_get();
 
+    // Para "⭐ Bloques más valorados" (29/11 20:5x) — todos los bloques de esta compe y sus tops,
+    // calculados aquí (blog de equipación, antes de switch_to_blog(1) más abajo para $nombre_de);
+    // las estrellas se leen después, ya en blog 1, sin volver a cambiar de blog.
+    $sala_de = array(1 => 'entrada', 2 => 'entrada', 3 => 'sala_grande', 4 => 'sala_grande', 5 => 'sala_grande', 6 => 'sala_grande', 7 => 'sala_grande', 8 => 'cueva');
+    $sala_label = array('entrada' => 'Entrada', 'sala_grande' => 'Sala Grande', 'cueva' => 'Cueva');
+    $bloques_raw = $wpdb->get_results($wpdb->prepare(
+        "SELECT id, number, grade_color, bloke_post_id, subzone FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $competition_id
+    ), ARRAY_A);
+    $tops_por_bloque = array();
+    foreach ($filas as $f) {
+        if (!intval($f['top'])) continue;
+        $bid = intval($f['comp_block_id']);
+        $tops_por_bloque[$bid] = ($tops_por_bloque[$bid] ?? 0) + 1;
+    }
+
     // Participantes rápidos (sin cuenta): su nombre ya está guardado tal cual, no hace falta
     // mirar usuarios de WordPress — una sola consulta para todos los que aparezcan.
     $nombres_rapidos = array();
@@ -24966,11 +24981,40 @@ function progreso_compe_clasificacion($request) {
             'puntos' => blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla),
         );
     }
+    // 29/11 20:5x (Ramiro): "⭐ Bloques más valorados" debajo de "Últimos tops" en la tele y en
+    // la clasificación de la app — todos los bloques de esta compe, ordenados por nº de
+    // estrellas (empate: el que más tops tenga). bloke_interactions se lee más abajo, ya en
+    // blog 1 (ver $es_multisite/switch_to_blog arriba, para $nombre_de) — sin volver a cambiar
+    // de blog. Se manda la lista COMPLETA — el frontend recorta cuántas caben, igual que ya
+    // hace con "Últimos tops" (nunca un número fijo).
+    $estrellas_bloque = array();
+    foreach ($bloques_raw as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        if (!$post_id) continue;
+        $interactions = get_field('bloke_interactions', $post_id);
+        $estrellas_bloque[intval($b['id'])] = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+    }
+    $bloques_valorados = array_map(function($b) use ($sala_de, $sala_label, $tops_por_bloque, $estrellas_bloque) {
+        $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
+        $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
+        return array(
+            'numero' => intval($b['number']), 'color' => $b['grade_color'],
+            'sala' => $sala ? $sala_label[$sala] : null,
+            'tops' => $tops_por_bloque[intval($b['id'])] ?? 0,
+            'estrellas' => $estrellas_bloque[intval($b['id'])] ?? 0,
+        );
+    }, $bloques_raw);
+    usort($bloques_valorados, function($a, $b) {
+        if ($a['estrellas'] !== $b['estrellas']) return $b['estrellas'] <=> $a['estrellas'];
+        return $b['tops'] <=> $a['tops'];
+    });
+
     if ($es_multisite) restore_current_blog();
 
     return rest_ensure_response(array('success' => true, 'data' => array(
         'categorias' => $categorias_out,
         'ultimosValidados' => $ultimos_validados,
+        'bloquesValorados' => $bloques_valorados,
     )));
 }
 
