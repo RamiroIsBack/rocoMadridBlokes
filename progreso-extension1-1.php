@@ -773,7 +773,42 @@ function blokes_google_login_endpoint($request) {
     }
 
     if (!$user) {
-        return new WP_Error('cuenta_no_encontrada', 'No encontramos tu cuenta. Entra con tu usuario y contraseña, y vincula Google desde Mi cuenta.', array('status' => 404));
+        // 1/12 (Ramiro: "si no tienen cuenta creada ya, les da error al crear un usuario nuevo
+        // con Google") — hasta ahora esto solo servía para ENTRAR o VINCULAR una cuenta YA
+        // existente (fase 1: "nunca se crea nada solo"); quien no tenía cuenta se quedaba aquí
+        // con un error, en los 3 sitios donde sale el botón (login, Mi cuenta, checkout). Ahora,
+        // si de verdad no hay ninguna cuenta (ni por _blokes_google_sub, ni por email, ni
+        // ambigüedad de varias) se crea una cuenta normal de cliente — mismo rol que cualquiera
+        // que se registre a mano en el checkout — con el nombre y el email que Google YA
+        // verificó (email_verified lo exige blokes_google_verify_id_token antes de llegar aquí).
+        // Nunca hace falta contraseña: como cualquier login con Google, se entra directo.
+        $nombre_pila = sanitize_text_field($claims['given_name'] ?? '');
+        $apellidos   = sanitize_text_field($claims['family_name'] ?? '');
+        $nombre_completo = trim($nombre_pila . ' ' . $apellidos) ?: $email;
+        $login_base = sanitize_user(current(explode('@', $email)), true);
+        if ($login_base === '') $login_base = 'socio';
+        $login = $login_base;
+        $sufijo = 1;
+        while (username_exists($login)) { $sufijo++; $login = $login_base . $sufijo; }
+        $nuevo_id = wp_insert_user(array(
+            'user_login' => $login, 'user_email' => $email, 'user_pass' => wp_generate_password(32, true, true),
+            'display_name' => $nombre_completo, 'first_name' => $nombre_pila, 'last_name' => $apellidos,
+            'role' => 'customer',
+        ));
+        if (is_wp_error($nuevo_id)) {
+            error_log('[blokes-google-login] no se pudo crear cuenta nueva para ' . $email . ': ' . $nuevo_id->get_error_message());
+            return new WP_Error('no_se_pudo_crear', 'No se pudo crear tu cuenta. Prueba a registrarte con tu email y contraseña.', array('status' => 500));
+        }
+        $user = get_user_by('id', $nuevo_id);
+        update_user_meta($user->ID, '_blokes_google_sub', $sub);
+        // Multisite: wp_insert_user() crea la cuenta a nivel de RED, pero no la hace miembro de
+        // ESTE sitio (club) por sí solo — sin esto, podría entrar pero sin "pertenecer" al club
+        // donde está el checkout/Mi cuenta (comprobado que esto se llama siempre desde el sitio
+        // del club, ver blokes_es_blog_club() en los 3 sitios donde sale el botón).
+        if (is_multisite() && !is_user_member_of_blog($user->ID, get_current_blog_id())) {
+            add_user_to_blog(get_current_blog_id(), $user->ID, 'customer');
+        }
+        error_log('[blokes-google-login] cuenta nueva creada para ' . $email . ' (' . $login . ')');
     }
 
     wp_set_current_user($user->ID, $user->user_login);
