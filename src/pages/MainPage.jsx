@@ -9,6 +9,7 @@ import OnboardingTutorial, { tutorialSeen } from '../components/OnboardingTutori
 import IdentityPicker from '../components/IdentityPicker'
 import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
 import FueraDeTiempoModal from '../components/FueraDeTiempoModal'
+import EntrarParaCompeModal from '../components/EntrarParaCompeModal'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
@@ -57,6 +58,9 @@ async function apuntarCompeParaIdentidad(compBlockId, identity, resultado, categ
   if (!res.ok) {
     const err = new Error(json?.message || `Error ${res.status}`)
     err.code = json?.code
+    // 1/12 (Ramiro): para poder distinguir un 401 (sesión caducada a media visita) y pedir
+    // entrar en vez de fallar en silencio — ver el catch de intentarGuardar, más abajo.
+    err.status = res.status
     throw err
   }
   // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos —
@@ -155,6 +159,12 @@ function ColeccionModoCompe({ estado }) {
   const [celebration, setCelebration] = useState(null)
   // 30/11 (Ramiro): diálogo modal "fuera de tiempo" — { numero, resultado, nombre } | null.
   const [avisoFueraDeTiempo, setAvisoFueraDeTiempo] = useState(null)
+  // 1/12 (Ramiro): sin sesión (y nunca en tablet, que siempre tiene su propia sesión), tocar un
+  // bloque o sus botones ✓/★ no debe abrir nada que intente guardar — pide entrar primero.
+  // string del aviso a mostrar, o null si no hay diálogo abierto.
+  const [avisoEntrar, setAvisoEntrar] = useState(null)
+  const sinSesion = !isTablet && !window.blokesSiteData?.isLoggedIn
+  const loginUrl = window.blokesSiteData?.loginUrl || '/blokes/'
   // { bloque, identity, mostrarCategoria, resultadoElegido } — 23/11 06:51: SIEMPRE se abre
   // tras elegir identidad (antes solo si faltaba categoría; ahora también hace falta decir Top
   // o Bonus, nunca se asume). `mostrarCategoria` solo se pone a true si el backend la pide de
@@ -231,6 +241,9 @@ function ColeccionModoCompe({ estado }) {
   const tocar = useCallback((e, b) => {
     e.preventDefault()
     if (isTablet) { setPickerBloque(b); return }
+    // 1/12 (Ramiro, bug): sin sesión esto abría igual el diálogo Top/Bonus, como si se pudiera
+    // guardar — el backend lo habría rechazado (401) pero en silencio. Ahora pide entrar primero.
+    if (sinSesion) { setAvisoEntrar('Para apuntar tus tops y bonus de la compe, entra con tu cuenta.'); return }
     // 23/11 15:45 punto 3 (Ramiro): con sesión propia el enlace navegaba a /blokes/compe sin
     // preguntar nada (y con ?previewCompeId se perdía la compe de prueba al navegar de verdad) —
     // ahora abre el mismo diálogo Top/Bonus directamente para uno mismo, sin pasar por el picker
@@ -240,7 +253,7 @@ function ColeccionModoCompe({ estado }) {
       identity: { kind: 'self', name: window.blokesSiteData?.userName || 'ti' },
       mostrarCategoria: false, resultadoElegido: null,
     })
-  }, [isTablet])
+  }, [isTablet, sinSesion])
 
   const completarParaIdentidad = useCallback((identity) => {
     const bloque = pickerBloque
@@ -297,6 +310,9 @@ function ColeccionModoCompe({ estado }) {
       }
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
+      // 1/12 (Ramiro): por si la sesión caducó justo a media visita — nunca fallar en silencio,
+      // el mismo aviso de "entra con tu cuenta" en vez del diálogo Top/Bonus a medias.
+      else if (e.status === 401) { setPidiendoResultado(null); setAvisoEntrar('Para apuntar tus tops y bonus de la compe, entra con tu cuenta.') }
       else console.error('Tablet compe completion failed:', e)
     } finally {
       setBusy(false)
@@ -361,6 +377,9 @@ function ColeccionModoCompe({ estado }) {
           nombre={avisoFueraDeTiempo.nombre}
           onCerrar={() => setAvisoFueraDeTiempo(null)}
         />
+      )}
+      {avisoEntrar && (
+        <EntrarParaCompeModal texto={avisoEntrar} loginUrl={loginUrl} onCerrar={() => setAvisoEntrar(null)} />
       )}
       {avisoEstrella && (
         <div style={{
@@ -437,6 +456,8 @@ function ColeccionModoCompe({ estado }) {
                   onClick={e => {
                     e.preventDefault()
                     if (isTablet) votarEstrellaTablet(b)
+                    // 1/12 (Ramiro): sin sesión, pide entrar — igual que al tocar el bloque.
+                    else if (sinSesion) setAvisoEntrar('Para valorar bloques de la compe, entra con tu cuenta.')
                     else if (!starActivo && b.blokePostId) rateBloke(b.blokePostId, 'star_1', { star_1: starCount })
                   }}
                   title={isTablet ? 'Dar una estrella a este bloque' : '¡Blokazo!'}
