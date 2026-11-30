@@ -77,7 +77,10 @@ export const usePayrollHistory = (to, months = 12) => useRequest(`/payroll-histo
 export const savePayrollConfig = (config) => request('/payroll-config', 'PUT', config).then(json => json.config)
 export const savePayrollGestoria = (month, amounts) => request('/payroll-gestoria', 'PUT', { month, amounts }).then(json => json.gestoria)
 export const setPayrollExtrasVia = (month, person, via) => request('/payroll-extras-via', 'PUT', { month, person, via }).then(json => json.extras_via)
-export const setPayrollCashPlan = (month, person, amount) => request('/payroll-cash-plan', 'PUT', { month, person, amount }).then(json => json.cash_plan)
+// 30/11: movimientos del banco (los del CSV de Tesorería) del mes y el siguiente, y los ya revisados
+export const usePayrollBank = (month) => useRequest(`/payroll-bank?month=${month}`)
+export const setPayrollBankDone = (key, action, extra = {}) => request('/payroll-bank-done', 'PUT', { key, action, ...extra })
+export const setPayrollCashPlan =(month, person, amount) => request('/payroll-cash-plan', 'PUT', { month, person, amount }).then(json => json.cash_plan)
 
 // Ficha personal (solo socios). fields: { full_name, dni, birth_date, address, phone, email }
 export const savePayrollPersonal = (id, fields) =>

@@ -1438,3 +1438,9 @@ details[open] .sa-collapsible__arrow {
 .sa-pay-monthnav { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .sa-alta { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .sa-alta .sa-pay-file__input { max-width: 260px; }
+
+/* 30/11: Nóminas › 🏦 Pagos del banco */
+.banco__remesa { border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.banco__remesa p { margin: 4px 0; }
+.banco__hechos { margin-top: 10px; }
+.banco__hechos ul { margin: 6px 0 0 18px; padding: 0; }
