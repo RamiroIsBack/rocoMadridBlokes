@@ -42,6 +42,8 @@
 .cl-row .cl-pos { width: 2.2em; text-align: right; color: #9ca3af; font-weight: 700; flex-shrink: 0; }
 .cl-row .cl-nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cl-row .cl-tp { font-weight: 800; flex-shrink: 0; }
+/* 30/11: "⏱ te quedan X min" junto al nombre, mientras la ventana de 90 min siga abierta. */
+.cl-ventana { flex-shrink: 0; font-size: 0.65em; font-weight: 700; color: #fbbf24; white-space: nowrap; }
 .cl-row.r1 { color: #fbbf24; font-weight: 800; }
 .cl-row.r2 { color: #d1d5db; font-weight: 800; }
 .cl-row.r3 { color: #fb923c; font-weight: 800; }

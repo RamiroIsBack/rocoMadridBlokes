@@ -179,7 +179,13 @@ function ColeccionModoCompe({ estado }) {
       }
       setPidiendoResultado(null)
       setResultadoIdentidadActual(null)
-      setCelebration({ nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0 })
+      // 30/11 (Ramiro): aviso si llega fuera de la ventana de 90 min — se guarda igual, pero no
+      // cuenta para la compe (sí para ligas/estadísticas al acabar). Vale igual para uno mismo
+      // y para quien apunte un profe/recepción en modo tablet.
+      setCelebration({
+        nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0,
+        fueraDeVentana: r?.data?.fueraDeVentana, resultado,
+      })
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
       else console.error('Tablet compe completion failed:', e)
@@ -229,11 +235,18 @@ function ColeccionModoCompe({ estado }) {
       )}
       {celebration && (
         <div style={{
-          background: '#dcfce7', color: '#166534', textAlign: 'center', fontWeight: 700,
+          background: celebration.fueraDeVentana ? '#fef3c7' : '#dcfce7',
+          color: celebration.fueraDeVentana ? '#92400e' : '#166534', textAlign: 'center', fontWeight: 700,
           padding: '10px 12px', borderRadius: 10, marginBottom: 16,
         }}>
           ✓ Bloque {celebration.numero} · {celebration.nombre} · +{celebration.puntos} pts{' '}
-          <button type="button" onClick={() => setCelebration(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: '#166534', textDecoration: 'underline', cursor: 'pointer' }}>Vale</button>
+          <button type="button" onClick={() => setCelebration(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}>Vale</button>
+          {celebration.fueraDeVentana && (
+            <p style={{ fontWeight: 400, fontSize: '0.85rem', margin: '6px 0 0' }}>
+              Fuera de tiempo, ya no cuenta para la compe. Se te guarda este resultado como {celebration.resultado === 'top' ? 'top' : 'bonus'} del
+              {' '}bloque cuando acabe la compe para tus resultados y las ligas, no te preocupes 😉
+            </p>
+          )}
         </div>
       )}
       {pidiendoResultado && (

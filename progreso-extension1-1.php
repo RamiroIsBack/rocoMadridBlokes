@@ -23866,11 +23866,20 @@ function progreso_equip_set_modo_compe($request) {
     ), ARRAY_A);
 
     if ($simular) {
+        // 30/11 (Ramiro, para probar que la ventana de 90 min NUNCA filtra esto): cuántos
+        // resultados pasarán de verdad a ligas/zona personal al apagar — TODOS los top=1 de
+        // user/placeholder, estén o no dentro de la ventana de nadie (misma consulta que usa la
+        // rama real, más abajo, y progreso_equip_apagar_compe_auto).
+        $resultados_a_pasar = $activo ? 0 : intval($wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM " . progreso_equip_table('comp_resultados') . "
+             WHERE competition_id = %d AND top = 1 AND participante_tipo IN ('user', 'placeholder')", $id
+        )));
         return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
             'modoActivoDespues' => $activo, 'bloques' => count($blocks),
+            'resultadosAPasar' => $resultados_a_pasar,
             'aviso' => $activo
                 ? 'Se crearán (o reutilizarán) ' . count($blocks) . ' blokes ocultos, uno por bloque de la compe.'
-                : 'Los blokes de la compe pasarán a publicados (colección normal) y los resultados ya validados contarán en ligas/zona personal.',
+                : "Los blokes de la compe pasarán a publicados (colección normal) y {$resultados_a_pasar} resultados ya validados (dentro o fuera de la ventana de 90 min de cada uno) contarán en ligas/zona personal.",
         )));
     }
 
@@ -24277,7 +24286,7 @@ function progreso_compe_apuntar_resultado($request) {
 
     $ahora = current_time('mysql');
     $existente = $wpdb->get_row($wpdb->prepare(
-        "SELECT id FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        "SELECT id, created_at FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
         $block['competition_id'], $comp_block_id, $participante_tipo, $participante_id
     ), ARRAY_A);
 
@@ -24307,11 +24316,24 @@ function progreso_compe_apuntar_resultado($request) {
     // concreto con la tabla configurable (nunca inventados para bloques fuera de ella).
     $puntos = blokes_compe_puntos_de_resultado($top, $zona, intval($block['number']), blokes_compe_puntos_tabla_get());
 
+    // 30/11 (Ramiro): ¿este resultado cuenta para la clasificación de la compe, o ha llegado
+    // fuera de la ventana de 90 min? El created_at de ESTA fila nunca cambia al actualizar (p.
+    // ej. de bonus a top), así que sirve igual si esto crea o actualiza; el primer created_at de
+    // todos sus resultados en esta compe (ya incluye el de ahora) marca el inicio de su ventana.
+    $este_created_at = $existente ? $existente['created_at'] : $ahora;
+    $primer_created_at = $wpdb->get_var($wpdb->prepare(
+        "SELECT MIN(created_at) FROM " . progreso_equip_table('comp_resultados') . "
+         WHERE competition_id = %d AND participante_tipo = %s AND participante_id = %d AND estado = 'validado'",
+        $block['competition_id'], $participante_tipo, $participante_id
+    ));
+    $fuera_de_ventana = !progreso_compe_en_ventana($este_created_at, progreso_compe_ventana_calcular($primer_created_at));
+
     return rest_ensure_response(array('success' => true, 'data' => array(
         'estado' => $datos['estado'],
         'resultado' => $resultado_in,
         'puntos' => $puntos,
         'categoriaAsignada' => $categoria_asignada,
+        'fueraDeVentana' => $fuera_de_ventana,
     )));
 }
 
@@ -24485,12 +24507,60 @@ function progreso_compe_simular_top($request) {
 // GET /progreso/v1/compe/mis-resultados?competitionId=X — lo que YA ha apuntado el usuario (o
 // subjectUserId, misma regla de supervisión) en esta compe, para que el móvil pinte cada bloque
 // con lo que ya tiene puesto en vez de partir siempre de cero.
-// Ventana de la compe de ESTE participante (Ramiro, 07/11 09:11): 1h30 desde su primer top
-// apuntado en esta compe — un solo intento de sentada, no se repite cada día. Lo de fuera de esa
-// ventana no cuenta para la clasificación de la compe (pero sí para ligas/estadísticas, eso ya
-// lo hace blokes_marcar_completado_si_no_estaba sin mirar la ventana). Se calcula al vuelo desde
-// el primer `created_at` con top=1 — no hace falta guardar la hora de inicio aparte.
+// Ventana de la compe de ESTE participante (Ramiro, 07/11 09:11, formalizada 30/11): 1h30 desde
+// su primer resultado validado en esta compe (top O bonus, lo que llegue antes — un solo intento
+// de sentada, no se repite cada día) y NUNCA cruza la medianoche del día en que se abrió: si
+// empieza a las 23:30, se corta a las 23:59:59 de ese mismo día, no sigue al siguiente. Lo de
+// fuera de esa ventana no cuenta para la CLASIFICACIÓN de la compe (provisional ni de temporada,
+// ni "Puntos" en Participantes) — pero sí se guarda igual en comp_resultados y sí cuenta entero
+// para ligas/zona personal al apagar la compe, eso nunca mira la ventana (ver
+// progreso_equip_aplicar_media_comp_block y los dos "apagar", más arriba en este fichero).
 const PROGRESO_COMPE_VENTANA_MINUTOS = 90;
+
+// Un solo cálculo de la ventana y una sola forma de aplicarlo — lo usan la clasificación de la
+// compe, la de temporada, "Puntos" en Participantes, mis-resultados y el aviso al apuntar fuera
+// de tiempo, para que nunca puedan desincronizarse entre sí. "Configurable" (Ramiro, 30/11): el
+// criterio vive aquí, en dos funciones pequeñas y aisladas — para cambiarlo (otra duración, quitar
+// el corte de medianoche...) solo hace falta tocar progreso_compe_ventana_calcular().
+function progreso_compe_ventana_calcular($primer_created_at) {
+    if (!$primer_created_at) return null;
+    $inicio_ts = strtotime($primer_created_at);
+    $fin_dia_ts = strtotime(date('Y-m-d', $inicio_ts) . ' 23:59:59');
+    $fin_ts = min($inicio_ts + PROGRESO_COMPE_VENTANA_MINUTOS * 60, $fin_dia_ts);
+    return array('inicio' => $primer_created_at, 'finTs' => $fin_ts);
+}
+function progreso_compe_en_ventana($created_at, $ventana) {
+    if (!$ventana) return false;
+    $ts = strtotime($created_at);
+    return $ts >= strtotime($ventana['inicio']) && $ts <= $ventana['finTs'];
+}
+// Dado un array de filas de comp_resultados de UNA sola compe (cada una con al menos
+// 'participante_tipo', 'participante_id' y 'created_at'), calcula la ventana de CADA participante
+// a partir de sus propias filas — todo en memoria, nunca una consulta aparte por participante — y
+// marca cada fila con 'enVentana' (bool). Devuelve clave ("tipo:id") => ventana, para poder
+// enseñar "te quedan X min" en la clasificación.
+function progreso_compe_marcar_ventanas(&$filas) {
+    $primeros = array();
+    foreach ($filas as $f) {
+        $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
+        if (!isset($primeros[$clave]) || $f['created_at'] < $primeros[$clave]) $primeros[$clave] = $f['created_at'];
+    }
+    $ventanas = array();
+    foreach ($primeros as $clave => $primero) $ventanas[$clave] = progreso_compe_ventana_calcular($primero);
+    foreach ($filas as &$f) {
+        $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
+        $f['enVentana'] = progreso_compe_en_ventana($f['created_at'], $ventanas[$clave]);
+    }
+    unset($f);
+    return $ventanas;
+}
+// Minutos restantes de una ventana "ahora mismo", o null si ya se cerró — mismo cálculo en los
+// 3 sitios que lo enseñan (mis-resultados, clasificación de la compe, aviso al apuntar).
+function progreso_compe_ventana_minutos_restantes($ventana) {
+    if (!$ventana) return null;
+    $restante = $ventana['finTs'] - current_time('timestamp');
+    return $restante > 0 ? max(1, (int) round($restante / 60)) : null;
+}
 
 const PROGRESO_COMPE_CATEGORIAS = array('masculina', 'femenina', 'infantil');
 
@@ -24656,17 +24726,22 @@ function progreso_compe_participantes_listar($request) {
     $puntos_tabla = blokes_compe_puntos_tabla_get();
 
     $filas = $wpdb->get_results($wpdb->prepare(
-        "SELECT r.participante_tipo, r.participante_id, r.top, r.zona, b.number AS numero
+        "SELECT r.participante_tipo, r.participante_id, r.top, r.zona, r.created_at, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id = %d AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
         $competition_id
     ), ARRAY_A);
+    // 30/11 (Ramiro): "Puntos" es la puntuación de la COMPE — solo cuenta lo de dentro de la
+    // ventana de 90 min de cada uno, igual que en la clasificación. "Bloques" se deja sin filtrar
+    // a propósito (cuántos ha tocado en total, dato de revisión para Organización, no la nota de
+    // la compe).
+    progreso_compe_marcar_ventanas($filas);
     $por = array();
     foreach ($filas as $f) {
         $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
         if (!isset($por[$clave])) $por[$clave] = array('tipo' => $f['participante_tipo'], 'id' => intval($f['participante_id']), 'puntos' => 0, 'nBloques' => 0);
-        $por[$clave]['puntos'] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if ($f['enVentana']) $por[$clave]['puntos'] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
         $por[$clave]['nBloques']++;
     }
     // También quien ya tiene categoría puesta aunque todavía no haya apuntado ningún bloque.
@@ -24775,6 +24850,9 @@ function progreso_compe_mis_resultados($request) {
     $puntos_tabla = blokes_compe_puntos_tabla_get();
     $data = array();
     $ventana_inicio = null;
+    // 30/11: el total SÍ se filtra por la ventana de 90 min (es "llevas X pts PARA LA COMPE"),
+    // pero $data (lo que ya tiene puesto cada bloque) no — eso es informativo, lo que de verdad
+    // hizo la persona en ese bloque, cuente o no para la compe.
     $total_puntos = 0;
     foreach ($filas as $f) {
         $puntos_bloque = blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
@@ -24782,20 +24860,22 @@ function progreso_compe_mis_resultados($request) {
             'top' => (bool) $f['top'], 'zona' => (bool) $f['zona'], 'intentos' => intval($f['intentos']), 'estado' => $f['estado'],
             'puntos' => $puntos_bloque,
         );
-        $total_puntos += $puntos_bloque;
-        if ($f['top'] && ($ventana_inicio === null || $f['created_at'] < $ventana_inicio)) $ventana_inicio = $f['created_at'];
+        // Antes solo miraba top=1 para el inicio de la ventana — un primer resultado que fuera
+        // bonus (sin top) nunca la abría, y se quedaba sin cerrar nunca de verdad. Ahora
+        // cualquiera de los dos abre la ventana, como pidió Ramiro.
+        if ($ventana_inicio === null || $f['created_at'] < $ventana_inicio) $ventana_inicio = $f['created_at'];
+    }
+    $ventana_calc = progreso_compe_ventana_calcular($ventana_inicio);
+    foreach ($filas as $f) {
+        if (!progreso_compe_en_ventana($f['created_at'], $ventana_calc)) continue;
+        $total_puntos += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
     }
     $ventana = null;
-    if ($ventana_inicio) {
-        // $ventana_inicio viene de current_time('mysql') (hora LOCAL de Madrid) — hay que
-        // compararlo con current_time('timestamp') (el mismo desplazamiento), nunca con time()
-        // a secas (UTC real): si no, sale desplazado por el offset horario de Madrid — cowork,
-        // 07/11 11:00, "sale 149 min en vez de 90".
-        $ahora_ts = current_time('timestamp');
-        $fin_ts = strtotime($ventana_inicio) + PROGRESO_COMPE_VENTANA_MINUTOS * 60;
+    if ($ventana_calc) {
+        $minutos_restantes = progreso_compe_ventana_minutos_restantes($ventana_calc);
         $ventana = array(
-            'inicio' => $ventana_inicio, 'minutosRestantes' => max(0, (int) round(($fin_ts - $ahora_ts) / 60)),
-            'cerrada' => $ahora_ts >= $fin_ts,
+            'inicio' => $ventana_calc['inicio'], 'minutosRestantes' => $minutos_restantes ?? 0,
+            'cerrada' => $minutos_restantes === null,
         );
     }
     $categoria_actual = progreso_compe_categoria_get($competition_id, $participante_tipo, $participante_id);
@@ -24828,6 +24908,12 @@ function progreso_compe_clasificacion($request) {
          ORDER BY r.validado_at ASC", $competition_id
     ), ARRAY_A);
     $puntos_tabla = blokes_compe_puntos_tabla_get();
+    // 30/11 (Ramiro): ventana de 90 min por participante — marca cada fila con 'enVentana' (solo
+    // esas cuentan para la clasificación) y da la ventana de cada clave, para enseñar "te quedan
+    // X min" junto a su nombre. "Últimos tops" y "Bloques más valorados" (más abajo) NO miran
+    // esto — la ventana solo filtra la clasificación/puntuación, nunca la actividad ni las
+    // estrellas.
+    $ventanas_por_clave = progreso_compe_marcar_ventanas($filas);
 
     // Para "⭐ Bloques más valorados" (29/11 20:5x) — todos los bloques de esta compe y sus tops,
     // calculados aquí (blog de equipación, antes de switch_to_blog(1) más abajo para $nombre_de);
@@ -24876,15 +24962,28 @@ function progreso_compe_clasificacion($request) {
         foreach ($filas_placeholder as $fp) $nombres_placeholder[intval($fp['id'])] = $fp['nombre'];
     }
 
+    // 30/11 (Ramiro): desempate en este orden — (a) más tops, (b) bloque más difícil encadenado
+    // (nº de bloque más alto con top), (c) quien llegó antes a esa puntuación (el resultado que
+    // le dio sus puntos finales, por updated_at — created_at no cambia si una fila se actualiza,
+    // p. ej. de bonus a top, y lo que importa aquí es CUÁNDO llegó a ese total). Solo comparten
+    // puesto si empatan en los 4 (puntos incluidos). "Configurable": todo el criterio vive en
+    // $con_puesto, más abajo — un solo sitio para cambiar el orden o añadir/quitar un criterio.
     $por_participante = array();
     foreach ($filas as $f) {
+        if (empty($f['enVentana'])) continue; // fuera de su ventana de 90 min: no cuenta para la clasificación
         $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
         if (!isset($por_participante[$clave])) {
             $por_participante[$clave] = array(
-                'tipo' => $f['participante_tipo'], 'id' => intval($f['participante_id']), 'puntos' => 0,
+                'tipo' => $f['participante_tipo'], 'id' => intval($f['participante_id']),
+                'puntos' => 0, 'tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0,
             );
         }
         $por_participante[$clave]['puntos'] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if (intval($f['top'])) {
+            $por_participante[$clave]['tops']++;
+            $por_participante[$clave]['bloqueMasAlto'] = max($por_participante[$clave]['bloqueMasAlto'], intval($f['numero']));
+        }
+        $por_participante[$clave]['ultimoTs'] = max($por_participante[$clave]['ultimoTs'], strtotime($f['updated_at']));
     }
 
     // 20/11 06:30 (punto 2): categoría de cada participante que aparece aquí, de la tabla nueva
@@ -24942,18 +25041,32 @@ function progreso_compe_clasificacion($request) {
             'clave' => $clave,
             'nombreMostrar' => $nombre_de($info['tipo'], $info['id']),
             'puntos' => $info['puntos'],
+            // Para el desempate (nunca se manda al frontend más que 'puesto' ya resuelto).
+            '_tops' => $info['tops'], '_bloqueMasAlto' => $info['bloqueMasAlto'], '_ultimoTs' => $info['ultimoTs'],
+            // 30/11: "⏱ te quedan X min" junto al nombre mientras su ventana siga abierta — null
+            // en cuanto se cierra, no se enseña nada (igual que en mis-resultados).
+            'minutosRestantes' => progreso_compe_ventana_minutos_restantes($ventanas_por_clave[$clave] ?? null),
         );
     }
-    // 23/11 06:50, punto 3: "los empates comparten puesto" — nunca se desempata por quién llegó
-    // antes. Puesto tipo competición (1,1,1,4,5…): el hueco que deja un empate se nota en el
-    // SIGUIENTE puesto distinto, no se rellena.
+    // 23/11 06:50, punto 3 + 30/11 (Ramiro, orden de desempate): más puntos; si empatan, más
+    // tops; si siguen empatados, el bloque más alto en el que hizo top ("más difícil encadenado");
+    // si siguen empatados, quien llegó antes a esa puntuación (antes en el tiempo gana). Solo
+    // comparten puesto si empatan en TODO. Puesto tipo competición (1,1,1,4,5…): el hueco que
+    // deja un empate se nota en el SIGUIENTE puesto distinto, no se rellena.
     $con_puesto = function($lista) {
-        usort($lista, function($a, $b) { return $b['puntos'] <=> $a['puntos']; });
-        $puesto_actual = 0; $puntos_anterior = null; $vistos = 0;
+        usort($lista, function($a, $b) {
+            if ($a['puntos'] !== $b['puntos']) return $b['puntos'] <=> $a['puntos'];
+            if ($a['_tops'] !== $b['_tops']) return $b['_tops'] <=> $a['_tops'];
+            if ($a['_bloqueMasAlto'] !== $b['_bloqueMasAlto']) return $b['_bloqueMasAlto'] <=> $a['_bloqueMasAlto'];
+            return $a['_ultimoTs'] <=> $b['_ultimoTs'];
+        });
+        $puesto_actual = 0; $clave_anterior = null; $vistos = 0;
         foreach ($lista as &$fila) {
             $vistos++;
-            if ($puntos_anterior === null || $fila['puntos'] !== $puntos_anterior) { $puesto_actual = $vistos; $puntos_anterior = $fila['puntos']; }
+            $clave_empate = $fila['puntos'] . '|' . $fila['_tops'] . '|' . $fila['_bloqueMasAlto'] . '|' . $fila['_ultimoTs'];
+            if ($clave_anterior === null || $clave_empate !== $clave_anterior) { $puesto_actual = $vistos; $clave_anterior = $clave_empate; }
             $fila['puesto'] = $puesto_actual;
+            unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
         return $lista;
     };
@@ -25051,21 +25164,45 @@ function progreso_compe_clasificacion_temporada($request) {
     $ids_sql = implode(',', array_map('intval', array_column($competiciones, 'id')));
 
     $filas = $wpdb->get_results(
-        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, b.number AS numero
+        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, r.created_at, r.updated_at, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id IN ($ids_sql) AND r.participante_tipo = 'user'
            AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
         ARRAY_A
     );
+    // 30/11 (Ramiro): la ventana de 90 min también filtra la clasificación de TEMPORADA — cada
+    // persona tiene una ventana PROPIA por cada compe (su primer resultado de esa compe, mismo
+    // día), nunca una ventana compartida entre pruebas distintas. Se agrupa aquí a mano (en vez
+    // de progreso_compe_marcar_ventanas, pensada para una sola compe) porque $filas junta varias
+    // competiciones a la vez.
+    $primeros_por_grupo = array();
+    foreach ($filas as $f) {
+        $grupo = intval($f['competition_id']) . ':' . intval($f['user_id']);
+        if (!isset($primeros_por_grupo[$grupo]) || $f['created_at'] < $primeros_por_grupo[$grupo]) $primeros_por_grupo[$grupo] = $f['created_at'];
+    }
+    $ventanas_por_grupo = array();
+    foreach ($primeros_por_grupo as $grupo => $primero) $ventanas_por_grupo[$grupo] = progreso_compe_ventana_calcular($primero);
+
     $por_usuario = array(); // user_id => [ numeroPrueba => puntos ]
+    // Para el desempate de temporada (30/11, mismo criterio que una sola compe, sumado a lo
+    // largo de TODAS las pruebas): tops, bloque más difícil encadenado y cuándo llegó a su total.
+    $agregados_por_usuario = array();
     foreach ($filas as $f) {
         $uid = intval($f['user_id']);
         $num = $competicion_a_prueba[intval($f['competition_id'])] ?? null;
         if (!$num) continue;
+        $grupo = intval($f['competition_id']) . ':' . $uid;
+        if (!progreso_compe_en_ventana($f['created_at'], $ventanas_por_grupo[$grupo] ?? null)) continue;
         if (!isset($por_usuario[$uid])) $por_usuario[$uid] = array();
         if (!isset($por_usuario[$uid][$num])) $por_usuario[$uid][$num] = 0;
         $por_usuario[$uid][$num] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if (!isset($agregados_por_usuario[$uid])) $agregados_por_usuario[$uid] = array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
+        if (intval($f['top'])) {
+            $agregados_por_usuario[$uid]['tops']++;
+            $agregados_por_usuario[$uid]['bloqueMasAlto'] = max($agregados_por_usuario[$uid]['bloqueMasAlto'], intval($f['numero']));
+        }
+        $agregados_por_usuario[$uid]['ultimoTs'] = max($agregados_por_usuario[$uid]['ultimoTs'], strtotime($f['updated_at']));
     }
 
     // Categoría de cada usuario: se agrupa con la más reciente que tenga puesta (si cambia de
@@ -25110,19 +25247,30 @@ function progreso_compe_clasificacion_temporada($request) {
             $serie[] = $pts;
             $total += $pts;
         }
+        $ag = $agregados_por_usuario[$uid] ?? array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
         $por_categoria[$cat][] = array(
             'clave' => 'user:' . $uid, 'nombreMostrar' => $nombre_usuario($uid),
             'puntosPorPrueba' => $serie, 'total' => $total,
+            '_tops' => $ag['tops'], '_bloqueMasAlto' => $ag['bloqueMasAlto'], '_ultimoTs' => $ag['ultimoTs'],
         );
     }
-    // Mismo "empates comparten puesto" que en la clasificación de una sola compe.
+    // 30/11 (Ramiro): mismo desempate que la clasificación de una sola compe (más tops, bloque
+    // más difícil encadenado, quien llegó antes), sumado a lo largo de TODAS las pruebas — solo
+    // comparten puesto si empatan en todo.
     $con_puesto = function($lista) {
-        usort($lista, function($a, $b) { return $b['total'] <=> $a['total']; });
-        $puesto_actual = 0; $anterior = null; $vistos = 0;
+        usort($lista, function($a, $b) {
+            if ($a['total'] !== $b['total']) return $b['total'] <=> $a['total'];
+            if ($a['_tops'] !== $b['_tops']) return $b['_tops'] <=> $a['_tops'];
+            if ($a['_bloqueMasAlto'] !== $b['_bloqueMasAlto']) return $b['_bloqueMasAlto'] <=> $a['_bloqueMasAlto'];
+            return $a['_ultimoTs'] <=> $b['_ultimoTs'];
+        });
+        $puesto_actual = 0; $clave_anterior = null; $vistos = 0;
         foreach ($lista as &$fila) {
             $vistos++;
-            if ($anterior === null || $fila['total'] !== $anterior) { $puesto_actual = $vistos; $anterior = $fila['total']; }
+            $clave_empate = $fila['total'] . '|' . $fila['_tops'] . '|' . $fila['_bloqueMasAlto'] . '|' . $fila['_ultimoTs'];
+            if ($clave_anterior === null || $clave_empate !== $clave_anterior) { $puesto_actual = $vistos; $clave_anterior = $clave_empate; }
             $fila['puesto'] = $puesto_actual;
+            unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
         return $lista;
     };

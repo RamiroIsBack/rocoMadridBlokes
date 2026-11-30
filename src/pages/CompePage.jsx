@@ -138,6 +138,9 @@ export default function CompePage() {
   // { compBlockId, numero, mostrarCategoria, resultadoElegido }
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   const [mostrarTemporada, setMostrarTemporada] = useState(false)
+  // 30/11 (Ramiro): aviso al apuntar fuera de la ventana de 90 min — se guarda igual, pero no
+  // cuenta para la compe (sí para ligas/estadísticas al acabar).
+  const [avisoTiempo, setAvisoTiempo] = useState(null)
   // 29/11 (Ramiro): valorar con estrella un bloque de la compe, igual que un bloke normal — el
   // mismo hook que ya usa Colección (useCompletions/rateBloke), apunta directo al bloke oculto
   // (blokePostId) del backend, así que la valoración ya se queda puesta cuando se publique.
@@ -186,6 +189,10 @@ export default function CompePage() {
       // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
       // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
       window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
+      if (resultado !== 'ninguno' && r?.data?.fueraDeVentana) {
+        setAvisoTiempo(`Fuera de tiempo, ya no cuenta para la compe. Se te guarda este resultado como ${resultado === 'top' ? 'top' : 'bonus'} del bloque cuando acabe la compe para tus resultados y las ligas, no te preocupes 😉`)
+        setTimeout(() => setAvisoTiempo(null), 7000)
+      }
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
       else setErr(e.message)
@@ -258,6 +265,7 @@ export default function CompePage() {
             : `Te quedan ${ventana.minutosRestantes} min de tu ventana de 1h30.`}
         </p>
       )}
+      {avisoTiempo && <p className="compe-ventana compe-ventana--cerrada">{avisoTiempo}</p>}
       {err && <p className="compe-page__error">{err}</p>}
       {pidiendoResultado && (
         <ApuntarResultadoModal
@@ -422,10 +430,15 @@ function RecepcionTab({ bloques, competitionId }) {
       // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
       // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
       window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
-      // Aviso de confirmación (cowork, 08/11 11:15).
+      // Aviso de confirmación (cowork, 08/11 11:15). 30/11: si llega fuera de la ventana de 90
+      // min de esta persona, se añade el aviso — se guarda igual, solo no cuenta para la compe.
       if (resultado !== 'ninguno') {
-        setAviso(`✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`)
-        setTimeout(() => setAviso(null), 3000)
+        const base = `✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`
+        const fuera = r?.data?.fueraDeVentana
+        setAviso(fuera
+          ? `${base} — ⚠️ Fuera de tiempo, ya no cuenta para la compe. Se guarda como ${resultado === 'top' ? 'top' : 'bonus'} del bloque para sus resultados y las ligas cuando acabe la compe.`
+          : base)
+        setTimeout(() => setAviso(null), fuera ? 7000 : 3000)
       }
       // Cowork, 09/11 05:30: "los profes loguean los tops de varios usuarios, un profe suele
       // apuntar varios bloques seguidos a la misma persona" — ya NO vuelve sola a la búsqueda
