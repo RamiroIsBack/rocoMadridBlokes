@@ -54,6 +54,9 @@ async function apuntarCompeParaIdentidad(compBlockId, identity, resultado, categ
     err.code = json?.code
     throw err
   }
+  // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos —
+  // si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
+  window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
   return json
 }
 

@@ -211,12 +211,22 @@ export default function App() {
   // bloques son borrador y no cuentan en el mapa de salas de siempre (sale vacío) — mientras
   // hay compe, el mapa de la cabecera pasa a la pared con los bloques reales. Público (sin
   // login), mismo endpoint que /compe y la tele.
+  // 30/11 (Ramiro: "al marcar un bloque como hecho no refresca el mapa de arriba, tengo que dar
+  // F5") — antes solo se pedía una vez al cargar la página, así que los tops/bonus del mapa se
+  // quedaban desactualizados en cuanto alguien apuntaba un resultado sin recargar. Ahora también
+  // se vuelve a pedir cuando MainPage/CompePage avisan con el evento "blokes:compe-resultado-
+  // cambiado" (apuntar o quitar un top/bonus, desde Colección o desde /compe).
   const [compeEstado, setCompeEstado] = useState(null)
   useEffect(() => {
-    fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/estado`)
-      .then(r => r.json())
-      .then(j => setCompeEstado(j?.data?.activo ? j.data : null))
-      .catch(() => {})
+    const cargarCompeEstado = () => {
+      fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/estado`)
+        .then(r => r.json())
+        .then(j => setCompeEstado(j?.data?.activo ? j.data : null))
+        .catch(() => {})
+    }
+    cargarCompeEstado()
+    window.addEventListener('blokes:compe-resultado-cambiado', cargarCompeEstado)
+    return () => window.removeEventListener('blokes:compe-resultado-cambiado', cargarCompeEstado)
   }, [])
 
   // El mapa de salas se pliega por defecto en móvil/tablet (Ramiro, 09/11 06:26: "la cabecera

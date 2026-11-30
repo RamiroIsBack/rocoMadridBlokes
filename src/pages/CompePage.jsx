@@ -183,6 +183,9 @@ export default function CompePage() {
       })
       setTotalPuntos(t => t - puntosAntes + puntosDespues)
       setPidiendoResultado(null)
+      // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
+      // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
+      window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
       else setErr(e.message)
@@ -416,6 +419,9 @@ function RecepcionTab({ bloques, competitionId }) {
       setTotalPuntos(t => t - puntosAntes + puntosDespues)
       if (categoria) setCategoriaActual(categoria)
       setPidiendoResultado(null)
+      // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
+      // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
+      window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
       // Aviso de confirmación (cowork, 08/11 11:15).
       if (resultado !== 'ninguno') {
         setAviso(`✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`)
