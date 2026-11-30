@@ -162,7 +162,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
     el.style.top = (i * rowH) + 'px'
     el.style.height = rowH + 'px'
     el.style.setProperty('--i', i)
-    // 30/11 (Ramiro): "⏱ te quedan X min" junto al nombre de quien tenga la ventana de 90 min
+    // 30/11 (Ramiro): "⏱ te quedan X min" junto al nombre de quien tenga la ventana de 2 h
     // abierta — minutosRestantes llega del backend (null en cuanto se cierra, no se enseña nada).
     const ventanaHtml = (p.minutosRestantes != null) ? `<span class="cl-ventana">⏱ ${p.minutosRestantes}′</span>` : ''
     el.innerHTML = `<span class="cl-pos">${puesto}</span><span class="cl-nm">${label(p)}</span>${ventanaHtml}<span class="cl-tp">${p.puntos}</span>`

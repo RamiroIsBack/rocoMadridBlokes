@@ -23901,7 +23901,7 @@ function progreso_equip_set_modo_compe($request) {
     ), ARRAY_A);
 
     if ($simular) {
-        // 30/11 (Ramiro, para probar que la ventana de 90 min NUNCA filtra esto): cuántos
+        // 30/11 (Ramiro, para probar que la ventana de 2 h NUNCA filtra esto): cuántos
         // resultados pasarán de verdad a ligas/zona personal al apagar — TODOS los top=1 de
         // user/placeholder, estén o no dentro de la ventana de nadie (misma consulta que usa la
         // rama real, más abajo, y progreso_equip_apagar_compe_auto).
@@ -23914,7 +23914,7 @@ function progreso_equip_set_modo_compe($request) {
             'resultadosAPasar' => $resultados_a_pasar,
             'aviso' => $activo
                 ? 'Se crearán (o reutilizarán) ' . count($blocks) . ' blokes ocultos, uno por bloque de la compe.'
-                : "Los blokes de la compe pasarán a publicados (colección normal) y {$resultados_a_pasar} resultados ya validados (dentro o fuera de la ventana de 90 min de cada uno) contarán en ligas/zona personal.",
+                : "Los blokes de la compe pasarán a publicados (colección normal) y {$resultados_a_pasar} resultados ya validados (dentro o fuera de la ventana de 2 h de cada uno) contarán en ligas/zona personal.",
         )));
     }
 
@@ -24376,7 +24376,7 @@ function progreso_compe_apuntar_resultado($request) {
     $puntos = blokes_compe_puntos_de_resultado($top, $zona, intval($block['number']), blokes_compe_puntos_tabla_get());
 
     // 30/11 (Ramiro): ¿este resultado cuenta para la clasificación de la compe, o ha llegado
-    // fuera de la ventana de 90 min? El created_at de ESTA fila nunca cambia al actualizar (p.
+    // fuera de la ventana de 2 h? El created_at de ESTA fila nunca cambia al actualizar (p.
     // ej. de bonus a top), así que sirve igual si esto crea o actualiza; el primer created_at de
     // todos sus resultados en esta compe (ya incluye el de ahora) marca el inicio de su ventana.
     $este_created_at = $existente ? $existente['created_at'] : $ahora;
@@ -24631,15 +24631,15 @@ function progreso_compe_simular_top($request) {
 // GET /progreso/v1/compe/mis-resultados?competitionId=X — lo que YA ha apuntado el usuario (o
 // subjectUserId, misma regla de supervisión) en esta compe, para que el móvil pinte cada bloque
 // con lo que ya tiene puesto en vez de partir siempre de cero.
-// Ventana de la compe de ESTE participante (Ramiro, 07/11 09:11, formalizada 30/11): 1h30 desde
-// su primer resultado validado en esta compe (top O bonus, lo que llegue antes — un solo intento
+// Ventana de la compe de ESTE participante (Ramiro, 07/11 09:11, formalizada 30/11, 2 h desde
+// las 09:10 — antes 1h30): desde su primer resultado validado en esta compe (top O bonus, lo que llegue antes — un solo intento
 // de sentada, no se repite cada día) y NUNCA cruza la medianoche del día en que se abrió: si
 // empieza a las 23:30, se corta a las 23:59:59 de ese mismo día, no sigue al siguiente. Lo de
 // fuera de esa ventana no cuenta para la CLASIFICACIÓN de la compe (provisional ni de temporada,
 // ni "Puntos" en Participantes) — pero sí se guarda igual en comp_resultados y sí cuenta entero
 // para ligas/zona personal al apagar la compe, eso nunca mira la ventana (ver
 // progreso_equip_aplicar_media_comp_block y los dos "apagar", más arriba en este fichero).
-const PROGRESO_COMPE_VENTANA_MINUTOS = 90;
+const PROGRESO_COMPE_VENTANA_MINUTOS = 120; // 30/11 (Ramiro): cambio de norma, antes 90
 
 // Un solo cálculo de la ventana y una sola forma de aplicarlo — lo usan la clasificación de la
 // compe, la de temporada, "Puntos" en Participantes, mis-resultados y el aviso al apuntar fuera
@@ -24857,7 +24857,7 @@ function progreso_compe_participantes_listar($request) {
         $competition_id
     ), ARRAY_A);
     // 30/11 (Ramiro): "Puntos" es la puntuación de la COMPE — solo cuenta lo de dentro de la
-    // ventana de 90 min de cada uno, igual que en la clasificación. "Bloques" se deja sin filtrar
+    // ventana de 2 h de cada uno, igual que en la clasificación. "Bloques" se deja sin filtrar
     // a propósito (cuántos ha tocado en total, dato de revisión para Organización, no la nota de
     // la compe).
     progreso_compe_marcar_ventanas($filas);
@@ -24974,7 +24974,7 @@ function progreso_compe_mis_resultados($request) {
     $puntos_tabla = blokes_compe_puntos_tabla_get();
     $data = array();
     $ventana_inicio = null;
-    // 30/11: el total SÍ se filtra por la ventana de 90 min (es "llevas X pts PARA LA COMPE"),
+    // 30/11: el total SÍ se filtra por la ventana de 2 h (es "llevas X pts PARA LA COMPE"),
     // pero $data (lo que ya tiene puesto cada bloque) no — eso es informativo, lo que de verdad
     // hizo la persona en ese bloque, cuente o no para la compe.
     $total_puntos = 0;
@@ -24991,7 +24991,13 @@ function progreso_compe_mis_resultados($request) {
     }
     $ventana_calc = progreso_compe_ventana_calcular($ventana_inicio);
     foreach ($filas as $f) {
-        if (!progreso_compe_en_ventana($f['created_at'], $ventana_calc)) continue;
+        $en_ventana = progreso_compe_en_ventana($f['created_at'], $ventana_calc);
+        // 30/11 (Ramiro, bug): el frontend sumaba los puntos de cada resultado al total sin mirar
+        // si contaba para la compe — ahora cada bloque lleva su propio 'fueraDeVentana', para que
+        // la tarjeta pueda enseñar "Top · fuera de tiempo (0 pts para la compe)" en vez de sumar
+        // puntos que el total real (de aquí mismo) no cuenta.
+        $data[intval($f['comp_block_id'])]['fueraDeVentana'] = !$en_ventana;
+        if (!$en_ventana) continue;
         $total_puntos += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
     }
     $ventana = null;
@@ -25037,7 +25043,7 @@ function progreso_compe_clasificacion($request) {
          ORDER BY r.validado_at ASC", $competition_id
     ), ARRAY_A);
     $puntos_tabla = blokes_compe_puntos_tabla_get();
-    // 30/11 (Ramiro): ventana de 90 min por participante — marca cada fila con 'enVentana' (solo
+    // 30/11 (Ramiro): ventana de 2 h por participante — marca cada fila con 'enVentana' (solo
     // esas cuentan para la clasificación) y da la ventana de cada clave, para enseñar "te quedan
     // X min" junto a su nombre. "Últimos tops" y "Bloques más valorados" (más abajo) NO miran
     // esto — la ventana solo filtra la clasificación/puntuación, nunca la actividad ni las
@@ -25107,7 +25113,7 @@ function progreso_compe_clasificacion($request) {
     // $con_puesto, más abajo — un solo sitio para cambiar el orden o añadir/quitar un criterio.
     $por_participante = array();
     foreach ($filas as $f) {
-        if (empty($f['enVentana'])) continue; // fuera de su ventana de 90 min: no cuenta para la clasificación
+        if (empty($f['enVentana'])) continue; // fuera de su ventana de 2 h: no cuenta para la clasificación
         $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
         if (!isset($por_participante[$clave])) {
             $por_participante[$clave] = array(
@@ -25308,7 +25314,7 @@ function progreso_compe_clasificacion_temporada($request) {
            AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
         ARRAY_A
     );
-    // 30/11 (Ramiro): la ventana de 90 min también filtra la clasificación de TEMPORADA — cada
+    // 30/11 (Ramiro): la ventana de 2 h también filtra la clasificación de TEMPORADA — cada
     // persona tiene una ventana PROPIA por cada compe (su primer resultado de esa compe, mismo
     // día), nunca una ventana compartida entre pruebas distintas. Se agrupa aquí a mano (en vez
     // de progreso_compe_marcar_ventanas, pensada para una sola compe) porque $filas junta varias

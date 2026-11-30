@@ -8,6 +8,7 @@ import CelebrationDialog from '../components/CelebrationDialog'
 import OnboardingTutorial, { tutorialSeen } from '../components/OnboardingTutorial'
 import IdentityPicker from '../components/IdentityPicker'
 import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
+import FueraDeTiempoModal from '../components/FueraDeTiempoModal'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
@@ -94,7 +95,7 @@ function resaltarSubsala(subzona) {
   if (subzona) window.dispatchEvent(new CustomEvent('blokes:resaltar-subsala', { detail: subzona }))
 }
 
-// Cuenta atrás de la ventana de 1h30 del usuario, fija encima de las tarjetas (30/11, Ramiro) —
+// Cuenta atrás de la ventana de 2 h del usuario, fija encima de las tarjetas (30/11, Ramiro) —
 // componente aparte para que el segundero (setInterval de 1 s) no vuelva a renderizar toda la
 // rejilla de tarjetas/imágenes cada segundo. `ventana` viene de /compe/mis-resultados (mismo
 // helper que la clasificación: primer resultado, top o bonus, mismo día); `pedidaEnMs` es
@@ -111,7 +112,7 @@ function CompeVentanaBanner({ ventana, pedidaEnMs }) {
   }, [activa, ventana?.finTs, pedidaEnMs])
 
   if (!ventana) {
-    return <p className="compe-ventana-sticky compe-ventana-sticky--espera">Tu 1h30 empieza con tu primer top o bonus.</p>
+    return <p className="compe-ventana-sticky compe-ventana-sticky--espera">Tus 2 h empiezan con tu primer top o bonus.</p>
   }
   if (!activa) return null
 
@@ -148,6 +149,8 @@ function ColeccionModoCompe({ estado }) {
   const isTablet = window.blokesSiteData?.userRole === 'tablet'
   const [pickerBloque, setPickerBloque] = useState(null)
   const [celebration, setCelebration] = useState(null)
+  // 30/11 (Ramiro): diálogo modal "fuera de tiempo" — { numero, resultado, nombre } | null.
+  const [avisoFueraDeTiempo, setAvisoFueraDeTiempo] = useState(null)
   // { bloque, identity, mostrarCategoria, resultadoElegido } — 23/11 06:51: SIEMPRE se abre
   // tras elegir identidad (antes solo si faltaba categoría; ahora también hace falta decir Top
   // o Bonus, nunca se asume). `mostrarCategoria` solo se pone a true si el backend la pide de
@@ -200,7 +203,7 @@ function ColeccionModoCompe({ estado }) {
       if (res.ok) setVotosTabletPorBloque(prev => ({ ...prev, [a.compBlockId]: json.data.total }))
     } catch (e) { console.error('Deshacer voto de estrella fallido:', e) }
   }, [avisoEstrella])
-  // 30/11 (Ramiro): cuenta atrás de la ventana de 1h30 de ESTE usuario (nunca en tablet, ahí no
+  // 30/11 (Ramiro): cuenta atrás de la ventana de 2 h de ESTE usuario (nunca en tablet, ahí no
   // hay "yo") — se pide junto con "mis resultados" (mismo endpoint, ya la calculaba para el
   // aviso de Compe) y se vuelve a pedir al abrir la app y después de apuntar, para que el
   // contador del móvil no se desincronice del servidor.
@@ -271,13 +274,17 @@ function ColeccionModoCompe({ estado }) {
       }
       setPidiendoResultado(null)
       setResultadoIdentidadActual(null)
-      // 30/11 (Ramiro): aviso si llega fuera de la ventana de 90 min — se guarda igual, pero no
-      // cuenta para la compe (sí para ligas/estadísticas al acabar). Vale igual para uno mismo
-      // y para quien apunte un profe/recepción en modo tablet.
-      setCelebration({
-        nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0,
-        fueraDeVentana: r?.data?.fueraDeVentana, resultado,
-      })
+      setCelebration({ nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0 })
+      // 30/11 (Ramiro, tras probarlo): el aviso de "fuera de tiempo" tiene que ser un diálogo
+      // modal que solo se cierre a mano (un texto suelto en la página no se notaba) — vale igual
+      // para uno mismo y para quien apunte un profe/recepción en modo tablet (ahí con el nombre
+      // de la persona en el título).
+      if (r?.data?.fueraDeVentana) {
+        setAvisoFueraDeTiempo({
+          numero: p.bloque.numero, resultado,
+          nombre: p.identity.kind === 'self' ? null : p.identity.name,
+        })
+      }
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
       else console.error('Tablet compe completion failed:', e)
@@ -331,19 +338,19 @@ function ColeccionModoCompe({ estado }) {
       )}
       {celebration && (
         <div style={{
-          background: celebration.fueraDeVentana ? '#fef3c7' : '#dcfce7',
-          color: celebration.fueraDeVentana ? '#92400e' : '#166534', textAlign: 'center', fontWeight: 700,
+          background: '#dcfce7', color: '#166534', textAlign: 'center', fontWeight: 700,
           padding: '10px 12px', borderRadius: 10, marginBottom: 16,
         }}>
           ✓ Bloque {celebration.numero} · {celebration.nombre} · +{celebration.puntos} pts{' '}
           <button type="button" onClick={() => setCelebration(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}>Vale</button>
-          {celebration.fueraDeVentana && (
-            <p style={{ fontWeight: 400, fontSize: '0.85rem', margin: '6px 0 0' }}>
-              Fuera de tiempo, ya no cuenta para la compe. Se te guarda este resultado como {celebration.resultado === 'top' ? 'top' : 'bonus'} del
-              {' '}bloque cuando acabe la compe para tus resultados y las ligas, no te preocupes 😉
-            </p>
-          )}
         </div>
+      )}
+      {avisoFueraDeTiempo && (
+        <FueraDeTiempoModal
+          numero={avisoFueraDeTiempo.numero} resultado={avisoFueraDeTiempo.resultado}
+          nombre={avisoFueraDeTiempo.nombre}
+          onCerrar={() => setAvisoFueraDeTiempo(null)}
+        />
       )}
       {avisoEstrella && (
         <div style={{

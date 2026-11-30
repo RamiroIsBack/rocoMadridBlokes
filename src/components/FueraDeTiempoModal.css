@@ -1,0 +1,62 @@
+/* 30/11 (Ramiro): mismo tono visual que ApuntarResultadoModal (arm-*), overlay oscurecido a
+   pantalla completa — z-index por encima de ese otro diálogo por si llegan a coincidir (apuntar
+   fuera de tiempo cierra primero el de arriba). Solo se cierra con la X o "Entendido": el overlay
+   no tiene onClick, tocar fuera no hace nada a propósito. */
+.fdt-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2200;
+  padding: 16px;
+}
+
+.fdt-modal {
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-border);
+  padding: 22px 20px 20px;
+  max-width: 420px;
+  width: 100%;
+  box-sizing: border-box;
+  position: relative;
+  text-align: center;
+}
+
+.fdt-close {
+  position: absolute;
+  top: 10px; right: 10px;
+  background: none;
+  border: none;
+  font-size: 1.1rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: 6px 8px;
+}
+
+.fdt-titulo {
+  font-family: var(--font-serif);
+  font-size: 1.1rem;
+  margin: 4px 28px 10px 0;
+  color: var(--color-text-primary);
+}
+
+.fdt-texto {
+  margin: 0 0 18px;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+
+.fdt-btn {
+  background: #2a2015;
+  color: #fdf7e6;
+  border: none;
+  padding: 14px 18px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  width: 100%;
+}
+.fdt-btn:hover { background: #c8961e; }

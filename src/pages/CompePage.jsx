@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
+import FueraDeTiempoModal from '../components/FueraDeTiempoModal'
 import { useCompletions } from '../hooks/useCompletions'
 import cartelCompe from '../assets/cartel-compe-1fase-26-27.jpg'
 import './CompePage.css'
@@ -138,13 +139,23 @@ export default function CompePage() {
   // { compBlockId, numero, mostrarCategoria, resultadoElegido }
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   const [mostrarTemporada, setMostrarTemporada] = useState(false)
-  // 30/11 (Ramiro): aviso al apuntar fuera de la ventana de 90 min — se guarda igual, pero no
-  // cuenta para la compe (sí para ligas/estadísticas al acabar).
-  const [avisoTiempo, setAvisoTiempo] = useState(null)
+  // 30/11 (Ramiro): aviso al apuntar fuera de la ventana de 2h — se guarda igual, pero no cuenta
+  // para la compe (sí para ligas/estadísticas al acabar). Tras probarlo, un texto suelto en la
+  // página no se notaba — ahora es un diálogo modal, solo se cierra con la X o "Entendido".
+  const [avisoTiempo, setAvisoTiempo] = useState(null) // { numero, resultado } | null
   // 29/11 (Ramiro): valorar con estrella un bloque de la compe, igual que un bloke normal — el
   // mismo hook que ya usa Colección (useCompletions/rateBloke), apunta directo al bloke oculto
   // (blokePostId) del backend, así que la valoración ya se queda puesta cuando se publique.
   const { myRatings, rateBloke } = useCompletions()
+
+  // 30/11 (Ramiro, bug): "Llevas X pts" sumaba r.data.puntos a mano tras cada apuntar, sin mirar
+  // si ese resultado contaba de verdad para la compe (fuera de la ventana de 2h, el backend ya
+  // no lo suma) — el número se desincronizaba del servidor. Mejor pedirlo de nuevo siempre:
+  // nunca hay que confiar en sumar puntos a mano en el cliente.
+  const cargarMisResultados = useCallback((competitionId) => {
+    return api('GET', `/compe/mis-resultados?competitionId=${competitionId}`)
+      .then(rr => { setMisResultados(rr.data || {}); setVentana(rr.ventana || null); setTotalPuntos(rr.totalPuntos || 0) })
+  }, [])
 
   const cargar = useCallback(() => {
     setLoading(true)
@@ -152,8 +163,7 @@ export default function CompePage() {
       .then(r => {
         setEstado(r.data)
         if (r.data?.activo && sd.isLoggedIn) {
-          return api('GET', `/compe/mis-resultados?competitionId=${r.data.competitionId}`)
-            .then(rr => { setMisResultados(rr.data || {}); setVentana(rr.ventana || null); setTotalPuntos(rr.totalPuntos || 0) })
+          return cargarMisResultados(r.data.competitionId)
         }
         // Sin compe activa: en vez de un callejón sin salida durante los días previos, se
         // enseña la próxima compe real (si hay) con fecha y cuenta atrás (cowork, 11/11 05:40).
@@ -163,7 +173,7 @@ export default function CompePage() {
       })
       .catch(e => setErr(e.message))
       .finally(() => setLoading(false))
-  }, [sd.isLoggedIn])
+  }, [sd.isLoggedIn, cargarMisResultados])
 
   useEffect(() => { cargar() }, [cargar])
 
@@ -176,22 +186,16 @@ export default function CompePage() {
     setGuardando(true)
     try {
       const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, ...(categoria ? { categoria } : {}) })
-      const puntosAntes = misResultados[p.compBlockId]?.puntos ?? 0
-      const puntosDespues = resultado === 'ninguno' ? 0 : (r?.data?.puntos ?? 0)
-      setMisResultados(prev => {
-        const next = { ...prev }
-        if (resultado === 'ninguno') delete next[p.compBlockId]
-        else next[p.compBlockId] = { top: resultado === 'top', zona: true, puntos: puntosDespues, estado: 'validado' }
-        return next
-      })
-      setTotalPuntos(t => t - puntosAntes + puntosDespues)
       setPidiendoResultado(null)
+      // 30/11 (Ramiro, bug): antes se sumaba r.data.puntos a mano al total, sin mirar si contaba
+      // de verdad para la compe — se recarga del servidor en vez de sumar aquí, así nunca puede
+      // desincronizarse.
+      await cargarMisResultados(estado.competitionId)
       // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
       // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
       window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
       if (resultado !== 'ninguno' && r?.data?.fueraDeVentana) {
-        setAvisoTiempo(`Fuera de tiempo, ya no cuenta para la compe. Se te guarda este resultado como ${resultado === 'top' ? 'top' : 'bonus'} del bloque cuando acabe la compe para tus resultados y las ligas, no te preocupes 😉`)
-        setTimeout(() => setAvisoTiempo(null), 7000)
+        setAvisoTiempo({ numero: p.numero, resultado })
       }
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
@@ -261,11 +265,16 @@ export default function CompePage() {
       {ventana && (
         <p className={`compe-ventana${ventana.cerrada ? ' compe-ventana--cerrada' : ''}`}>
           {ventana.cerrada
-            ? 'Tu ventana de 1h30 para esta compe ya se cerró — lo que apuntes de más cuenta para ligas, no para la compe.'
-            : `Te quedan ${ventana.minutosRestantes} min de tu ventana de 1h30.`}
+            ? 'Tu ventana de 2 h para esta compe ya se cerró — lo que apuntes de más cuenta para ligas, no para la compe.'
+            : `Te quedan ${ventana.minutosRestantes} min de tu ventana de 2 h.`}
         </p>
       )}
-      {avisoTiempo && <p className="compe-ventana compe-ventana--cerrada">{avisoTiempo}</p>}
+      {avisoTiempo && (
+        <FueraDeTiempoModal
+          numero={avisoTiempo.numero} resultado={avisoTiempo.resultado}
+          onCerrar={() => setAvisoTiempo(null)}
+        />
+      )}
       {err && <p className="compe-page__error">{err}</p>}
       {pidiendoResultado && (
         <ApuntarResultadoModal
@@ -340,6 +349,8 @@ function RecepcionTab({ bloques, competitionId }) {
   // 23/11 06:51/06:52: mismo diálogo único que en Apuntar — { compBlockId, numero,
   // mostrarCategoria, resultadoElegido }, nunca se guarda nada sin decir top/bonus.
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
+  // 30/11 (Ramiro): diálogo modal "fuera de tiempo" — { numero, resultado, nombre } | null.
+  const [avisoTiempo, setAvisoTiempo] = useState(null)
 
   function volverABuscar() {
     setSeleccionado(null); setMisResultados({}); setTotalPuntos(0); setCategoriaActual(null); setQ(''); setResultados(null); setPidiendoResultado(null)
@@ -376,15 +387,26 @@ function RecepcionTab({ bloques, competitionId }) {
     return () => clearTimeout(id)
   }, [q]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 30/11 (Ramiro, bug): "Lleva X pts" sumaba a mano, sin mirar la ventana de 2h — se pide de
+  // nuevo al servidor tras cada apuntar/quitar (igual que tras elegir a la persona), nunca más
+  // una suma local.
+  const cargarMisResultadosPara = useCallback(seleccionadoActual => {
+    const p = seleccionadoActual
+    if (!p) return Promise.resolve()
+    const param = p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : `subjectUserId=${p.id}`
+    return api('GET', `/compe/mis-resultados?competitionId=${competitionId}&${param}`)
+      .then(r => {
+        setMisResultados(r.data || {})
+        setTotalPuntos(r.totalPuntos || 0)
+        setCategoriaActual(r.categoria || null)
+      })
+  }, [competitionId])
+
   async function elegir(p) {
     setSeleccionado(p)
     setErr(null)
     try {
-      const param = p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : `subjectUserId=${p.id}`
-      const r = await api('GET', `/compe/mis-resultados?competitionId=${competitionId}&${param}`)
-      setMisResultados(r.data || {})
-      setTotalPuntos(r.totalPuntos || 0)
-      setCategoriaActual(r.categoria || null)
+      await cargarMisResultadosPara(p)
     } catch (e) {
       setErr(e.message)
     }
@@ -416,29 +438,23 @@ function RecepcionTab({ bloques, competitionId }) {
     try {
       const target = seleccionado.tipo === 'rapido' ? { targetParticipanteRapidoId: seleccionado.id } : { targetUserId: seleccionado.id }
       const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, ...target, ...(categoria ? { categoria } : {}) })
-      const puntosAntes = misResultados[p.compBlockId]?.puntos ?? 0
       const puntosDespues = resultado === 'ninguno' ? 0 : (r?.data?.puntos ?? 0)
-      setMisResultados(prev => {
-        const next = { ...prev }
-        if (resultado === 'ninguno') delete next[p.compBlockId]
-        else next[p.compBlockId] = { top: resultado === 'top', zona: true, puntos: puntosDespues, estado: 'validado' }
-        return next
-      })
-      setTotalPuntos(t => t - puntosAntes + puntosDespues)
       if (categoria) setCategoriaActual(categoria)
       setPidiendoResultado(null)
+      // 30/11 (Ramiro, bug): "Lleva X pts" sumaba r.data.puntos a mano, sin mirar si contaba de
+      // verdad para la compe — se recarga del servidor en vez de sumar aquí.
+      await cargarMisResultadosPara(seleccionado)
       // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
       // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
       window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
-      // Aviso de confirmación (cowork, 08/11 11:15). 30/11: si llega fuera de la ventana de 90
-      // min de esta persona, se añade el aviso — se guarda igual, solo no cuenta para la compe.
+      // Aviso de confirmación (cowork, 08/11 11:15). 30/11: si llega fuera de la ventana de 2h de
+      // esta persona, además del aviso normal sale el diálogo modal con su nombre.
       if (resultado !== 'ninguno') {
-        const base = `✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`
-        const fuera = r?.data?.fueraDeVentana
-        setAviso(fuera
-          ? `${base} — ⚠️ Fuera de tiempo, ya no cuenta para la compe. Se guarda como ${resultado === 'top' ? 'top' : 'bonus'} del bloque para sus resultados y las ligas cuando acabe la compe.`
-          : base)
-        setTimeout(() => setAviso(null), fuera ? 7000 : 3000)
+        setAviso(`✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`)
+        setTimeout(() => setAviso(null), 3000)
+        if (r?.data?.fueraDeVentana) {
+          setAvisoTiempo({ numero: p.numero, resultado, nombre: seleccionado.nombreMostrar })
+        }
       }
       // Cowork, 09/11 05:30: "los profes loguean los tops de varios usuarios, un profe suele
       // apuntar varios bloques seguidos a la misma persona" — ya NO vuelve sola a la búsqueda
@@ -486,6 +502,12 @@ function RecepcionTab({ bloques, competitionId }) {
             onQuitar={quitarResultadoPara}
             onCerrar={cerrarModalPara}
             busy={guardando}
+          />
+        )}
+        {avisoTiempo && (
+          <FueraDeTiempoModal
+            numero={avisoTiempo.numero} resultado={avisoTiempo.resultado} nombre={avisoTiempo.nombre}
+            onCerrar={() => setAvisoTiempo(null)}
           />
         )}
         {aviso && <p className="compe-recepcion-aviso">{aviso}</p>}

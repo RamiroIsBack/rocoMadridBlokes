@@ -894,7 +894,7 @@
   filter: grayscale(0);
 }
 
-/* Cuenta atrás de la ventana de 1h30 en Los Blokes, modo compe (30/11, Ramiro) — fija (sticky)
+/* Cuenta atrás de la ventana de 2 h en Los Blokes, modo compe (30/11, Ramiro) — fija (sticky)
    encima de las tarjetas mientras se hace scroll, nunca las tapa (no es position:fixed, solo
    sticky dentro del flujo normal, así que el resto de la página sigue bajando por debajo).
    top:0 porque coincide con donde aparece .app-nav--floating (z-index:200) al hacer scroll hacia
