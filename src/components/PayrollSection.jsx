@@ -5,6 +5,7 @@ import {
 } from 'recharts'
 import {
   usePayroll, usePayrollHistory, savePayrollConfig, savePayrollPersonal, setOvertimeStatus, setPayrollAbsence, movePayrollPayments, editPayrollOvertime, setPayrollExtrasVia, setPayrollCashPlan,
+  createOvertime, deleteOvertime,
   setPayrollPayment, setPayrollCash, deletePayrollPartial, addPayrollPartial,
   typeLabel, hasBase, sortByType, addOvertimePerson, updateOvertimePerson, PERSON_TYPES,
 } from '../hooks/useOvertime'
@@ -764,15 +765,13 @@ function PersonPayments({ row, month, busy, run, onToggleNomina, extrasVia = {},
             >{allPaid ? 'Pagado' : row.partial_extras > 0 ? `Parcial · falta ${fmtEur(row.extras_outstanding)}` : 'Pendiente'}</button>
           </div>
         )}
-        {/* 29/11: si la gestoría no mete en la nómina las horas extra ni las de fuera de contrato, este mes se pagan aparte */}
-        {row.pay_mode === 'nomina' && row.cash_total == null && (hasHours || (row.contract_extra || 0) > 0.005) && (
+        {/* 30/11: las horas fuera de contrato, aparte o en la nómina (las horas extra van línea a línea en el detalle) */}
+        {row.pay_mode === 'nomina' && row.cash_total == null && (row.contract_extra || 0) > 0.005 && (
           <div>
-            <span className="sa-pay-person-pay__label">
-              {[(row.contract_extra || 0) > 0.005 ? `Fuera de contrato ${fmtEur(row.contract_extra)}` : '', hasHours ? 'horas extra' : ''].filter(Boolean).join(' y ')}
-            </span>
+            <span className="sa-pay-person-pay__label">Fuera de contrato {fmtEur(row.contract_extra)}</span>
             <select
               className="sa-pay-input sa-pay-mode" disabled={busy} value={extrasVia[row.id] || ''}
-              title="Por dónde se pagan este mes las horas extra y las de fuera de contrato"
+              title="Por dónde se pagan este mes las horas fuera de contrato (las horas extra, en «Se paga» de cada línea)"
               onChange={e => run(() => setPayrollExtrasVia(month, row.id, e.target.value), `✓ ${row.name}: ${e.target.value ? `aparte, por ${e.target.value}` : 'en la nómina'}`)}
             >
               <option value="">van en la nómina</option>
@@ -1009,12 +1008,37 @@ function InformePorFormaDeCobro({ rows, config, gestoria }) {
 // El informe general («Nom. RM <mes>») es una lista para ir marcando: qué se paga por la remesa de
 // la gestoría, por transferencia y en efectivo, cada línea con su cuenta exacta, lo ya pagado
 // descontado, ✓ si ya está pagado en Blokes o ☐ si falta. Lo de la gestoría va junto a la remesa.
-function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }) {
+// 30/11 (Álvaro): lo que se paga APARTE de lo habitual de la persona, línea a línea: las horas extra
+// con «Se paga» (e.via) distinto de su vía normal y, en quien cobra por nómina, las horas fuera de
+// contrato si extrasVia[persona] está puesto. Devuelve { transferencia: [...], efectivo: [...] }.
+function partesAparte(r, entries, extrasVia = {}, normal = '') {
+  const out = { transferencia: [], efectivo: [] }
+  const ce = r.contract_extra || 0
+  if (r.pay_mode === 'nomina' && ce > 0.005 && out[extrasVia[r.id]]) {
+    out[extrasVia[r.id]].push({ txt: `fuera de contrato ${fmtEur(ce)}`, importe: ce, horas: 0, contrato: true, falta: Math.min(ce, r.nomina_outstanding || 0) })
+  }
+  entries.filter(e => e.professor === r.id && out[e.via] && e.via !== normal).forEach(e => out[e.via].push({
+    txt: `${fmtHours(e.hours)} h del ${fmtDate(e.date).slice(0, 5)}${e.reason ? ` (${e.reason})` : ''} ${fmtEur(e.amount || 0)}`,
+    importe: e.amount || 0, horas: e.hours, falta: e.status === 'pagado' ? 0 : (e.amount || 0),
+  }))
+  return out
+}
+const sumaDe = (ls, k) => ls.reduce((s, l) => s + (l[k] || 0), 0)
+
+function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, cashPlan = {} }) {
   const gest = gestoria?.amounts || null
   const enEfectivo = r => r.pay_mode !== 'nomina' && config?.pay_channel?.[r.id] === 'efectivo'
-  const extrasTxt = r => r.hours > 0
-    ? (r.rate == null && !r.extras ? ` + ${fmtHours(r.hours)} h extra sin precio` : ` + ${fmtHours(r.hours)} h extra ${fmtEur(r.extras)}`)
+  const extrasTxt = (r, h = r.hours, amt = r.extras) => h > 0.001
+    ? (r.rate == null && !r.extras ? ` + ${fmtHours(h)} h extra sin precio` : ` + ${fmtHours(h)} h extra ${fmtEur(amt)}`)
     : ''
+  // Bloques B/C con lo que va aparte (una línea por persona y vía)
+  const empujarAparte = (r, ap, nota) => ['transferencia', 'efectivo'].forEach(via => {
+    if (!ap[via].length) return
+    ;(via === 'efectivo' ? efect : transf).push({
+      r, key: `${r.id}-aparte-${via}`, desc: `${ap[via].map(x => x.txt).join(' + ')} (${nota})`,
+      importe: sumaDe(ap[via], 'importe'), falta: sumaDe(ap[via], 'falta'),
+    })
+  })
   const yaPagado = r => {
     const ps = r.partials || []
     if (!ps.length) return null
@@ -1032,11 +1056,15 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
       const mixto = r.cash_total != null
       // 29/11: horas extra y horas fuera de contrato aparte este mes (la gestoría no las mete):
       // la remesa lleva solo la nómina del recibo y lo demás va por transferencia o en efectivo
-      const ce = r.contract_extra || 0
-      const aparte = !mixto && (r.extras > 0.005 || ce > 0.005) && extrasVia[r.id]
-      // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo
-      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : aparte ? (r.base || 0) - ce : r.total
-      const pendBanco = mixto ? (r.nomina_outstanding || 0) : aparte ? Math.max(0, (r.nomina_outstanding || 0) - ce) : (r.outstanding || 0)
+      // 30/11: ahora línea a línea (cada hora extra con su «Se paga»)
+      const ap = mixto ? { transferencia: [], efectivo: [] } : partesAparte(r, entries, extrasVia)
+      const apTodo = [...ap.transferencia, ...ap.efectivo]
+      const ceAparte = apTodo.some(x => x.contrato)
+      const apHoras = sumaDe(apTodo, 'horas'), apImp = sumaDe(apTodo, 'importe')
+      const apExtras = apImp - (ceAparte ? (r.contract_extra || 0) : 0)
+      // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo menos lo de aparte
+      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : r.total - apImp
+      const pendBanco = mixto ? (r.nomina_outstanding || 0) : Math.max(0, (r.outstanding || 0) - sumaDe(apTodo, 'falta'))
       // 30/11: lo que se paga de verdad es lo de la gestoría (huelga, retenciones de las extras…):
       // si está, manda; la línea dice el descuento. Con la remesa ya cargada, manda lo que pagó el banco.
       const g = gest && gest[r.id] != null && !r.payment ? gest[r.id] : null
@@ -1044,12 +1072,9 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
       const txtG = Math.abs(dg) > 0.005 ? (dg < 0 ? ` − descuento de la gestoría ${fmtEur(-dg)}` : ` + ajuste de la gestoría ${fmtEur(dg)}`) : ''
       const faltaG = pendBanco > 0.01 ? Math.max(0, pendBanco + dg) : pendBanco
       ajuste.total += dg; ajuste.falta += faltaG - pendBanco
-      remesa.push({ r, desc: `${nom}${aparte ? '' : fuera}${(mixto && !r.extras_in_bank) || aparte ? '' : extrasTxt(r)}${txtG}${menos}`, importe: g != null ? g : porBanco, blokes: porBanco, falta: faltaG, sinGestoria: !!gest && gest[r.id] == null && !r.payment, pagadoEl: r.payment?.date })
-      if (aparte) {
-        const partes = [ce > 0.005 ? `fuera de contrato ${fmtEur(ce)}` : '', extrasTxt(r).replace(/^ \+ /, '')].filter(Boolean).join(' + ')
-        const faltaAparte = ((r.nomina_outstanding || 0) - pendBanco) + (r.extras_outstanding ?? r.extras)
-        ;(aparte === 'efectivo' ? efect : transf).push({ r, desc: `${partes} (aparte de la nómina: la gestoría no lo incluye)`, importe: ce + r.extras, falta: faltaAparte })
-      }
+      const enNom = mixto ? (r.extras_in_bank ? extrasTxt(r) : '') : extrasTxt(r, r.hours - apHoras, r.extras - apExtras)
+      remesa.push({ r, desc: `${nom}${ceAparte ? '' : fuera}${enNom}${txtG}${menos}`, importe: g != null ? g : porBanco, blokes: porBanco, falta: faltaG, sinGestoria: !!gest && gest[r.id] == null && !r.payment, pagadoEl: r.payment?.date })
+      empujarAparte(r, ap, 'aparte de la nómina: la gestoría no lo incluye')
       if (mixto) {
         let ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
         let faltaEf = r.cash_paid ? 0 : (r.extras_outstanding ?? ef)
@@ -1072,19 +1097,26 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
     } else {
       calc = r.base != null ? `fijo ${fmtEur(r.base)}` : ''
     }
-    const desc = (calc ? calc + extrasTxt(r) : extrasTxt(r).replace(/^ \+ /, '')) + (r.rate != null && !calc && r.hours > 0 ? ` (${fmtEur(r.rate)}/h)` : '') + menos
+    // 30/11: horas extra que se pagan por otra vía que la suya (p. ej. en efectivo a quien cobra por transferencia)
+    const ap = partesAparte(r, entries, {}, enEfectivo(r) ? 'efectivo' : 'transferencia')
+    const apTodo = [...ap.transferencia, ...ap.efectivo]
+    const apImp = sumaDe(apTodo, 'importe'), apFalta = sumaDe(apTodo, 'falta')
+    const ext = extrasTxt(r, r.hours - sumaDe(apTodo, 'horas'), r.extras - apImp)
+    const desc = (calc ? calc + ext : ext.replace(/^ \+ /, '')) + (r.rate != null && !calc && r.hours > 0 ? ` (${fmtEur(r.rate)}/h)` : '') + menos
+    const importeR = r.total - apImp, faltaR = Math.max(0, (r.outstanding || 0) - apFalta)
     // 30/11: parte de lo que falta, en efectivo (p. ej. Ana: 303 € → 203 por transferencia y 100 en efectivo).
     // Lo ya entregado en efectivo (pagos parciales en efectivo) se descuenta de esa parte.
     const plan = !enEfectivo(r) ? (parseFloat(cashPlan[r.id]) || 0) : 0
     if (plan > 0.005) {
       const efYa = (r.partials || []).filter(x => (x.method || 'efectivo') === 'efectivo').reduce((s, x) => s + x.amount, 0)
-      const faltaEf = Math.min(Math.max(0, plan - efYa), Math.max(0, r.outstanding || 0))
-      const faltaTr = Math.max(0, (r.outstanding || 0) - faltaEf)
-      transf.push({ r, desc: `${desc} · ${fmtEur(plan)} van en efectivo (bloque C)`, importe: r.total, falta: faltaTr })
-      efect.push({ r, desc: `parte acordada en efectivo de lo que falta (el resto, por transferencia)`, importe: plan, falta: faltaEf })
-    } else {
-      ;(enEfectivo(r) ? efect : transf).push({ r, desc, importe: r.total, falta: r.outstanding || 0 })
+      const faltaEf = Math.min(Math.max(0, plan - efYa), faltaR)
+      const faltaTr = Math.max(0, faltaR - faltaEf)
+      transf.push({ r, desc: `${desc} · ${fmtEur(plan)} van en efectivo (bloque C)`, importe: importeR, falta: faltaTr })
+      efect.push({ r, key: `${r.id}-plan`, desc: `parte acordada en efectivo de lo que falta (el resto, por transferencia)`, importe: plan, falta: faltaEf })
+    } else if (importeR > 0.005 || !apTodo.length) {
+      ;(enEfectivo(r) ? efect : transf).push({ r, desc, importe: importeR, falta: faltaR })
     }
+    empujarAparte(r, ap, 'aparte de su pago habitual')
   })
 
   const total  = rows.reduce((s, r) => s + (r.total || 0), 0) + ajuste.total
@@ -1113,7 +1145,7 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
               const dif = l.blokes != null ? Math.round((l.importe - l.blokes) * 100) / 100 : 0
               const hecho = l.falta <= 0.01
               return (
-                <tr key={l.r.id} className={hecho ? 'pr-control--hecho' : ''}>
+                <tr key={l.key || l.r.id} className={hecho ? 'pr-control--hecho' : ''}>
                   <td className="pr-control__chk">{hecho ? '✓' : '☐'}</td>
                   <td className="nowrap"><strong>{l.r.name}</strong></td>
                   <td>{l.desc}{hecho && l.pagadoEl ? ` · pagado ${fmtDate(l.pagadoEl).slice(0, 5)}` : ''}{l.sinGestoria ? <span className="pr-warn"> · no está en lo de la gestoría</span> : ''}</td>
@@ -1230,7 +1262,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
 
       {/* ── Informe general (25/11): por forma de cobro y cuánto sale por cada vía ── */}
       {/* 29/11: hoja de control (antes: por forma de cobro + vías + pagado/pendiente) */}
-      {!person && <HojaDeControl rows={rows} config={config} gestoria={gestoria} extrasVia={extrasVia} cashPlan={cashPlan} />}
+      {!person && <HojaDeControl rows={rows} entries={entries} config={config} gestoria={gestoria} extrasVia={extrasVia} cashPlan={cashPlan} />}
 
       {/* ── Nómina ── */}
       {person && <section className="pr-section">
@@ -1374,8 +1406,8 @@ function lineasGestoria(r, entries, config, extrasVia = {}) {
       horas: (w - c) * 4, rate: r.rate, importe: r.contract_extra,
     })
   }
-  // 29/11: si este mes sus horas extra se pagan aparte (transferencia/efectivo), no se piden a la gestoría
-  entries.filter(e => e.professor === r.id && e.status !== 'pagado' && !extrasVia[r.id]).forEach(e => lineas.push({
+  // 30/11: las horas extra que se pagan aparte (su «Se paga» en el detalle) no se piden a la gestoría
+  entries.filter(e => e.professor === r.id && e.status !== 'pagado' && !e.via).forEach(e => lineas.push({
     key: e.id, que: `Horas extra del ${fmtDate(e.date)}${e.reason ? ` · ${e.reason}` : ''}`,
     horas: e.hours, rate: e.rate, importe: e.amount || 0,
   }))
@@ -1603,9 +1635,33 @@ export default function PayrollSection() {
     if (parseFloat(editEntry.hours) !== e.hours) body.hours = parseFloat(editEntry.hours)
     const nuevo = editEntry.rate === '' ? '' : parseFloat(editEntry.rate)
     if (nuevo !== (e.rate_custom ? e.rate : '')) body.rate = nuevo
+    if ((editEntry.reason ?? e.reason).trim() !== e.reason) body.reason = editEntry.reason.trim()
     if (Object.keys(body).length) await editPayrollOvertime(e.id, body)
     setEditEntry(null)
   })
+  // 30/11: por dónde se paga cada línea, borrarla y añadir horas sin salir de Nóminas
+  const cambiarVia = (e, via) => run(() => editPayrollOvertime(e.id, { via }),
+    `✓ ${byId[e.professor]?.name}: ${fmtHours(e.hours)} h del ${fmtDate(e.date).slice(0, 5)} ${via ? `aparte, ${via === 'efectivo' ? 'en efectivo' : 'por transferencia'}` : 'con lo suyo'}`)
+  const borrarEntry = e => {
+    if (!window.confirm(`¿Borrar ${fmtHours(e.hours)} h de ${byId[e.professor]?.name} del ${fmtDate(e.date)} (${e.reason})? Se borra también en Supervisión.`)) return
+    run(() => deleteOvertime(e.id), '✓ Línea borrada')
+  }
+  const [nuevaHora, setNuevaHora] = useState(null)   // { professor, date, hours, reason, rate, via }
+  const abrirNuevaHora = () => setNuevaHora({
+    professor: selected || '', date: todayISO().startsWith(month) ? todayISO() : `${month}-01`, hours: '', reason: '', rate: '', via: '',
+  })
+  const guardarNuevaHora = async ev => {
+    ev.preventDefault()
+    const f = nuevaHora
+    const ok = await run(async () => {
+      const { entry } = await createOvertime({ professor: f.professor, date: f.date, hours: parseFloat(String(f.hours).replace(',', '.')), reason: f.reason.trim() })
+      const extra = {}
+      if (f.rate !== '') extra.rate = parseFloat(String(f.rate).replace(',', '.'))
+      if (f.via) extra.via = f.via
+      if (Object.keys(extra).length) await editPayrollOvertime(entry.id, extra)
+    }, `✓ ${byId[f.professor]?.name}: ${f.hours} h añadidas`)
+    if (ok) setNuevaHora(null)
+  }
   // Detalle plegado (23/11); se abre solo al elegir a una persona arriba
   const [verDetalle, setVerDetalle] = useState(false)
   useEffect(() => { if (selected) setVerDetalle(true) }, [selected])
@@ -1642,8 +1698,10 @@ export default function PayrollSection() {
       await action()
       await Promise.all([reload(), history.reload()])
       if (okMsg) setFeedback(okMsg)
+      return true
     } catch (e) {
       setFeedback(`✗ ${e.message}`)
+      return false
     } finally {
       setBusy(false)
       setTimeout(() => setFeedback(''), 2800)
@@ -1951,7 +2009,52 @@ export default function PayrollSection() {
               {feedback && <p className="sa-pay-feedback">{feedback}</p>}
 
               {/* ── Detalle de horas extra ── */}
-              <h3 className="sa-pay-subtitle">Detalle de horas extra{selPerson && <span className="sa-pay-filter"> · {selPerson.name}</span>}</h3>
+              <h3 className="sa-pay-subtitle">
+                Detalle de horas extra{selPerson && <span className="sa-pay-filter"> · {selPerson.name}</span>}
+                {!nuevaHora && <button type="button" className="sa-pay-action nomina-add" onClick={abrirNuevaHora}>＋ Añadir horas</button>}
+              </h3>
+              {nuevaHora && (
+                <form className="sa-pay-file nomina-nueva" onSubmit={guardarNuevaHora}>
+                  <div className="sa-pay-file__grid">
+                    <label className="sa-pay-file__field">
+                      <span>Persona</span>
+                      <select required className="sa-pay-file__input" value={nuevaHora.professor} onChange={ev => setNuevaHora(x => ({ ...x, professor: ev.target.value }))}>
+                        <option value="" disabled>Elegir…</option>
+                        {people.filter(p => p.active).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="sa-pay-file__field">
+                      <span>Fecha</span>
+                      <input type="date" required className="sa-pay-file__input" value={nuevaHora.date} onChange={ev => setNuevaHora(x => ({ ...x, date: ev.target.value }))} />
+                    </label>
+                    <label className="sa-pay-file__field">
+                      <span>Horas</span>
+                      <input type="number" required min="0.25" max="24" step="0.25" className="sa-pay-file__input" value={nuevaHora.hours} onChange={ev => setNuevaHora(x => ({ ...x, hours: ev.target.value }))} />
+                    </label>
+                    <label className="sa-pay-file__field">
+                      <span>€/h</span>
+                      <input type="number" min="0" step="0.5" className="sa-pay-file__input" placeholder={`general ${rates?.[nuevaHora.professor] ?? '—'}`}
+                        title="Vacío = el €/h general de la persona" value={nuevaHora.rate} onChange={ev => setNuevaHora(x => ({ ...x, rate: ev.target.value }))} />
+                    </label>
+                    <label className="sa-pay-file__field">
+                      <span>Se paga</span>
+                      <select className="sa-pay-file__input" value={nuevaHora.via} onChange={ev => setNuevaHora(x => ({ ...x, via: ev.target.value }))}>
+                        <option value="">{rowById[nuevaHora.professor]?.pay_mode === 'nomina' ? 'en la nómina' : 'con su pago'}</option>
+                        <option value="transferencia">🏦 aparte, transferencia</option>
+                        <option value="efectivo">💶 aparte, efectivo</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="sa-pay-file__field">
+                    <span>Motivo</span>
+                    <input required maxLength={300} className="sa-pay-file__input" placeholder="Ej. Equipación" value={nuevaHora.reason} onChange={ev => setNuevaHora(x => ({ ...x, reason: ev.target.value }))} />
+                  </label>
+                  <div className="sa-pay-actions">
+                    <button type="submit" className="sa-list-save__btn" disabled={busy || !nuevaHora.professor || !nuevaHora.reason.trim() || !nuevaHora.hours}>Añadir</button>
+                    <button type="button" className="sa-pay-action" onClick={() => setNuevaHora(null)}>Cancelar</button>
+                  </div>
+                </form>
+              )}
               {shownEntries.length === 0
                 ? <p className="sa-pay-muted sa-pay-empty">No hay horas extra registradas este mes.</p>
                 : (
@@ -1965,6 +2068,7 @@ export default function PayrollSection() {
                           <th>Motivo</th>
                           <th className="sa-pay-num">€/h</th>
                           <th className="sa-pay-num">Importe</th>
+                          <th>Se paga</th>
                           <th>Estado</th>
                         </tr>
                       </thead>
@@ -1982,7 +2086,12 @@ export default function PayrollSection() {
                                       onChange={ev => setEditEntry(x => ({ ...x, hours: ev.target.value }))} />
                                   : fmtHours(e.hours)}
                               </td>
-                              <td className="sa-pay-reason">{e.reason}</td>
+                              <td className="sa-pay-reason">
+                                {editando
+                                  ? <input className="sa-pay-input" maxLength={300} value={editEntry.reason ?? e.reason}
+                                      onChange={ev => setEditEntry(x => ({ ...x, reason: ev.target.value }))} />
+                                  : e.reason}
+                              </td>
                               <td className="sa-pay-num">
                                 {editando
                                   ? <input type="number" min="0" step="0.5" className="sa-pay-input" placeholder={`general ${rates?.[e.professor] ?? '—'}`}
@@ -1992,6 +2101,14 @@ export default function PayrollSection() {
                                   : <>{fmtEur(e.rate)}{e.rate_custom && <div className="sa-pay-paid" title="Precio solo para esta línea">puntual</div>}</>}
                               </td>
                               <td className="sa-pay-num">{fmtEur(e.amount)}</td>
+                              <td>
+                                <select className="sa-pay-input sa-pay-mode" disabled={busy} value={e.via || ''} onChange={ev => cambiarVia(e, ev.target.value)}
+                                  title="Por dónde se paga esta línea">
+                                  <option value="">{rowById[e.professor]?.pay_mode === 'nomina' ? 'en la nómina' : 'con su pago'}</option>
+                                  <option value="transferencia">🏦 aparte, transf.</option>
+                                  <option value="efectivo">💶 aparte, efectivo</option>
+                                </select>
+                              </td>
                               <td className="sa-pay-nowrap">
                                 {editando ? (
                                   <>
@@ -2004,8 +2121,9 @@ export default function PayrollSection() {
                                       status={e.status} disabled={busy}
                                       onClick={() => run(() => setOvertimeStatus({ id: e.id }, e.status === 'pagado' ? 'pendiente' : 'pagado'))}
                                     />
-                                    <button className="sa-pay-action nomina-edit" title="Cambiar las horas o el €/h solo de esta línea"
-                                      onClick={() => setEditEntry({ id: e.id, hours: e.hours, rate: e.rate_custom ? e.rate : '' })}>✎</button>
+                                    <button className="sa-pay-action nomina-edit" title="Cambiar las horas, el €/h o el motivo de esta línea"
+                                      onClick={() => setEditEntry({ id: e.id, hours: e.hours, rate: e.rate_custom ? e.rate : '', reason: e.reason })}>✎</button>
+                                    <button className="sa-pay-action nomina-edit" title="Borrar esta línea" disabled={busy} onClick={() => borrarEntry(e)}>🗑</button>
                                   </>
                                 )}
                               </td>
@@ -2017,8 +2135,10 @@ export default function PayrollSection() {
                   </div>
                 )}
               <p className="sa-pay-note">
-                Las horas las registra gestión en Supervisión → Horas extra. Con ✎ puedes cambiar las horas (se ve igual en Supervisión,
-                es el mismo registro) o poner un €/h solo para esa línea; vacío vuelve al €/h general de Configuración.
+                Las horas las registra gestión en Supervisión → Horas extra, o tú aquí con «＋ Añadir horas». Con ✎ cambias las horas, el
+                motivo o el €/h solo de esa línea (vacío = el €/h general); 🗑 la borra. Es el mismo registro que en Supervisión.
+                «Se paga» dice si la línea va con lo suyo (en la nómina o en su pago habitual) o aparte, por transferencia o en efectivo:
+                lo de aparte no se pide a la gestoría y sale en su bloque de la hoja de control (Nom. RM).
               </p>
               </details>
             </>
