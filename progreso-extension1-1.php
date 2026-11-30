@@ -778,37 +778,48 @@ function blokes_google_login_endpoint($request) {
         // existente (fase 1: "nunca se crea nada solo"); quien no tenía cuenta se quedaba aquí
         // con un error, en los 3 sitios donde sale el botón (login, Mi cuenta, checkout). Ahora,
         // si de verdad no hay ninguna cuenta (ni por _blokes_google_sub, ni por email, ni
-        // ambigüedad de varias) se crea una cuenta normal de cliente — mismo rol que cualquiera
-        // que se registre a mano en el checkout — con el nombre y el email que Google YA
-        // verificó (email_verified lo exige blokes_google_verify_id_token antes de llegar aquí).
-        // Nunca hace falta contraseña: como cualquier login con Google, se entra directo.
+        // ambigüedad de varias) se crea una cuenta normal de cliente con wc_create_new_customer
+        // (mismo camino que cualquier alta manual en este fichero, ver blokes_rm_crear_nino) —
+        // así sale con rol customer, el hook user_register del tema la añade al principal solo,
+        // y WooCommerce manda su email de bienvenida de siempre (nunca envuelto en
+        // blokes_gestion_sin_emails, que es justo para lo contrario). Nombre y email ya
+        // verificados por Google (email_verified lo exige blokes_google_verify_id_token antes
+        // de llegar aquí) — nunca hace falta contraseña, se entra directo.
+        if (!function_exists('wc_create_new_customer')) {
+            return new WP_Error('class_not_found', 'WooCommerce no disponible.', array('status' => 503));
+        }
         $nombre_pila = sanitize_text_field($claims['given_name'] ?? '');
         $apellidos   = sanitize_text_field($claims['family_name'] ?? '');
-        $nombre_completo = trim($nombre_pila . ' ' . $apellidos) ?: $email;
-        $login_base = sanitize_user(current(explode('@', $email)), true);
-        if ($login_base === '') $login_base = 'socio';
-        $login = $login_base;
-        $sufijo = 1;
-        while (username_exists($login)) { $sufijo++; $login = $login_base . $sufijo; }
-        $nuevo_id = wp_insert_user(array(
-            'user_login' => $login, 'user_email' => $email, 'user_pass' => wp_generate_password(32, true, true),
-            'display_name' => $nombre_completo, 'first_name' => $nombre_pila, 'last_name' => $apellidos,
-            'role' => 'customer',
-        ));
+        $nuevo_id = wc_create_new_customer($email, '', '', array('first_name' => $nombre_pila, 'last_name' => $apellidos));
         if (is_wp_error($nuevo_id)) {
             error_log('[blokes-google-login] no se pudo crear cuenta nueva para ' . $email . ': ' . $nuevo_id->get_error_message());
             return new WP_Error('no_se_pudo_crear', 'No se pudo crear tu cuenta. Prueba a registrarte con tu email y contraseña.', array('status' => 500));
         }
         $user = get_user_by('id', $nuevo_id);
         update_user_meta($user->ID, '_blokes_google_sub', $sub);
-        // Multisite: wp_insert_user() crea la cuenta a nivel de RED, pero no la hace miembro de
-        // ESTE sitio (club) por sí solo — sin esto, podría entrar pero sin "pertenecer" al club
-        // donde está el checkout/Mi cuenta (comprobado que esto se llama siempre desde el sitio
-        // del club, ver blokes_es_blog_club() en los 3 sitios donde sale el botón).
+        // Punto 3: también en facturación, con los mismos datos (mismo patrón que el resto de
+        // altas manuales de este fichero — ver el bloque de "billing_first_name" en el alta de
+        // Grupos).
+        update_user_meta($user->ID, 'billing_first_name', $nombre_pila);
+        update_user_meta($user->ID, 'billing_last_name', $apellidos);
+        update_user_meta($user->ID, 'billing_email', $email);
+        // Punto 1: fecha de aceptación del aviso legal que sale debajo del botón — al usar
+        // Google para una cuenta nueva, aceptar es parte del mismo gesto (sin pantalla aparte,
+        // como pidió Ramiro: "lo más fácil posible").
+        update_user_meta($user->ID, '_rm_terminos_aceptados_en', current_time('mysql'));
+        update_user_meta($user->ID, '_rm_terminos_aceptados_via', 'google');
+        // Multisite: wc_create_new_customer() → wp_insert_user() crea la cuenta a nivel de RED,
+        // pero no la hace miembro de ESTE sitio (club) por sí solo — sin esto, podría entrar pero
+        // sin "pertenecer" al club donde está el checkout/Mi cuenta (comprobado que esto se
+        // llama siempre desde el sitio del club, ver blokes_es_blog_club() en los 3 sitios donde
+        // sale el botón).
         if (is_multisite() && !is_user_member_of_blog($user->ID, get_current_blog_id())) {
             add_user_to_blog(get_current_blog_id(), $user->ID, 'customer');
         }
-        error_log('[blokes-google-login] cuenta nueva creada para ' . $email . ' (' . $login . ')');
+        error_log('[blokes-google-login] cuenta nueva creada para ' . $email . ' (' . $user->user_login . ')');
+        // Punto 2: ¿coincide con otra cuenta ya existente (mismo nombre y apellidos)? Se marca
+        // para que Eva lo revise en Grupos — nunca se fusiona sola.
+        blokes_google_marcar_posible_duplicado($user->ID, $nombre_pila, $apellidos);
     }
 
     wp_set_current_user($user->ID, $user->user_login);
@@ -821,6 +832,79 @@ function blokes_google_login_endpoint($request) {
         'success'      => true,
         'redirect_to'  => blokes_google_login_redirect_seguro($request->get_param('redirect_to')),
     ));
+}
+
+// 1/12 (Ramiro, punto 2): al crear una cuenta nueva por Google, ¿coincide (mismo nombre y
+// apellidos tal cual) con otra cuenta YA existente? Google no da teléfono en el perfil básico,
+// así que de momento solo se puede comparar por nombre en el momento de crear la cuenta — el
+// teléfono de facturación se compara en la pantalla de revisión si esa persona llega a tener uno
+// más adelante (ver blokes_google_cuentas_repetidas_listar). Nunca fusiona sola: solo marca.
+function blokes_google_marcar_posible_duplicado($nuevo_uid, $nombre_pila, $apellidos) {
+    if ($nombre_pila === '' || $apellidos === '') return;
+    $otros = get_users(array(
+        'exclude' => array($nuevo_uid),
+        'meta_query' => array(
+            'relation' => 'AND',
+            array('key' => 'first_name', 'value' => $nombre_pila, 'compare' => '='),
+            array('key' => 'last_name', 'value' => $apellidos, 'compare' => '='),
+        ),
+        'number' => 1,
+    ));
+    if ($otros) {
+        update_user_meta($nuevo_uid, '_rm_posible_duplicado_de', intval($otros[0]->ID));
+        error_log('[blokes-google-login] posible duplicado: cuenta nueva ' . $nuevo_uid . ' ↔ ' . intval($otros[0]->ID) . ' (mismo nombre y apellidos) — marcado para revisar en Grupos.');
+    }
+}
+
+// GET /superadmin/v1/gestion/cuentas-repetidas-google — Grupos (Eva): cuentas nuevas creadas por
+// Google que coinciden con otra ya existente, pendientes de revisar. Solo lectura.
+function blokes_google_cuentas_repetidas_listar($request) {
+    $marcadas = get_users(array('meta_key' => '_rm_posible_duplicado_de', 'meta_compare' => 'EXISTS'));
+    $out = array();
+    foreach ($marcadas as $nuevo) {
+        $existente_id = intval(get_user_meta($nuevo->ID, '_rm_posible_duplicado_de', true));
+        $existente = $existente_id ? get_user_by('id', $existente_id) : null;
+        if (!$existente) { delete_user_meta($nuevo->ID, '_rm_posible_duplicado_de'); continue; }
+        $out[] = array(
+            'nuevoUid' => intval($nuevo->ID),
+            'nuevoNombre' => trim($nuevo->first_name . ' ' . $nuevo->last_name) ?: $nuevo->display_name,
+            'nuevoEmail' => $nuevo->user_email,
+            'existenteUid' => intval($existente->ID),
+            'existenteNombre' => trim($existente->first_name . ' ' . $existente->last_name) ?: $existente->display_name,
+            'existenteEmail' => $existente->user_email,
+            'existenteTelefono' => (string) get_user_meta($existente->ID, 'billing_phone', true),
+        );
+    }
+    return rest_ensure_response(array('success' => true, 'data' => $out));
+}
+
+// POST /superadmin/v1/gestion/cuentas-repetidas-google/fusionar — Eva confirma. Nunca borra la
+// cuenta nueva (puede tener ya algo, p. ej. estrellas o tops de la compe) — mueve el enlace de
+// Google ({$sub}) a la cuenta de verdad, para que la próxima vez entre directo en esa, y quita
+// la marca. Simular primero, como el resto de Grupos.
+function blokes_google_cuentas_repetidas_fusionar($request) {
+    $nuevo_uid = intval($request->get_param('nuevoUid'));
+    $existente_uid = intval($request->get_param('existenteUid'));
+    $simular = (bool) $request->get_param('simular');
+    $nuevo = get_user_by('id', $nuevo_uid);
+    $existente = get_user_by('id', $existente_uid);
+    if (!$nuevo || !$existente) return new WP_Error('not_found', 'Alguna de las dos cuentas no existe.', array('status' => 404));
+    if (intval(get_user_meta($nuevo_uid, '_rm_posible_duplicado_de', true)) !== $existente_uid) {
+        return new WP_Error('no_marcada', 'Esto ya no está marcado como posible duplicado (puede que alguien ya lo revisara).', array('status' => 409));
+    }
+    $sub = get_user_meta($nuevo_uid, '_blokes_google_sub', true);
+    if ($simular) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'aviso' => "Se vinculará la cuenta de Google de \"{$nuevo->display_name}\" a \"{$existente->display_name}\" — a partir de ahora entrará ahí directo. La cuenta nueva no se borra.",
+        )));
+    }
+    if ($sub) {
+        update_user_meta($existente_uid, '_blokes_google_sub', $sub);
+        delete_user_meta($nuevo_uid, '_blokes_google_sub');
+    }
+    delete_user_meta($nuevo_uid, '_rm_posible_duplicado_de');
+    blokes_gestion_log(0, 'google_cuenta_repetida_fusionada', array('nuevoUid' => $nuevo_uid), array('existenteUid' => $existente_uid));
+    return rest_ensure_response(array('success' => true));
 }
 
 add_action('rest_api_init', function() {
@@ -985,9 +1069,22 @@ function blokes_google_boton_script() {
 // valor por página, no hace falta repetirlo en el DOM).
 function blokes_google_boton_html($redirect_to = '') {
     if (!defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) return;
+    // 1/12 (Ramiro): aviso legal debajo del botón, en los 3 sitios (login, Mi cuenta, checkout)
+    // — mismas páginas de política de privacidad/condiciones que ya usa WooCommerce en el resto
+    // del checkout, nunca URLs inventadas.
+    $url_privacidad = function_exists('wc_privacy_policy_page_id') ? get_permalink(wc_privacy_policy_page_id()) : '';
+    $url_condiciones = function_exists('wc_terms_and_conditions_page_id') ? get_permalink(wc_terms_and_conditions_page_id()) : '';
     ?>
     <script>window.blokesGoogleRedirectTo = <?php echo wp_json_encode((string) $redirect_to); ?>;</script>
     <div class="blokes-google-boton"></div>
+    <?php if ($url_privacidad || $url_condiciones): ?>
+    <p class="blokes-google-legal">
+        Al continuar con Google aceptas
+        <?php if ($url_privacidad): ?><a href="<?php echo esc_url($url_privacidad); ?>" target="_blank" rel="noopener">la política de privacidad</a><?php endif; ?>
+        <?php if ($url_privacidad && $url_condiciones): ?> y <?php endif; ?>
+        <?php if ($url_condiciones): ?><a href="<?php echo esc_url($url_condiciones); ?>" target="_blank" rel="noopener">las condiciones</a><?php endif; ?>.
+    </p>
+    <?php endif; ?>
     <div class="blokes-google-divider"><span>o con tu email</span></div>
     <?php
     blokes_google_boton_script();
@@ -1001,6 +1098,8 @@ function blokes_google_login_css() {
     $logo_b64 = BLOKES_LOGO_MOSTAZA_B64;
     return <<<CSS
 .blokes-google-boton{display:block;width:100%;min-height:40px;margin:0 0 4px;overflow:visible}
+.blokes-google-legal{font-size:.74rem;color:#6b645a;margin:6px 0 0;line-height:1.4}
+.blokes-google-legal a{color:#6b645a;text-decoration:underline}
 .blokes-google-divider{display:flex;align-items:center;gap:12px;margin:18px 0;color:#6b645a;font-size:.82rem}
 .blokes-google-divider::before,.blokes-google-divider::after{content:"";flex:1;height:1px;background:#e3dfd6}
 .blokes-google-error{color:#8a1f11;background:#fbeaea;border:1px solid #f1c6c0;border-radius:6px;padding:8px 12px;margin-top:10px;font-size:.85rem}
@@ -2012,6 +2111,18 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/gestion/avisar-duplicado', array(
         'methods'             => 'POST',
         'callback'            => 'superadmin_gestion_avisar_duplicado',
+        'permission_callback' => $sa_perm,
+    ));
+    // 1/12 (Ramiro, punto 2): cuentas nuevas por Google que coinciden con otra ya existente —
+    // revisar y fusionar en Grupos, nunca solo.
+    register_rest_route('superadmin/v1', '/gestion/cuentas-repetidas-google', array(
+        'methods'             => 'GET',
+        'callback'            => 'blokes_google_cuentas_repetidas_listar',
+        'permission_callback' => $sa_perm,
+    ));
+    register_rest_route('superadmin/v1', '/gestion/cuentas-repetidas-google/fusionar', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_google_cuentas_repetidas_fusionar',
         'permission_callback' => $sa_perm,
     ));
     register_rest_route('superadmin/v1', '/gestion/exento', array(

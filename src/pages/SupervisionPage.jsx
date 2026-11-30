@@ -24,7 +24,7 @@ function kpiColorTema(hex, oscuro) {
 }
 import {
   useClasses, usePeopleSummary, useGestionGrupos,
-  gestionMarcarCobrado, gestionVuelveTrasLesion, gestionPausar, gestionReanudar, gestionCongelarMes, gestionNota, gestionDarDeBaja, gestionFusionar, gestionPagaClasesSueltas, gestionAvisarDuplicado, gestionExento, gestionCambiarGrupo, gestionOptinWhatsapp, gestionEditarAlumno, gestionBuscarAlumno, gestionAltaCliente, gestionNombresPorRevisarGet, gestionNombreOmitir, gestionNinosAsociar, gestionNinosListadoGet, gestionVincularActividadGet, gestionVincularActividad,
+  gestionMarcarCobrado, gestionVuelveTrasLesion, gestionPausar, gestionReanudar, gestionCongelarMes, gestionNota, gestionDarDeBaja, gestionFusionar, gestionPagaClasesSueltas, gestionAvisarDuplicado, gestionExento, gestionCambiarGrupo, gestionOptinWhatsapp, gestionEditarAlumno, gestionBuscarAlumno, gestionAltaCliente, gestionNombresPorRevisarGet, gestionNombreOmitir, gestionCuentasRepetidasGoogleGet, gestionCuentasRepetidasGoogleFusionar, gestionNinosAsociar, gestionNinosListadoGet, gestionVincularActividadGet, gestionVincularActividad,
   gestionGrupoWellhubSet, gestionGrupoWellhubChecks, gestionGrupoBajoTarifaSet,
   gestionListaEsperaGet, gestionListaEsperaCrear, gestionListaEsperaActualizar, gestionListaEsperaBorrar,
   gestionExternoCrear, gestionExternoActualizar, gestionExternoBorrar, gestionExternoPago,
@@ -3464,6 +3464,9 @@ function GruposTab() {
           <button className={`sv-tab-mini ${vista === 'nombres' ? 'is-active' : ''}`} onClick={() => setVista('nombres')}>
             Nombres por revisar
           </button>
+          <button className={`sv-tab-mini ${vista === 'cuentas-google' ? 'is-active' : ''}`} onClick={() => setVista('cuentas-google')}>
+            Cuentas repetidas (Google)
+          </button>
           <button className={`sv-tab-mini ${vista === 'ninos' ? 'is-active' : ''}`} onClick={() => setVista('ninos')}>
             Niños {ninosSinRevisar > 0 ? <span className="sv-tab-mini__count">({ninosSinRevisar})</span> : ''}
           </button>
@@ -3607,6 +3610,8 @@ function GruposTab() {
       {vista === 'pendientes-cobro' && <PendientesCobroTab busquedaExterna={busqueda} />}
 
       {vista === 'nombres' && <NombresPorRevisarTab />}
+
+      {vista === 'cuentas-google' && <CuentasRepetidasGoogleTab />}
 
       {vista === 'ninos' && <NinosTab grupos={grupos} refetch={refetch} />}
 
@@ -4083,6 +4088,84 @@ function NombresPorRevisarTab() {
                         <button className="sv-tests-select" disabled={busy === f.uid} onClick={() => omitir(f)}>Omitir</button>
                       </td>
                     )}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
+// 1/12 (Ramiro, punto 2): cuentas nuevas creadas al entrar con Google sin tener cuenta todavía,
+// que coinciden por nombre y apellidos con otra YA existente — nunca se fusionan solas. "Fusionar"
+// aquí mueve el enlace de Google a la cuenta de verdad (la próxima vez entra ahí directo); la
+// cuenta nueva no se borra, por si ya tiene algo propio.
+function CuentasRepetidasGoogleTab() {
+  const [filas, setFilas] = useState(null)
+  const [error, setError] = useState(null)
+  const [preview, setPreview] = useState({}) // nuevoUid -> resultado de simular
+  const [busy, setBusy] = useState(null)
+
+  const cargar = useCallback(() => {
+    setFilas(null); setError(null)
+    gestionCuentasRepetidasGoogleGet().then(d => setFilas(Array.isArray(d) ? d : [])).catch(e => setError(e.message))
+  }, [])
+  useEffect(() => { cargar() }, [cargar])
+
+  async function simular(f) {
+    setBusy(f.nuevoUid)
+    try {
+      const res = await gestionCuentasRepetidasGoogleFusionar({ nuevoUid: f.nuevoUid, existenteUid: f.existenteUid, simular: true })
+      setPreview(cur => ({ ...cur, [f.nuevoUid]: res }))
+    } catch (e) { setError(e.message) } finally { setBusy(null) }
+  }
+  async function confirmar(f) {
+    setBusy(f.nuevoUid)
+    try {
+      await gestionCuentasRepetidasGoogleFusionar({ nuevoUid: f.nuevoUid, existenteUid: f.existenteUid, simular: false })
+      setFilas(cur => cur.filter(x => x.nuevoUid !== f.nuevoUid))
+      setPreview(cur => { const { [f.nuevoUid]: _omit, ...rest } = cur; return rest })
+    } catch (e) { setError(e.message) } finally { setBusy(null) }
+  }
+
+  if (filas === null) return <p className="sv-loading">Cargando…</p>
+  return (
+    <>
+      <p className="sv-note">
+        Cuentas nuevas creadas al entrar con Google (sin tener cuenta todavía) que coinciden en nombre y
+        apellidos con otra ya existente. «Fusionar» mueve el enlace de Google a la cuenta de verdad —
+        la próxima vez que entre con Google, entra ahí directo. La cuenta nueva no se borra.
+      </p>
+      {error && <p className="sv-to-warn-txt">{error}</p>}
+      {filas.length === 0 ? <p className="sv-empty">Nada pendiente de revisar.</p> : (
+        <div className="sv-tests-scroll">
+          <table className="sv-tests-table">
+            <thead>
+              <tr><th>Posible cuenta repetida</th><th>Teléfono de la cuenta de verdad</th><th></th></tr>
+            </thead>
+            <tbody>
+              {filas.map(f => {
+                const p = preview[f.nuevoUid]
+                return (
+                  <tr key={f.nuevoUid}>
+                    <td>
+                      Posible cuenta repetida: <strong>{f.nuevoNombre}</strong> ({f.nuevoEmail}, nueva, entró con Google) ↔{' '}
+                      <strong>{f.existenteNombre}</strong> ({f.existenteEmail})
+                    </td>
+                    <td className="sv-ot-muted">{f.existenteTelefono || '—'}</td>
+                    <td>
+                      {p ? (
+                        <>
+                          <span className="sv-ot-muted">{p.data?.aviso}</span>{' '}
+                          <button className="sv-tests-save" disabled={busy === f.nuevoUid} onClick={() => confirmar(f)}>{busy === f.nuevoUid ? 'Fusionando…' : 'Confirmar fusión'}</button>
+                        </>
+                      ) : (
+                        <button className="sv-tests-select" disabled={busy === f.nuevoUid} onClick={() => simular(f)}>Fusionar</button>
+                      )}
+                    </td>
                   </tr>
                 )
               })}

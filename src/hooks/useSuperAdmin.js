@@ -137,6 +137,9 @@ export const gestionEditarAlumno  = body => gestionPost('/gestion/editar-alumno'
 // 20/11 06:30 (punto 1c): "Nombres por revisar".
 export const gestionNombresPorRevisarGet = () => gestionCall('GET', '/gestion/nombres-por-revisar')
 export const gestionNombreOmitir  = uid  => gestionPost(`/gestion/nombres-por-revisar/${uid}/omitir`)
+// 1/12 (Ramiro, punto 2): cuentas nuevas por Google que coinciden con otra ya existente.
+export const gestionCuentasRepetidasGoogleGet = () => gestionCall('GET', '/gestion/cuentas-repetidas-google')
+export const gestionCuentasRepetidasGoogleFusionar = body => gestionPost('/gestion/cuentas-repetidas-google/fusionar', body)
 // 20/11 07:20: pestaña "Niños" — confirmar, asociar a cuenta existente o crear la del niño.
 export const gestionNinosAsociar  = body => gestionPost('/gestion/ninos-asociar', body)
 // 20/11 12:10: listado ligero de la pestaña Niños para el rol profesor — sin pagos ni importes.
