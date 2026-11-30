@@ -108,6 +108,13 @@ function ColeccionModoCompe({ estado }) {
   // verdad (reintenta con el mismo resultadoElegido). `busy` evita doble envío.
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   const [busy, setBusy] = useState(false)
+  // 30/11 (Ramiro, bug): en modo tablet, el profe no podía quitar el resultado de OTRA persona
+  // — resultadoActual solo miraba misResultados, que es solo "lo mío" (nunca se pide en
+  // tablet). Al elegir a alguien en el picker, se piden sus resultados de esta compe (igual que
+  // Recepción en CompePage.jsx) y se guardan aquí, solo para el bloque que se está apuntando
+  // ahora mismo — así ApuntarResultadoModal puede enseñar "Ya apuntado" y "Quitar" también para
+  // otra persona, no solo para uno mismo.
+  const [resultadoIdentidadActual, setResultadoIdentidadActual] = useState(null)
   // 29/11 19:48 (Ramiro): las tarjetas de la compe llevan los mismos botones ✓/★ que un bloke
   // normal. ✓ marcado = ya apuntado (top o bonus) — igual que CompePage.jsx, "mis resultados" de
   // esta compe (no aplica en tablet: ahí no hay "yo", cada toque pregunta quién es primero).
@@ -142,8 +149,22 @@ function ColeccionModoCompe({ estado }) {
   const completarParaIdentidad = useCallback((identity) => {
     const bloque = pickerBloque
     setPickerBloque(null)
-    if (bloque) setPidiendoResultado({ bloque, identity, mostrarCategoria: false, resultadoElegido: null })
-  }, [pickerBloque])
+    if (!bloque) return
+    setPidiendoResultado({ bloque, identity, mostrarCategoria: false, resultadoElegido: null })
+    setResultadoIdentidadActual(null)
+    // Mismo endpoint que usa Recepción (CompePage.jsx) para saber si esta persona ya tiene
+    // resultado en este bloque — necesita blokes_can_supervise() en el backend, que ya tiene
+    // cualquier cuenta con rol "tablet" o profe/supervisor.
+    const param = identity.kind === 'rapido' ? `subjectParticipanteRapidoId=${identity.participante_rapido_id}`
+      : identity.kind === 'ph' ? `subjectPlaceholderId=${identity.placeholder_id}`
+      : `subjectUserId=${identity.user_id}`
+    fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/mis-resultados?competitionId=${estado.competitionId}&${param}`, {
+      credentials: 'include', headers: getAuthHeadersCompe(),
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then(j => setResultadoIdentidadActual(j?.data?.[bloque.compBlockId] || null))
+      .catch(() => {})
+  }, [pickerBloque, estado.competitionId])
 
   const intentarGuardar = useCallback(async (resultado, categoria) => {
     const p = pidiendoResultado
@@ -157,6 +178,7 @@ function ColeccionModoCompe({ estado }) {
         setMisResultados(prev => ({ ...prev, [p.bloque.compBlockId]: { top: resultado === 'top', zona: true } }))
       }
       setPidiendoResultado(null)
+      setResultadoIdentidadActual(null)
       setCelebration({ nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0 })
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
@@ -179,12 +201,12 @@ function ColeccionModoCompe({ estado }) {
         setMisResultados(prev => { const next = { ...prev }; delete next[p.bloque.compBlockId]; return next })
       }
     } catch (e) { console.error(e) }
-    finally { setBusy(false); setPidiendoResultado(null) }
+    finally { setBusy(false); setPidiendoResultado(null); setResultadoIdentidadActual(null) }
   }, [pidiendoResultado])
 
   // 22/11 13:50: la X pide confirmación aparte (dentro de ApuntarResultadoModal) — pulsar fuera,
   // en cambio, no hace nada (el overlay no tiene onClick), para que no se pueda saltar sin querer.
-  const cerrarSinApuntar = useCallback(() => setPidiendoResultado(null), [])
+  const cerrarSinApuntar = useCallback(() => { setPidiendoResultado(null); setResultadoIdentidadActual(null) }, [])
 
   return (
     <main className="app-main">
@@ -219,11 +241,12 @@ function ColeccionModoCompe({ estado }) {
           numero={pidiendoResultado.bloque.numero}
           nombre={pidiendoResultado.identity.name}
           mostrarCategoria={pidiendoResultado.mostrarCategoria}
-          resultadoActual={
-            pidiendoResultado.identity.kind === 'self'
-              ? (misResultados[pidiendoResultado.bloque.compBlockId]?.top ? 'top' : misResultados[pidiendoResultado.bloque.compBlockId]?.zona ? 'bonus' : null)
-              : null
-          }
+          resultadoActual={(() => {
+            const r = pidiendoResultado.identity.kind === 'self'
+              ? misResultados[pidiendoResultado.bloque.compBlockId]
+              : resultadoIdentidadActual
+            return r?.top ? 'top' : r?.zona ? 'bonus' : null
+          })()}
           onElegirResultado={elegirResultado}
           onElegirCategoria={elegirCategoria}
           onQuitar={quitarResultado}

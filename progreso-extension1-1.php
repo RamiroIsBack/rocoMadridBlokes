@@ -24754,9 +24754,13 @@ function progreso_compe_mis_resultados($request) {
     $competition_id = intval($request->get_param('competitionId'));
     $subject_user_id = intval($request->get_param('subjectUserId'));
     $subject_rapido_id = intval($request->get_param('subjectParticipanteRapidoId'));
-    if (($subject_user_id || $subject_rapido_id) && !blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
-    $participante_tipo = $subject_rapido_id ? 'rapido' : 'user';
-    $participante_id = $subject_rapido_id ?: ($subject_user_id ?: get_current_user_id());
+    // 30/11 (Ramiro, bug): faltaba subjectPlaceholderId — en modo tablet, el picker "¿quién lo ha
+    // hecho?" también puede devolver un alumno manual sin cuenta (kind 'ph'), y sin esto nunca se
+    // podía ver ni quitar su resultado (siempre volvía "Alguien", nunca el suyo).
+    $subject_placeholder_id = intval($request->get_param('subjectPlaceholderId'));
+    if (($subject_user_id || $subject_rapido_id || $subject_placeholder_id) && !blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    $participante_tipo = $subject_rapido_id ? 'rapido' : ($subject_placeholder_id ? 'placeholder' : 'user');
+    $participante_id = $subject_rapido_id ?: ($subject_placeholder_id ?: ($subject_user_id ?: get_current_user_id()));
     if (!$competition_id) return new WP_Error('bad_request', 'Falta competitionId.', array('status' => 400));
     $filas = $wpdb->get_results($wpdb->prepare(
         "SELECT r.comp_block_id, r.top, r.zona, r.intentos, r.estado, r.created_at, b.number AS numero
