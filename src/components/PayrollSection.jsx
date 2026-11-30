@@ -832,7 +832,9 @@ function cashDetail(r) {
 // ─── Informe para imprimir / guardar como PDF ───────────────────────────────
 // Se monta directamente en <body> y está oculto en pantalla; al imprimir con printReport()
 // es lo único visible (ver SuperAdminPage.css), así no salen páginas en blanco.
-const CLUB_NAME = 'Rocoteca Madrid'
+// 30/11: las nóminas son del club (no de la Rocoteca): nombre legal y CIF en todos los documentos de Nóminas
+const CLUB_NAME = 'Club Deportivo Elemental RocoMadrid Escalada en Tetuán'
+const CLUB_CIF  = 'G23915655'
 const CLUB_LOGO = 'https://rocomadrid.com/wp-content/uploads/2026/03/logo-estilo-retro1.png'
 
 function reportRef(month, person) {
@@ -1209,7 +1211,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
           <img src={CLUB_LOGO} alt="" className="pr-header__logo" />
           <div>
             <p className="pr-header__org">{CLUB_NAME}</p>
-            <p className="pr-header__dept">Administración · Nóminas</p>
+            <p className="pr-header__dept">CIF {CLUB_CIF} · Administración · Nóminas</p>
           </div>
         </div>
         <div className="pr-header__doc">
@@ -1473,7 +1475,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
           <img src={CLUB_LOGO} alt="" className="pr-header__logo" />
           <div>
             <p className="pr-header__org">{CLUB_NAME}</p>
-            <p className="pr-header__dept">Administración · Nóminas</p>
+            <p className="pr-header__dept">CIF {CLUB_CIF} · Administración · Nóminas</p>
           </div>
         </div>
         <div className="pr-header__doc">
@@ -1483,7 +1485,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
       </header>
 
       <dl className="pr-meta">
-        <div><dt>Para</dt><dd>Gestoría</dd></div>
+        <div><dt>Para</dt><dd>Soto Asesores (Naudy)</dd></div>
         <div><dt>Nóminas de</dt><dd>{monthLabel(month)}</dd></div>
         <div><dt>Referencia</dt><dd>{rect ? 'RECT' : 'PED'}-{month}</dd></div>
         <div><dt>Fecha</dt><dd>{today}</dd></div>
