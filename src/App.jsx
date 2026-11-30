@@ -1,5 +1,4 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
-import { createPortal } from 'react-dom'
 import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation } from 'react-router-dom'
 import MainPage from './pages/MainPage'
 import AdminApp from './admin/AdminApp'
@@ -226,14 +225,6 @@ export default function App() {
   // 22/11 (Álvaro): con sesión iniciada el mapa sale siempre abierto (también en el móvil)
   const [mapaAbierto, setMapaAbierto] = useState(() => !!window.blokesSiteData?.isLoggedIn || (typeof window !== 'undefined' && window.innerWidth >= 1000))
 
-  // Mapa a pantalla completa (Ramiro, 29/11, punto 7) — SOLO a mano, con el botón ⛶. Girar el
-  // móvil ya NO abre esto: Ramiro lo probó y no lo quería como un diálogo que se queda ahí hasta
-  // tocar la X — en horizontal quiere la MISMA página (cabecera, mapa, franja, tarjetas, scroll
-  // normal), solo con el mapa más ancho — eso es puro CSS (@media orientation:landscape), ver
-  // .app-header__salas-wrap en App.css, sin JS ni estado de por medio.
-  const [pantallaCompletaManual, setPantallaCompletaManual] = useState(false)
-  const mapaPantallaCompleta = mapaAbierto && pantallaCompletaManual
-
   // Cabecera de una sola fila en móvil/tablet (Ramiro, 09/11 07:05): apodo, Log out, Ver como,
   // suscripción y el logo de "ver mapa" ya no se quedan siempre desplegados ahí — se pliegan en
   // este menú, que se abre al tocar "⋯" junto al avatar. En ordenador se ignora (CSS: siempre
@@ -253,8 +244,7 @@ export default function App() {
     }).catch(() => {})
   }, [])
 
-  // Contenido del mapa de la cabecera — se usa dos veces (normal y a pantalla completa, punto
-  // 7), un solo sitio donde cambiarlo. Todo lo que usa (mapaAbierto, compeEstado, subsalaStats,
+  // Contenido del mapa de la cabecera. Todo lo que usa (mapaAbierto, compeEstado, subsalaStats,
   // subsalaResaltada, hechosPorSubsala) ya está declarado más arriba en este punto.
   const mapaContenido = (
     <>
@@ -451,37 +441,13 @@ export default function App() {
             )}
           </div>
 
+          {/* 30/11 (Ramiro): quitado el botón ⛶ de pantalla completa — sobraba y descolocaba la
+              cabecera (quedaba flotando en el hueco vacío a la derecha del mapa, en escritorio
+              y en móvil). El mapa grande ahora es SOLO al girar el móvil a horizontal, puro CSS
+              (@media orientation:landscape en App.css), sin diálogo ni botón de por medio. */}
           <div className="app-header__salas-wrap">
             {mapaContenido}
-            {/* 29/11, punto 7: botón ⛶ para abrir el mapa a pantalla completa a mano — opción
-                aparte, independiente de girar el móvil (eso ahora es solo CSS, más abajo). */}
-            {mapaAbierto && (
-              <button
-                type="button"
-                className="app-header__mapa-expandir"
-                onClick={() => setPantallaCompletaManual(true)}
-                aria-label="Ver el mapa a pantalla completa"
-                title="Ver el mapa a pantalla completa"
-              >⛶</button>
-            )}
           </div>
-          {/* Mapa a pantalla completa (punto 7) — portal a document.body: un position:fixed
-              dentro de la cabecera podría quedar atrapado por el transform de .app-nav--floating
-              al hacer scroll, en vez de cubrir toda la pantalla de verdad. */}
-          {mapaPantallaCompleta && createPortal(
-            <div className="app-header__mapa-overlay">
-              <button
-                type="button"
-                className="app-header__mapa-overlay-cerrar"
-                onClick={() => setPantallaCompletaManual(false)}
-                aria-label="Cerrar el mapa a pantalla completa"
-              >✕</button>
-              <div className="app-header__salas-wrap app-header__salas-wrap--overlay">
-                {mapaContenido}
-              </div>
-            </div>,
-            document.body
-          )}
 
           <SaludoSeccion sd={sd} />
 
