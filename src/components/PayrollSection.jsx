@@ -1424,8 +1424,11 @@ function PedidoPanel({ month, rows, entries, config, extrasVia, personal, sel, s
   )
 }
 
-function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {}, sel = null, rect = false }) {
+function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extrasVia = {}, sel = null, rect = false }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
+  // 30/11: la nómina que mandó la gestoría (líquido), al lado de lo que hay que añadir (bruto). No se
+  // suman: el plus lleva retenciones y el neto final lo calcula la gestoría.
+  const gest = gestoria?.amounts || null
   const enNomina = rows.filter(r => r.pay_mode === 'nomina' && r.type !== 'socio' && (!sel || sel.has(r.id)))
   const datos = enNomina.map(r => ({ r, lineas: lineasGestoria(r, entries, config, extrasVia) }))
     .filter(d => !(rect || sel) || d.lineas.length)
@@ -1496,15 +1499,19 @@ function GestoriaPedido({ month, rows, entries, config, personal, extrasVia = {}
                     <td className="num">{fmtEur(l.importe)}</td>
                   </tr>
                 )),
+                <tr key={`${r.id}-nom`}>
+                  <td /><td>Nómina de {monthLabel(month).toLowerCase()} que nos mandasteis (líquido)</td><td /><td />
+                  <td className="num">{gest && gest[r.id] != null ? fmtEur(gest[r.id]) : '—'}</td>
+                </tr>,
                 <tr key={`${r.id}-sub`} className="pr-subtotal">
-                  <td /><td>Total a añadir como «Plus Productividad»</td><td /><td />
+                  <td /><td>A añadir como «Plus Productividad» (bruto)</td><td /><td />
                   <td className="num"><strong>{fmtEur(sub)}</strong></td>
                 </tr>,
               ]
             })}
           </tbody>
           <tfoot>
-            <tr><td>Total</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
+            <tr><td>Total a añadir (bruto)</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
           </tfoot>
         </table>
       </section>
@@ -2030,7 +2037,7 @@ export default function PayrollSection() {
         />
       )}
       {data && docKind === 'gestoria' && (
-        <GestoriaPedido month={month} rows={rows} entries={entries} config={data.config} personal={personal} extrasVia={data.extras_via || {}} sel={pedidoSel} rect={pedidoRect} />
+        <GestoriaPedido month={month} rows={rows} entries={entries} config={data.config} personal={personal} gestoria={data.gestoria} extrasVia={data.extras_via || {}} sel={pedidoSel} rect={pedidoRect} />
       )}
     </div>
   )
