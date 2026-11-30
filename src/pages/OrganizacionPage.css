@@ -296,6 +296,9 @@
 /* Ramiro, 13/11 05:30: botón "ghost" con texto #2a2015 (marrón oscuro) sobre fondo
    transparente — invisible encima del fondo oscuro de la página. */
 .org__btn--ghost { background: none; color: var(--color-text-primary); border: 1.5px solid var(--color-border); }
+/* 30/11: "Borrar participantes" (irreversible) — rojo, para que no se confunda con el resto. */
+.org__btn--danger { background: #7f1d1d; color: #fecaca; }
+.org__btn--danger:hover:not(:disabled) { background: #991b1b; }
 
 .org__week-row {
   display: flex;

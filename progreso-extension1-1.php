@@ -1633,6 +1633,13 @@ add_action('rest_api_init', function() {
         // salga como 403 normal de WP REST en vez de dentro de la respuesta.
         'methods' => 'POST', 'callback' => 'progreso_equip_set_modo_compe', 'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 30/11 (Ramiro): "borramos todos los participantes actuales, que eran de prueba" — vaciar
+    // de un tirón resultados/categorías/rápidos de UNA compe, sin tocar los bloques/mapa/fotos.
+    // Mismo nivel de permiso que encender/apagar el modo compe (solo un socio, acción que no se
+    // puede deshacer).
+    register_rest_route('progreso/v1', '/equipacion/competitions/(?P<id>\d+)/participantes', array(
+        'methods' => 'DELETE', 'callback' => 'progreso_equip_competition_vaciar_participantes', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('progreso/v1', '/compe/estado', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_estado', 'permission_callback' => '__return_true',
     ));
@@ -23892,6 +23899,28 @@ function progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet = 0
 // verdad si la había) y cualquier resultado YA VALIDADO de esta compe se traspasa a completions
 // normales (zona personal + ligas) — lo que siga "pendiente" o "rechazado" no cuenta, igual que
 // antes de apagar el modo.
+// DELETE /progreso/v1/equipacion/competitions/{id}/participantes (Ramiro, 30/11: "borramos todos
+// los participantes actuales, que eran de prueba") — vacía de un tirón TODO lo que haya apuntado
+// cualquiera en esta compe (comp_resultados, comp_categorias, comp_participantes_rapidos y su
+// historial de cambios de categoría), para poder empezar de cero. NUNCA toca comp_blocks (mapa,
+// color, fotos, posiciones) ni las estrellas de tablet (comp_estrellas_tablet) — eso no es "un
+// participante", y Ramiro no lo pidió. No se puede deshacer, por eso exige socio (mismo nivel que
+// encender/apagar el modo compe).
+function progreso_equip_competition_vaciar_participantes($request) {
+    if (!blokes_es_socio()) return new WP_Error('forbidden', 'Solo un socio puede vaciar los participantes.', array('status' => 403));
+    global $wpdb;
+    $id = intval($request['id']);
+    $comp = $wpdb->get_row($wpdb->prepare("SELECT id FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id), ARRAY_A);
+    if (!$comp) return new WP_Error('not_found', 'Competición no encontrada.', array('status' => 404));
+    $resultados_borrados = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d", $id));
+    $categorias_borradas = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_categorias') . " WHERE competition_id = %d", $id));
+    $rapidos_borrados = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE competition_id = %d", $id));
+    $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_categoria_log') . " WHERE competition_id = %d", $id));
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'resultadosBorrados' => $resultados_borrados, 'categoriasBorradas' => $categorias_borradas, 'rapidosBorrados' => $rapidos_borrados,
+    )));
+}
+
 function progreso_equip_set_modo_compe($request) {
     if (!blokes_es_socio()) return new WP_Error('forbidden', 'Solo un socio puede encender o apagar el modo compe.', array('status' => 403));
     global $wpdb;

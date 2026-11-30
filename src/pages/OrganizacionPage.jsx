@@ -3164,6 +3164,21 @@ function CompeParticipantesView({ compId }) {
     } catch (e) { showToast(e.message || 'No se ha podido cambiar la categoría.') } finally { setGuardandoClave(null) }
   }
 
+  // 30/11 (Ramiro: "borramos todos los participantes actuales, que eran de prueba") — vacía de
+  // un tirón resultados/categorías/rápidos de ESTA compe. No toca el mapa/bloques/fotos. No se
+  // puede deshacer — doble confirmación con el nº real de participantes antes de mandarlo.
+  const [vaciando, setVaciando] = useState(false)
+  const vaciarParticipantes = async () => {
+    const n = data?.participantes?.length || 0
+    if (!window.confirm(`¿Borrar los ${n} participantes de esta compe (resultados, categorías y pases rápidos)? Es de prueba, no se puede deshacer. El mapa, los bloques y sus fotos NO se tocan.`)) return
+    setVaciando(true)
+    try {
+      const r = await api('DELETE', `/equipacion/competitions/${compId}/participantes`)
+      showToast(`Borrados: ${r.data.resultadosBorrados} resultados, ${r.data.categoriasBorradas} categorías, ${r.data.rapidosBorrados} pases rápidos.`)
+      await reload()
+    } catch (e) { showToast(e.message || 'No se han podido borrar los participantes.') } finally { setVaciando(false) }
+  }
+
   if (loading && !data) return <p className="org__hint">Cargando participantes...</p>
   if (error && !data) return <p className="org__error">{error}</p>
   if (!data) return null
@@ -3183,6 +3198,14 @@ function CompeParticipantesView({ compId }) {
         Buscador, filtro de posibles errores y corrección de categoría — una vez elegida, solo se
         corrige aquí (profes, gestión o un socio). Queda registrado quién la cambió y cuándo.
       </p>
+      {data.participantes.length > 0 && (
+        <button
+          type="button" className="org__btn org__btn--danger" disabled={vaciando}
+          onClick={vaciarParticipantes} style={{ marginBottom: 10 }}
+        >
+          {vaciando ? 'Borrando…' : `🗑 Borrar los ${data.participantes.length} participantes (empezar de cero)`}
+        </button>
+      )}
       <div className="org__add-actions">
         <input
           type="text" className="org__part-buscador" placeholder="Buscar por nombre, alias o teléfono..."
