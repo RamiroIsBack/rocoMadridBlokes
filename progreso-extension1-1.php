@@ -1713,6 +1713,12 @@ add_action('rest_api_init', function() {
         'methods' => 'GET', 'callback' => 'progreso_compe_participantes_listar',
         'permission_callback' => function() { return progreso_compe_puede_corregir_categoria(); },
     ));
+    // 30/11 20:25 (URGENTE, bug del bloque 17): historial de cambios de UN participante — mismo
+    // permiso que la lista de Participantes, se abre desde ahí.
+    register_rest_route('progreso/v1', '/compe/participante-historial', array(
+        'methods' => 'GET', 'callback' => 'progreso_compe_participante_historial',
+        'permission_callback' => function() { return progreso_compe_puede_corregir_categoria(); },
+    ));
     // 23/11 06:50/06:47: tabla de puntos por bloque — visible para quien puede supervisar
     // (Organización la enseña), editable solo por un socio (afecta a la puntuación de verdad).
     register_rest_route('progreso/v1', '/compe/puntos-tabla', array(
@@ -21001,7 +21007,12 @@ function progreso_equip_ensure_tables() {
     // BLOQUE (no a una persona), cada toque suma +1, repetible. Aparte de bloke_interactions de
     // cada usuario, nunca mezclado — un voto por fila, con quién y cuándo, para poder deshacer el
     // último sin ambigüedad (se borra por su propio id, nunca "el más reciente de cualquiera").
-    $version = '21';
+    // v22 (30/11 20:25, URGENTE — bug del bloque 17 Bonus→Top): tabla comp_resultado_log — quién,
+    // cuándo, de qué a qué y desde dónde (móvil/tablet/recepción) de CADA apuntar/cambiar/quitar
+    // resultado, visible en Organización → Compe → Participantes. Necesario para poder diagnosticar
+    // de verdad la próxima vez que algo así vuelva a pasar (no se pudo reproducir con solo leer el
+    // código esta vez).
+    $version = '22';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -21263,6 +21274,22 @@ function progreso_equip_ensure_tables() {
         created_at          datetime            NOT NULL,
         PRIMARY KEY (id),
         KEY por_bloque (comp_block_id)
+    ) {$charset};");
+
+    dbDelta("CREATE TABLE " . progreso_equip_table('comp_resultado_log') . " (
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        competition_id      bigint(20) UNSIGNED NOT NULL,
+        comp_block_id       bigint(20) UNSIGNED NOT NULL,
+        participante_tipo   varchar(12)         NOT NULL,
+        participante_id     bigint(20) UNSIGNED NOT NULL,
+        valor_anterior      varchar(10)         NOT NULL DEFAULT '',
+        valor_nuevo         varchar(10)         NOT NULL DEFAULT '',
+        origen              varchar(12)         NOT NULL DEFAULT '',
+        actor_user_id       bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+        actor_nombre        varchar(190)        NOT NULL DEFAULT '',
+        created_at          datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY por_participante (competition_id, participante_tipo, participante_id)
     ) {$charset};");
 
     update_option('blokes_equip_tables_version', $version);
@@ -24462,16 +24489,28 @@ function progreso_compe_apuntar_resultado($request) {
         }
     }
 
+    // 30/11 20:25 (URGENTE, bug del bloque 17): "Historial de cada resultado — quién, cuándo, de
+    // qué a qué y desde dónde" — `origen` lo manda el frontend ('movil'|'tablet'|'recepcion'),
+    // nunca se adivina aquí (self vs target no basta: la tablet también apunta "por otro" igual
+    // que Recepción). $existente ahora trae top/zona, no solo id/created_at, para poder guardar
+    // el valor ANTERIOR en el historial.
+    $origen = sanitize_key((string) $request->get_param('origen'));
+    if (!in_array($origen, array('movil', 'tablet', 'recepcion'), true)) $origen = 'desconocido';
+
     $ahora = current_time('mysql');
     $existente = $wpdb->get_row($wpdb->prepare(
-        "SELECT id, created_at FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        "SELECT id, created_at, top, zona FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
         $block['competition_id'], $comp_block_id, $participante_tipo, $participante_id
     ), ARRAY_A);
+    $valor_anterior = $existente ? (intval($existente['top']) ? 'top' : (intval($existente['zona']) ? 'bonus' : '')) : '';
 
     // 23/11 06:51, punto 6: "ninguno" quita el resultado de verdad (se puede cambiar o quitar
     // lo que ya estaba apuntado) — nunca se queda una fila a medias con top=0 y zona=0.
     if ($resultado_in === 'ninguno') {
-        if ($existente) $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($existente['id'])), array('%d'));
+        if ($existente) {
+            $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($existente['id'])), array('%d'));
+            progreso_compe_log_resultado($block['competition_id'], $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, '', $origen);
+        }
         return rest_ensure_response(array('success' => true, 'data' => array('estado' => 'quitado', 'puntos' => 0, 'categoriaAsignada' => null)));
     }
 
@@ -24488,6 +24527,9 @@ function progreso_compe_apuntar_resultado($request) {
             'competition_id' => $block['competition_id'], 'comp_block_id' => $comp_block_id,
             'participante_tipo' => $participante_tipo, 'participante_id' => $participante_id, 'created_at' => $ahora,
         )));
+    }
+    if ($valor_anterior !== $resultado_in) {
+        progreso_compe_log_resultado($block['competition_id'], $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, $resultado_in, $origen);
     }
 
     // 23/11 06:50, punto 4: "+N pts · bloque X" en vez de "+1 TOP" — puntos de este resultado
@@ -24512,7 +24554,57 @@ function progreso_compe_apuntar_resultado($request) {
         'puntos' => $puntos,
         'categoriaAsignada' => $categoria_asignada,
         'fueraDeVentana' => $fuera_de_ventana,
+        // 30/11 (Ramiro, punto 4): "corregir o quitar un resultado que YA existía siempre debe
+        // poderse... sin el aviso de fuera de tiempo — ese aviso es solo para resultados NUEVOS".
+        // El frontend usa esto (más fiable que fijarse en su propio estado antes de guardar) para
+        // no enseñar el diálogo cuando esto era solo un cambio top↔bonus de un resultado previo.
+        'eraNuevo' => !$existente,
     )));
+}
+
+// Historial de un resultado (Ramiro, 30/11 20:25, bug del bloque 17): quién, cuándo, de qué a
+// qué y desde dónde — se llama justo después de aplicar el cambio de verdad en comp_resultados,
+// nunca antes (si la escritura fallara, no queda un log de algo que no pasó). $valor_anterior/
+// $valor_nuevo son 'top'|'bonus'|'' ('' = no tenía, o se ha quitado). No registra un "cambio" que
+// no cambia nada (p. ej. volver a tocar Top ya estando en Top).
+function progreso_compe_log_resultado($competition_id, $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, $valor_nuevo, $origen) {
+    global $wpdb;
+    $actor_id = get_current_user_id();
+    $actor = $actor_id ? get_userdata($actor_id) : null;
+    $wpdb->insert(progreso_equip_table('comp_resultado_log'), array(
+        'competition_id' => $competition_id, 'comp_block_id' => $comp_block_id,
+        'participante_tipo' => $participante_tipo, 'participante_id' => $participante_id,
+        'valor_anterior' => $valor_anterior, 'valor_nuevo' => $valor_nuevo, 'origen' => $origen,
+        'actor_user_id' => $actor_id, 'actor_nombre' => $actor ? $actor->display_name : '',
+        'created_at' => current_time('mysql'),
+    ));
+}
+
+// GET /progreso/v1/compe/participante-historial?competitionId=X&participanteTipo=Y&participanteId=Z
+// — Organización → Compe → Participantes, al abrir a alguien (Ramiro, 30/11 20:25). Mismo permiso
+// que la lista de participantes (profes/gestión/socio).
+function progreso_compe_participante_historial($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo'));
+    $participante_id = intval($request->get_param('participanteId'));
+    if (!$competition_id || !$participante_tipo || !$participante_id) {
+        return new WP_Error('bad_request', 'Falta competitionId, participanteTipo o participanteId.', array('status' => 400));
+    }
+    $filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT l.valor_anterior, l.valor_nuevo, l.origen, l.actor_nombre, l.created_at, b.number AS numero
+         FROM " . progreso_equip_table('comp_resultado_log') . " l
+         JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = l.comp_block_id
+         WHERE l.competition_id = %d AND l.participante_tipo = %s AND l.participante_id = %d
+         ORDER BY l.created_at DESC, l.id DESC",
+        $competition_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    return rest_ensure_response(array('success' => true, 'data' => array_map(function($f) {
+        return array(
+            'numero' => intval($f['numero']), 'valorAnterior' => $f['valor_anterior'] ?: null, 'valorNuevo' => $f['valor_nuevo'] ?: null,
+            'origen' => $f['origen'], 'actorNombre' => $f['actor_nombre'], 'cuando' => $f['created_at'],
+        );
+    }, $filas)));
 }
 
 // Total de estrellas de un bloque de compe: valoraciones de cada usuario (bloke_interactions.
@@ -24606,17 +24698,37 @@ function progreso_compe_buscar_participante($request) {
         if ($clase) $clase_por_email[strtolower($sub['email'])] = $clase;
     }
 
+    // 30/11 20:25 (Ramiro, punto 5): antes solo buscaba en display_name/user_nicename — el
+    // "nicename" es un slug del user_login viejo, casi nunca el nombre real, y display_name
+    // tampoco siempre lo es. Ahora busca por nombre y apellidos de verdad (first_name/last_name,
+    // o los de facturación si esos están vacíos), aceptando las palabras en cualquier orden/campo
+    // ("Adrián Mendoza" encuentra a quien tenga Adrián en un campo y Mendoza en otro). get_users()
+    // no puede buscar por estos metadatos directamente con 'search' — se trae a todos los socios
+    // y se filtra aquí (WP precarga su meta en una sola consulta extra para todos a la vez, no
+    // una por persona).
     $es_multisite = is_multisite();
     if ($es_multisite) switch_to_blog(1);
-    $usuarios = get_users(array(
-        'number' => 20, 'search' => '*' . $q . '*', 'search_columns' => array('display_name', 'user_nicename'),
-    ));
-    foreach ($usuarios as $u) {
+    $todos = get_users(array('fields' => array('ID', 'display_name', 'user_email')));
+    $palabras = array_values(array_filter(explode(' ', mb_strtolower($q))));
+    foreach ($todos as $u) {
+        $first = get_user_meta($u->ID, 'first_name', true);
+        $last = get_user_meta($u->ID, 'last_name', true);
+        $bfirst = get_user_meta($u->ID, 'billing_first_name', true);
+        $blast = get_user_meta($u->ID, 'billing_last_name', true);
+        $nombre_real = trim(($first ?: $bfirst) . ' ' . ($last ?: $blast));
+        if ($nombre_real === '') $nombre_real = $u->display_name;
+        $haystack = mb_strtolower($nombre_real . ' ' . $u->display_name);
+        $coincide = true;
+        foreach ($palabras as $palabra) {
+            if (mb_strpos($haystack, $palabra) === false) { $coincide = false; break; }
+        }
+        if (!$coincide) continue;
         $nick = blokes_get_user_nickname($u->ID);
-        $nombre_mostrar = $nick ? "{$u->display_name} ({$nick})" : $u->display_name;
+        $nombre_mostrar = $nick ? "{$nombre_real} ({$nick})" : $nombre_real;
         $clase = $clase_por_email[strtolower($u->user_email)] ?? '';
         if ($clase) $nombre_mostrar .= " · {$clase}";
-        $resultado[] = array('tipo' => 'user', 'id' => $u->ID, 'nombreMostrar' => $nombre_mostrar);
+        $resultado[] = array('tipo' => 'user', 'id' => intval($u->ID), 'nombreMostrar' => $nombre_mostrar);
+        if (count($resultado) >= 20) break;
     }
     if ($es_multisite) restore_current_blog();
 

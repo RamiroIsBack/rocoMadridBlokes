@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext, Fragment } from 'react'
 import { useNavigate } from 'react-router-dom'
 import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
@@ -3164,6 +3164,26 @@ function CompeParticipantesView({ compId }) {
     } catch (e) { showToast(e.message || 'No se ha podido cambiar la categoría.') } finally { setGuardandoClave(null) }
   }
 
+  // 30/11 20:25 (URGENTE, bug del bloque 17 Bonus→Top): historial de cada resultado — quién,
+  // cuándo, de qué a qué y desde dónde, al abrir a alguien. Se pide bajo demanda (nunca de
+  // golpe para todos) y se guarda en caché por clave, para no volver a pedirlo si se cierra y
+  // se vuelve a abrir la misma persona.
+  const [historialAbierto, setHistorialAbierto] = useState(null)
+  const [historialPorClave, setHistorialPorClave] = useState({})
+  const [historialCargando, setHistorialCargando] = useState(null)
+  const toggleHistorial = async p => {
+    if (historialAbierto === p.clave) { setHistorialAbierto(null); return }
+    setHistorialAbierto(p.clave)
+    if (historialPorClave[p.clave]) return
+    setHistorialCargando(p.clave)
+    try {
+      const r = await api('GET', `/compe/participante-historial?competitionId=${compId}&participanteTipo=${p.tipo}&participanteId=${p.id}`)
+      setHistorialPorClave(prev => ({ ...prev, [p.clave]: r.data || [] }))
+    } catch (e) { showToast(e.message || 'No se ha podido cargar el historial.') } finally { setHistorialCargando(null) }
+  }
+  const ORIGEN_LABEL = { movil: 'móvil', tablet: 'tablet', recepcion: 'recepción', desconocido: '—' }
+  const resultadoHistTexto = (v, esNuevo) => v === 'top' ? 'Top' : v === 'bonus' ? 'Bonus' : (esNuevo ? 'nada (quitado)' : 'nada')
+
   // 30/11 (Ramiro: "borramos todos los participantes actuales, que eran de prueba") — vacía de
   // un tirón resultados/categorías/rápidos de ESTA compe. No toca el mapa/bloques/fotos. No se
   // puede deshacer — doble confirmación con el nº real de participantes antes de mandarlo.
@@ -3220,34 +3240,61 @@ function CompeParticipantesView({ compId }) {
         <table className="org__cp-tabla org__part-tabla">
           <thead>
             <tr>
-              <th>Nombre</th><th>Teléfono</th><th>Categoría</th><th>Puntos</th><th>Bloques</th><th>Posible error</th>
+              <th>Nombre</th><th>Teléfono</th><th>Categoría</th><th>Puntos</th><th>Bloques</th><th>Posible error</th><th>Historial</th>
             </tr>
           </thead>
           <tbody>
             {filtrados.map(p => (
-              <tr key={p.clave}>
-                <td className="org__cp-tabla-persona">{p.nombre}{p.alias ? ` (${p.alias})` : ''}</td>
-                <td>{p.telefono || '—'}</td>
-                <td>
-                  <select
-                    value={p.categoria} disabled={guardandoClave === p.clave}
-                    onChange={e => cambiarCategoria(p, e.target.value)}
-                  >
-                    <option value="">Sin categoría</option>
-                    <option value="masculina">Masculina</option>
-                    <option value="femenina">Femenina</option>
-                    <option value="infantil">Infantil</option>
-                  </select>
-                </td>
-                <td>{p.puntos}</td>
-                <td>{p.nBloques}</td>
-                <td>
-                  {p.errores.map(e => <span key={e} className="org__part-error-badge">{ERROR_LABEL[e] || e}</span>)}
-                </td>
-              </tr>
+              <Fragment key={p.clave}>
+                <tr>
+                  <td className="org__cp-tabla-persona">{p.nombre}{p.alias ? ` (${p.alias})` : ''}</td>
+                  <td>{p.telefono || '—'}</td>
+                  <td>
+                    <select
+                      value={p.categoria} disabled={guardandoClave === p.clave}
+                      onChange={e => cambiarCategoria(p, e.target.value)}
+                    >
+                      <option value="">Sin categoría</option>
+                      <option value="masculina">Masculina</option>
+                      <option value="femenina">Femenina</option>
+                      <option value="infantil">Infantil</option>
+                    </select>
+                  </td>
+                  <td>{p.puntos}</td>
+                  <td>{p.nBloques}</td>
+                  <td>
+                    {p.errores.map(e => <span key={e} className="org__part-error-badge">{ERROR_LABEL[e] || e}</span>)}
+                  </td>
+                  <td>
+                    <button type="button" className="org__btn org__btn--ghost" onClick={() => toggleHistorial(p)}>
+                      {historialAbierto === p.clave ? 'Ocultar' : 'Ver historial'}
+                    </button>
+                  </td>
+                </tr>
+                {historialAbierto === p.clave && (
+                  <tr>
+                    <td colSpan={7}>
+                      {historialCargando === p.clave ? (
+                        <p className="org__hint">Cargando historial...</p>
+                      ) : (historialPorClave[p.clave] || []).length === 0 ? (
+                        <p className="org__hint">Sin cambios registrados todavía (solo quedan los de desde que se añadió el historial, 30/11).</p>
+                      ) : (
+                        <ul className="org__hint" style={{ margin: 0 }}>
+                          {historialPorClave[p.clave].map((h, i) => (
+                            <li key={i}>
+                              Bloque {h.numero}: {resultadoHistTexto(h.valorAnterior, false)} → <strong>{resultadoHistTexto(h.valorNuevo, true)}</strong>
+                              {' '}— {h.actorNombre || '—'}, desde {ORIGEN_LABEL[h.origen] || h.origen}, {h.cuando}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
             {filtrados.length === 0 && (
-              <tr><td colSpan={6}><p className="org__hint">Nadie coincide con el filtro.</p></td></tr>
+              <tr><td colSpan={7}><p className="org__hint">Nadie coincide con el filtro.</p></td></tr>
             )}
           </tbody>
         </table>

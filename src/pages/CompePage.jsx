@@ -143,6 +143,9 @@ export default function CompePage() {
   // para la compe (sí para ligas/estadísticas al acabar). Tras probarlo, un texto suelto en la
   // página no se notaba — ahora es un diálogo modal, solo se cierra con la X o "Entendido".
   const [avisoTiempo, setAvisoTiempo] = useState(null) // { numero, resultado } | null
+  // 30/11 20:25 (Ramiro, punto 3): confirmación bien visible tras apuntar — antes aquí no salía
+  // ninguna (solo en Recepción).
+  const [avisoApuntado, setAvisoApuntado] = useState(null)
   // 29/11 (Ramiro): valorar con estrella un bloque de la compe, igual que un bloke normal — el
   // mismo hook que ya usa Colección (useCompletions/rateBloke), apunta directo al bloke oculto
   // (blokePostId) del backend, así que la valoración ya se queda puesta cuando se publique.
@@ -185,7 +188,9 @@ export default function CompePage() {
     if (!p) return
     setGuardando(true)
     try {
-      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, ...(categoria ? { categoria } : {}) })
+      // 30/11 20:25 (URGENTE, bug del bloque 17): origen para el historial — aquí siempre "móvil"
+      // (autoservicio de uno mismo, nunca tablet ni Recepción, esas son otras pantallas/funciones).
+      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, origen: 'movil', ...(categoria ? { categoria } : {}) })
       setPidiendoResultado(null)
       // 30/11 (Ramiro, bug): antes se sumaba r.data.puntos a mano al total, sin mirar si contaba
       // de verdad para la compe — se recarga del servidor en vez de sumar aquí, así nunca puede
@@ -194,7 +199,15 @@ export default function CompePage() {
       // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
       // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
       window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
-      if (resultado !== 'ninguno' && r?.data?.fueraDeVentana) {
+      // 30/11 20:25, punto 3: confirmación bien visible tras guardar, mismo formato en los 3
+      // sitios donde se puede apuntar.
+      if (resultado !== 'ninguno') {
+        setAvisoApuntado(`✓ Apuntado: ${resultado === 'top' ? 'TOP' : 'BONUS'} en el bloque ${p.numero}`)
+        setTimeout(() => setAvisoApuntado(null), 4000)
+      }
+      // 20:25, punto 4: el aviso de "fuera de tiempo" es solo para un resultado NUEVO — corregir
+      // o quitar uno que ya existía nunca lo enseña (r.data.eraNuevo lo dice el servidor).
+      if (resultado !== 'ninguno' && r?.data?.fueraDeVentana && r?.data?.eraNuevo) {
         setAvisoTiempo({ numero: p.numero, resultado })
       }
     } catch (e) {
@@ -275,6 +288,7 @@ export default function CompePage() {
           onCerrar={() => setAvisoTiempo(null)}
         />
       )}
+      {avisoApuntado && <p className="compe-page__puntos" style={{ fontWeight: 700 }}>{avisoApuntado}</p>}
       {err && <p className="compe-page__error">{err}</p>}
       {pidiendoResultado && (
         <ApuntarResultadoModal
@@ -437,7 +451,9 @@ function RecepcionTab({ bloques, competitionId }) {
     setGuardando(true)
     try {
       const target = seleccionado.tipo === 'rapido' ? { targetParticipanteRapidoId: seleccionado.id } : { targetUserId: seleccionado.id }
-      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, ...target, ...(categoria ? { categoria } : {}) })
+      // 30/11 20:25 (URGENTE, bug del bloque 17): origen para el historial — aquí siempre
+      // "recepcion" (esta pestaña apunta por otra persona, con o sin tablet compartida).
+      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, origen: 'recepcion', ...target, ...(categoria ? { categoria } : {}) })
       const puntosDespues = resultado === 'ninguno' ? 0 : (r?.data?.puntos ?? 0)
       if (categoria) setCategoriaActual(categoria)
       setPidiendoResultado(null)
@@ -447,12 +463,13 @@ function RecepcionTab({ bloques, competitionId }) {
       // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
       // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
       window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
-      // Aviso de confirmación (cowork, 08/11 11:15). 30/11: si llega fuera de la ventana de 2h de
-      // esta persona, además del aviso normal sale el diálogo modal con su nombre.
+      // Aviso de confirmación (cowork, 08/11 11:15). 30/11 20:25, punto 3: formato bien visible
+      // y el mismo en los 3 sitios. Punto 4: el diálogo de "fuera de tiempo" es SOLO para un
+      // resultado NUEVO — corregir o quitar uno que ya existía nunca lo enseña.
       if (resultado !== 'ninguno') {
-        setAviso(`✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`)
+        setAviso(`✓ Apuntado: ${resultado === 'top' ? 'TOP' : 'BONUS'} en el bloque ${p.numero} para ${seleccionado.nombreMostrar} · +${puntosDespues} pts`)
         setTimeout(() => setAviso(null), 3000)
-        if (r?.data?.fueraDeVentana) {
+        if (r?.data?.fueraDeVentana && r?.data?.eraNuevo) {
           setAvisoTiempo({ numero: p.numero, resultado, nombre: seleccionado.nombreMostrar })
         }
       }

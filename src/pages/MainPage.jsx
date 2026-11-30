@@ -44,10 +44,14 @@ async function apuntarCompeParaIdentidad(compBlockId, identity, resultado, categ
     : identity.kind === 'rapido' ? { targetParticipanteRapidoId: identity.participante_rapido_id }
     : identity.kind === 'self' ? {}
     : { targetUserId: identity.user_id }
+  // 30/11 20:25 (URGENTE, bug del bloque 17): historial de cada resultado — de dónde viene cada
+  // cambio. En Los Blokes es la propia sesión la que marca tablet o móvil, nunca la identidad
+  // (identity.kind === 'self' solo pasa en NO-tablet; en tablet siempre viene del picker).
+  const origen = window.blokesSiteData?.userRole === 'tablet' ? 'tablet' : 'movil'
   const res = await fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/resultado`, {
     method: 'POST', credentials: 'include',
     headers: { ...getAuthHeadersCompe(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ compBlockId, resultado, ...target, ...(categoria ? { categoria } : {}) }),
+    body: JSON.stringify({ compBlockId, resultado, origen, ...target, ...(categoria ? { categoria } : {}) }),
   })
   const json = await res.json().catch(() => null)
   if (!res.ok) {
@@ -274,12 +278,18 @@ function ColeccionModoCompe({ estado }) {
       }
       setPidiendoResultado(null)
       setResultadoIdentidadActual(null)
-      setCelebration({ nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0 })
+      // 30/11 20:25 (Ramiro, punto 3): confirmación bien visible y con el mismo formato en los 3
+      // sitios donde se puede apuntar.
+      setCelebration({
+        nombre: p.identity.name, numero: p.bloque.numero, puntos: r?.data?.puntos ?? 0, resultado,
+      })
       // 30/11 (Ramiro, tras probarlo): el aviso de "fuera de tiempo" tiene que ser un diálogo
       // modal que solo se cierre a mano (un texto suelto en la página no se notaba) — vale igual
       // para uno mismo y para quien apunte un profe/recepción en modo tablet (ahí con el nombre
-      // de la persona en el título).
-      if (r?.data?.fueraDeVentana) {
+      // de la persona en el título). 20:25, punto 4: SOLO para un resultado NUEVO — corregir o
+      // quitar uno que ya existía nunca enseña este aviso, aunque la ventana esté cerrada
+      // (r.data.eraNuevo es del servidor, más fiable que fijarse en el estado de antes de guardar).
+      if (r?.data?.fueraDeVentana && r?.data?.eraNuevo) {
         setAvisoFueraDeTiempo({
           numero: p.bloque.numero, resultado,
           nombre: p.identity.kind === 'self' ? null : p.identity.name,
@@ -341,7 +351,7 @@ function ColeccionModoCompe({ estado }) {
           background: '#dcfce7', color: '#166534', textAlign: 'center', fontWeight: 700,
           padding: '10px 12px', borderRadius: 10, marginBottom: 16,
         }}>
-          ✓ Bloque {celebration.numero} · {celebration.nombre} · +{celebration.puntos} pts{' '}
+          ✓ Apuntado: {celebration.resultado === 'top' ? 'TOP' : 'BONUS'} en el bloque {celebration.numero} para {celebration.nombre} · +{celebration.puntos} pts{' '}
           <button type="button" onClick={() => setCelebration(null)} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}>Vale</button>
         </div>
       )}

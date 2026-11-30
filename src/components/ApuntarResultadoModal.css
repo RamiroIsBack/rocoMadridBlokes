@@ -61,7 +61,9 @@
 .arm-pregunta { margin: 0; font-size: 1rem; color: var(--color-text-primary); text-align: center; }
 .arm-ya-apuntado { margin: 0; font-size: 0.88rem; color: var(--color-text-secondary); text-align: center; }
 
-.arm-botones-grandes { display: flex; flex-direction: column; gap: 10px; }
+/* 30/11 20:25 (Ramiro, punto 3, tras el bug del bloque 17): más separación entre Top y Bonus —
+   antes 10px, demasiado juntos en una tablet para no confundirlos con prisa. */
+.arm-botones-grandes { display: flex; flex-direction: column; gap: 28px; }
 .arm-btn-grande {
   background: #2a2015;
   color: #fdf7e6;
