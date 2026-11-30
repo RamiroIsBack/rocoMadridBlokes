@@ -18,6 +18,9 @@ export default function ApuntarResultadoModal({
   // solo se pasan estas props desde "Apuntar" (uno mismo), nunca desde Recepción (ahí quien
   // está logueado es quien apunta por otro, su valoración no sería la de esa persona).
   starActive, starCount, onToggleStar,
+  // 30/11 (Ramiro): en modo tablet, dar estrella es un voto del PROFE al bloque — repetible
+  // (nunca se desactiva el botón), nunca ligado a resultadoActual/starActive de una persona.
+  modoTabletEstrellas, onVotoTablet,
 }) {
   const [confirmandoCerrar, setConfirmandoCerrar] = useState(false)
 
@@ -48,15 +51,15 @@ export default function ApuntarResultadoModal({
           </div>
         ) : (
           <div className="arm-paso">
-            {onToggleStar && (
+            {(onToggleStar || (modoTabletEstrellas && onVotoTablet)) && (
               <button
                 type="button"
                 className={`arm-star${starActive ? ' arm-star--activo' : ''}`}
-                disabled={starActive}
-                onClick={onToggleStar}
+                disabled={modoTabletEstrellas ? false : starActive}
+                onClick={modoTabletEstrellas ? onVotoTablet : onToggleStar}
               >
-                <span className={`arm-star__emoji${starActive ? '' : ' arm-star__emoji--inactive'}`}>⭐</span>
-                {starActive ? '¡Valorado!' : 'Valora este bloque'}
+                <span className={`arm-star__emoji${(modoTabletEstrellas || !starActive) ? ' arm-star__emoji--inactive' : ''}`}>⭐</span>
+                {modoTabletEstrellas ? 'Dar estrella' : (starActive ? '¡Valorado!' : 'Valora este bloque')}
                 {starCount > 0 && <span className="arm-star__count">{starCount}</span>}
               </button>
             )}

@@ -1657,6 +1657,14 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/compe/mis-resultados', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_mis_resultados', 'permission_callback' => 'is_user_logged_in',
     ));
+    // 30/11 (Ramiro): estrellas de tablet (profe/recepción) AL BLOQUE, no a una persona — cada
+    // toque suma un voto nuevo (nunca un sí/no); deshacer borra ese voto concreto por su id.
+    register_rest_route('progreso/v1', '/compe/estrella-tablet', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_estrella_tablet_votar', 'permission_callback' => 'is_user_logged_in',
+    ));
+    register_rest_route('progreso/v1', '/compe/estrella-tablet/(?P<voteId>\d+)', array(
+        'methods' => 'DELETE', 'callback' => 'progreso_compe_estrella_tablet_deshacer', 'permission_callback' => 'is_user_logged_in',
+    ));
     // Pantalla de la tele: público, sin login (Ramiro, punto 5).
     register_rest_route('progreso/v1', '/compe/clasificacion', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_clasificacion', 'permission_callback' => '__return_true',
@@ -20892,7 +20900,11 @@ function progreso_equip_ensure_tables() {
     // bloque de compe admite una foto con la ruta marcada y un vídeo, subidos desde el móvil en
     // la misma ficha de Organización → Compe → mapa. Al apagar el modo compe, photo_url pasa a
     // foto principal del bloke (como ya hacía) y estas dos se añaden a su galería.
-    $version = '20';
+    // v21 (30/11, Ramiro): tabla comp_estrellas_tablet — en modo tablet, el profe da estrellas AL
+    // BLOQUE (no a una persona), cada toque suma +1, repetible. Aparte de bloke_interactions de
+    // cada usuario, nunca mezclado — un voto por fila, con quién y cuándo, para poder deshacer el
+    // último sin ambigüedad (se borra por su propio id, nunca "el más reciente de cualquiera").
+    $version = '21';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -21143,6 +21155,17 @@ function progreso_equip_ensure_tables() {
         sort_order        tinyint(3)   NOT NULL DEFAULT 0,
         preferred_workers varchar(100) NOT NULL DEFAULT '',
         PRIMARY KEY (id)
+    ) {$charset};");
+
+    dbDelta("CREATE TABLE " . progreso_equip_table('comp_estrellas_tablet') . " (
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        competition_id      bigint(20) UNSIGNED NOT NULL,
+        comp_block_id       bigint(20) UNSIGNED NOT NULL,
+        votado_por_user_id  bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+        votado_por_nombre   varchar(190)        NOT NULL DEFAULT '',
+        created_at          datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY por_bloque (comp_block_id)
     ) {$charset};");
 
     update_option('blokes_equip_tables_version', $version);
@@ -23821,7 +23844,13 @@ function blokes_marcar_completado_placeholder_si_no_estaba($placeholder_id, $pos
 // comp_blocks YA FRESCA de la base de datos (no un "pendiente" guardado solo al activar la
 // compe: Setter sube/cambia estas fotos durante toda la compe, así que lo del momento de
 // activar quedaba obsoleto en cuanto subían la de verdad).
-function progreso_equip_aplicar_media_comp_block($post_id, $b) {
+// 30/11 (Ramiro, punto de las estrellas de tablet): "se quedan en el bloke cuando pase a la
+// colección normal al acabar la compe" — $votos_tablet es el recuento YA LEÍDO por quien llama
+// (antes de su propio switch_to_blog(1): esta función corre ya en blog 1, y comp_estrellas_
+// tablet vive en el blog de equipación, con otro prefijo de tablas — nunca se consulta aquí
+// dentro). Se SUMA a lo que ya tuviera bloke_interactions.star_1 (las valoraciones de cada
+// usuario), nunca lo sustituye.
+function progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet = 0) {
     if (!empty($b['photo_attachment_id'])) {
         set_post_thumbnail($post_id, intval($b['photo_attachment_id']));
     } elseif (!empty($b['photo_url'])) {
@@ -23833,6 +23862,12 @@ function progreso_equip_aplicar_media_comp_block($post_id, $b) {
     if (!empty($b['photo_ruta_attachment_id'])) $galeria[] = intval($b['photo_ruta_attachment_id']);
     if (!empty($b['video_attachment_id'])) $galeria[] = intval($b['video_attachment_id']);
     if ($galeria) update_field('bloke_gallery', $galeria, $post_id);
+    if ($votos_tablet > 0) {
+        $interactions = get_field('bloke_interactions', $post_id);
+        if (!is_array($interactions)) $interactions = array('star_1' => 0, 'star_2' => 0, 'star_3' => 0, 'skull' => 0);
+        $interactions['star_1'] = intval($interactions['star_1'] ?? 0) + $votos_tablet;
+        update_field('bloke_interactions', $interactions, $post_id);
+    }
 }
 
 // POST /equipacion/competitions/{id}/modo-compe — body {activo: bool}. Solo un socio (Ramiro,
@@ -23953,6 +23988,15 @@ function progreso_equip_set_modo_compe($request) {
         ), ARRAY_A);
         $bloque_a_post = array();
         foreach ($blocks as $b) { $bloque_a_post[intval($b['id'])] = intval($b['bloke_post_id']); }
+        // 30/11 (Ramiro): votos de estrella de tablet de cada bloque — se leen AQUÍ (blog de
+        // equipación, antes del switch_to_blog(1) de abajo) para poder pasarlos ya calculados;
+        // progreso_equip_aplicar_media_comp_block() corre en blog 1 y nunca puede consultar esta
+        // tabla directamente (otro prefijo de tablas).
+        $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+            "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id", $id
+        ), ARRAY_A);
+        $votos_tablet_por_bloque = array();
+        foreach ($votos_tablet_filas as $vf) $votos_tablet_por_bloque[intval($vf['comp_block_id'])] = intval($vf['votos']);
 
         if ($es_multisite) switch_to_blog(1);
         foreach ($blocks as $b) {
@@ -23962,7 +24006,7 @@ function progreso_equip_set_modo_compe($request) {
             if ($post && $post->post_status !== 'publish') {
                 wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
             }
-            progreso_equip_aplicar_media_comp_block($post_id, $b);
+            progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet_por_bloque[intval($b['id'])] ?? 0);
             $bloques_tocados[] = $post_id;
         }
         // Resultados ya validados → completions normales (zona personal + ligas). Nunca los
@@ -23999,6 +24043,13 @@ function progreso_equip_apagar_compe_auto($comp) {
     ), ARRAY_A);
     $bloque_a_post = array();
     foreach ($blocks as $b) { $bloque_a_post[intval($b['id'])] = intval($b['bloke_post_id']); }
+    // 30/11 (Ramiro): mismo recuento de votos de tablet que la rama manual, leído antes del
+    // switch_to_blog(1) de abajo.
+    $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id", $id
+    ), ARRAY_A);
+    $votos_tablet_por_bloque = array();
+    foreach ($votos_tablet_filas as $vf) $votos_tablet_por_bloque[intval($vf['comp_block_id'])] = intval($vf['votos']);
 
     $es_multisite = is_multisite();
     $bloques_tocados = array();
@@ -24010,7 +24061,7 @@ function progreso_equip_apagar_compe_auto($comp) {
         if ($post && $post->post_status !== 'publish') {
             wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
         }
-        progreso_equip_aplicar_media_comp_block($post_id, $b);
+        progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet_por_bloque[intval($b['id'])] ?? 0);
         $bloques_tocados[] = $post_id;
     }
     foreach ($resultados as $r) {
@@ -24116,13 +24167,21 @@ function progreso_compe_estado($request) {
     // 29/11 (Ramiro): nº de estrellas de cada bloque, para el contador bajo la estrella de la
     // tarjeta en Los Blokes (igual que en un bloke normal) — bloke_interactions vive en el
     // bloke de verdad, blog 1, nunca en las tablas de equipación de este blog (3).
+    // 30/11: suma también los votos de tablet (comp_estrellas_tablet, este mismo blog) — "que el
+    // contador del bloque sume las dos cosas".
+    $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id",
+        $comp['id']
+    ), ARRAY_A);
+    $votos_tablet = array();
+    foreach ($votos_tablet_filas as $f) $votos_tablet[intval($f['comp_block_id'])] = intval($f['votos']);
     $estrellas = array();
     if (is_multisite()) switch_to_blog(1);
     foreach ($blocks as $b) {
         $post_id = intval($b['bloke_post_id']);
-        if (!$post_id) continue;
-        $interactions = get_field('bloke_interactions', $post_id);
-        $estrellas[intval($b['id'])] = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        $interactions = $post_id ? get_field('bloke_interactions', $post_id) : null;
+        $estrellas_usuarios = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        $estrellas[intval($b['id'])] = $estrellas_usuarios + ($votos_tablet[intval($b['id'])] ?? 0);
     }
     if (is_multisite()) restore_current_blog();
     return rest_ensure_response(array('success' => true, 'data' => array(
@@ -24335,6 +24394,71 @@ function progreso_compe_apuntar_resultado($request) {
         'categoriaAsignada' => $categoria_asignada,
         'fueraDeVentana' => $fuera_de_ventana,
     )));
+}
+
+// Total de estrellas de un bloque de compe: valoraciones de cada usuario (bloke_interactions.
+// star_1 del bloke oculto, blog 1) + votos de tablet (comp_estrellas_tablet, este blog) — "que el
+// contador del bloque sume las dos cosas" (Ramiro, 30/11). Un solo sitio para este cálculo de UN
+// bloque; /compe/estado y /compe/clasificacion (varios bloques a la vez) hacen la suma ellos
+// mismos para no repetir switch_to_blog por bloque.
+function progreso_compe_estrellas_totales($comp_block_id, $bloke_post_id) {
+    global $wpdb;
+    $votos_tablet = intval($wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE comp_block_id = %d", $comp_block_id
+    )));
+    $estrellas_usuarios = 0;
+    if ($bloke_post_id) {
+        $es_multisite = is_multisite();
+        if ($es_multisite) switch_to_blog(1);
+        $interactions = get_field('bloke_interactions', $bloke_post_id);
+        $estrellas_usuarios = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        if ($es_multisite) restore_current_blog();
+    }
+    return $estrellas_usuarios + $votos_tablet;
+}
+
+// POST /progreso/v1/compe/estrella-tablet — modo tablet (Ramiro, 30/11): el profe/recepción da
+// estrellas AL BLOQUE, no a una persona ("la gente le dice al profe qué bloque le ha gustado").
+// Cada toque suma un voto nuevo — repetible, nunca un sí/no como la valoración de cada usuario.
+// Nunca pide "¿quién lo ha hecho?": no hace falta identidad del climber, solo quién vota (el
+// profe/tablet con sesión), para poder deshacer.
+function progreso_compe_estrella_tablet_votar($request) {
+    if (!blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    global $wpdb;
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    if (!$comp_block_id) return new WP_Error('bad_request', 'Falta compBlockId.', array('status' => 400));
+    $block = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", $comp_block_id), ARRAY_A);
+    if (!$block) return new WP_Error('not_found', 'Bloque no encontrado.', array('status' => 404));
+    $comp = $wpdb->get_row($wpdb->prepare("SELECT modo_activo, is_test FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $block['competition_id']), ARRAY_A);
+    if (!$comp || (!$comp['modo_activo'] && !$comp['is_test'])) {
+        return new WP_Error('modo_inactivo', 'El modo compe no está activo para este bloque.', array('status' => 409));
+    }
+    $u = wp_get_current_user();
+    $wpdb->insert(progreso_equip_table('comp_estrellas_tablet'), array(
+        'competition_id' => $block['competition_id'], 'comp_block_id' => $comp_block_id,
+        'votado_por_user_id' => get_current_user_id(), 'votado_por_nombre' => $u ? $u->display_name : '',
+        'created_at' => current_time('mysql'),
+    ));
+    $vote_id = $wpdb->insert_id;
+    $total = progreso_compe_estrellas_totales($comp_block_id, intval($block['bloke_post_id']));
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'voteId' => $vote_id, 'total' => $total, 'numero' => intval($block['number']),
+    )));
+}
+
+// DELETE /progreso/v1/compe/estrella-tablet/{voteId} — deshace ESE voto concreto, nunca "el más
+// reciente de cualquiera": el aviso "Deshacer" del frontend llama con el id que le dio la
+// respuesta de arriba, así que no hay ambigüedad aunque varios profes voten a la vez.
+function progreso_compe_estrella_tablet_deshacer($request) {
+    if (!blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    global $wpdb;
+    $vote_id = intval($request['voteId']);
+    $voto = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE id = %d", $vote_id), ARRAY_A);
+    if (!$voto) return new WP_Error('not_found', 'Ese voto ya no existe (puede que ya se hubiera deshecho).', array('status' => 404));
+    $wpdb->delete(progreso_equip_table('comp_estrellas_tablet'), array('id' => $vote_id), array('%d'));
+    $block = $wpdb->get_row($wpdb->prepare("SELECT bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", intval($voto['comp_block_id'])), ARRAY_A);
+    $total = progreso_compe_estrellas_totales(intval($voto['comp_block_id']), intval($block['bloke_post_id'] ?? 0));
+    return rest_ensure_response(array('success' => true, 'data' => array('total' => $total)));
 }
 
 // GET /progreso/v1/compe/buscar-participante?q=X&competitionId=Y — "¿quién eres?" de recepción
@@ -24929,6 +25053,14 @@ function progreso_compe_clasificacion($request) {
         $bid = intval($f['comp_block_id']);
         $tops_por_bloque[$bid] = ($tops_por_bloque[$bid] ?? 0) + 1;
     }
+    // 30/11 (Ramiro): votos de tablet (comp_estrellas_tablet, este blog) — se suman a las
+    // estrellas de cada usuario más abajo, antes del switch_to_blog(1) como el resto de aquí.
+    $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id",
+        $competition_id
+    ), ARRAY_A);
+    $votos_tablet_por_bloque = array();
+    foreach ($votos_tablet_filas as $f) $votos_tablet_por_bloque[intval($f['comp_block_id'])] = intval($f['votos']);
 
     // Participantes rápidos (sin cuenta): su nombre ya está guardado tal cual, no hace falta
     // mirar usuarios de WordPress — una sola consulta para todos los que aparezcan.
@@ -25107,9 +25239,9 @@ function progreso_compe_clasificacion($request) {
     $estrellas_bloque = array();
     foreach ($bloques_raw as $b) {
         $post_id = intval($b['bloke_post_id']);
-        if (!$post_id) continue;
-        $interactions = get_field('bloke_interactions', $post_id);
-        $estrellas_bloque[intval($b['id'])] = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        $interactions = $post_id ? get_field('bloke_interactions', $post_id) : null;
+        $estrellas_usuarios = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        $estrellas_bloque[intval($b['id'])] = $estrellas_usuarios + ($votos_tablet_por_bloque[intval($b['id'])] ?? 0);
     }
     $bloques_valorados = array_map(function($b) use ($sala_de, $sala_label, $tops_por_bloque, $estrellas_bloque) {
         $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;

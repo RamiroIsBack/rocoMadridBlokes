@@ -122,6 +122,38 @@ function ColeccionModoCompe({ estado }) {
   // queda puesta en el bloke al pasar a la colección de verdad.
   const { myRatings, ratingCountOverrides, rateBloke } = useCompletions()
   const [misResultados, setMisResultados] = useState({})
+  // 30/11 (Ramiro): en modo tablet, dar estrella es un voto del PROFE al bloque (nunca a una
+  // persona, nunca "¿quién lo ha hecho?") — repetible, no un sí/no. `votosTabletPorBloque`
+  // guarda el total YA CONFIRMADO por el backend tras cada voto/deshacer (nunca un delta propio,
+  // para no desincronizarse); `avisoEstrella` es el aviso con "Deshacer" tras cada toque.
+  const [votosTabletPorBloque, setVotosTabletPorBloque] = useState({})
+  const [avisoEstrella, setAvisoEstrella] = useState(null)
+  const votarEstrellaTablet = useCallback(async b => {
+    try {
+      const res = await fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/estrella-tablet`, {
+        method: 'POST', credentials: 'include',
+        headers: { ...getAuthHeadersCompe(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ compBlockId: b.compBlockId }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(json?.message || `Error ${res.status}`)
+      setVotosTabletPorBloque(prev => ({ ...prev, [b.compBlockId]: json.data.total }))
+      setAvisoEstrella({ voteId: json.data.voteId, compBlockId: b.compBlockId, numero: json.data.numero, total: json.data.total })
+      setTimeout(() => setAvisoEstrella(cur => (cur?.voteId === json.data.voteId ? null : cur)), 6000)
+    } catch (e) { console.error('Voto de estrella (tablet) fallido:', e) }
+  }, [])
+  const deshacerEstrellaTablet = useCallback(async () => {
+    const a = avisoEstrella
+    if (!a) return
+    setAvisoEstrella(null)
+    try {
+      const res = await fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/estrella-tablet/${a.voteId}`, {
+        method: 'DELETE', credentials: 'include', headers: getAuthHeadersCompe(),
+      })
+      const json = await res.json().catch(() => null)
+      if (res.ok) setVotosTabletPorBloque(prev => ({ ...prev, [a.compBlockId]: json.data.total }))
+    } catch (e) { console.error('Deshacer voto de estrella fallido:', e) }
+  }, [avisoEstrella])
   useEffect(() => {
     if (isTablet || !window.blokesSiteData?.isLoggedIn || !estado?.competitionId) return
     fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/mis-resultados?competitionId=${estado.competitionId}`, {
@@ -249,6 +281,15 @@ function ColeccionModoCompe({ estado }) {
           )}
         </div>
       )}
+      {avisoEstrella && (
+        <div style={{
+          background: '#fef9c3', color: '#854d0e', textAlign: 'center', fontWeight: 700,
+          padding: '10px 12px', borderRadius: 10, marginBottom: 16,
+        }}>
+          ⭐ +1 al bloque {avisoEstrella.numero} (ya lleva {avisoEstrella.total}){' '}
+          <button type="button" onClick={deshacerEstrellaTablet} style={{ marginLeft: 8, background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontWeight: 700 }}>Deshacer</button>
+        </div>
+      )}
       {pidiendoResultado && (
         <ApuntarResultadoModal
           numero={pidiendoResultado.bloque.numero}
@@ -267,6 +308,9 @@ function ColeccionModoCompe({ estado }) {
           busy={busy}
           starActive={!isTablet && !!(pidiendoResultado.bloque.blokePostId && myRatings[String(pidiendoResultado.bloque.blokePostId)])}
           onToggleStar={!isTablet && pidiendoResultado.bloque.blokePostId ? () => rateBloke(pidiendoResultado.bloque.blokePostId, 'star_1') : undefined}
+          starCount={votosTabletPorBloque[pidiendoResultado.bloque.compBlockId] ?? pidiendoResultado.bloque.starCount ?? 0}
+          modoTabletEstrellas={isTablet}
+          onVotoTablet={isTablet ? () => votarEstrellaTablet(pidiendoResultado.bloque) : undefined}
         />
       )}
       <div className="cards-grid compe-cards-grid">
@@ -279,9 +323,12 @@ function ColeccionModoCompe({ estado }) {
           const bonusActivo = !!miResultado && !miResultado.top
           const starActivo = !isTablet && !!(b.blokePostId && myRatings[String(b.blokePostId)])
           // 29/11 (Ramiro): mismo contador que un bloke normal, bajo la estrella — suma las
-          // valoraciones de TODOS en este bloque (b.starCount, del backend), con el ajuste al
-          // momento tras votar (ratingCountOverrides, igual que en la colección normal).
-          const starCount = ratingCountOverrides[b.blokePostId]?.star_1 ?? b.starCount ?? 0
+          // valoraciones de TODOS en este bloque (b.starCount, del backend, que ya suma votos de
+          // tablet + valoraciones de cada usuario) con el ajuste al momento tras votar
+          // (ratingCountOverrides en modo normal, votosTabletPorBloque en modo tablet).
+          const starCount = isTablet
+            ? (votosTabletPorBloque[b.compBlockId] ?? b.starCount ?? 0)
+            : (ratingCountOverrides[b.blokePostId]?.star_1 ?? b.starCount ?? 0)
           return (
             <a
               key={b.compBlockId}
@@ -299,25 +346,28 @@ function ColeccionModoCompe({ estado }) {
               </span>
               {/* 29/11 19:48 (Ramiro): mismos botones ✓/★ que una tarjeta de bloke normal, en el
                   mismo sitio y aspecto — ✓ abre el mismo diálogo que tocar la tarjeta (marcado si
-                  ya hay top/bonus apuntado); ★ valora, igual que en Apuntar (no en tablet: ahí no
-                  hay "yo"). */}
+                  ya hay top/bonus apuntado); ★ valora. 30/11: en tablet, ★ SUMA un voto del profe
+                  al bloque cada toque (nunca un sí/no, nunca pide "¿quién lo ha hecho?" — la
+                  estrella es del bloque, no de una persona). */}
               <div className="compe-card__acciones" onClick={e => e.stopPropagation()}>
-                {!isTablet && (
-                  <button
-                    type="button"
-                    className={`event-card__rating-btn event-card__rating-btn--star${starActivo ? ' event-card__rating-btn--active' : ''}`}
-                    onClick={e => { e.preventDefault(); if (!starActivo && b.blokePostId) rateBloke(b.blokePostId, 'star_1', { star_1: starCount }) }}
-                    title="¡Blokazo!"
-                    aria-label="¡Blokazo!"
-                  >
-                    <span className={`event-card__rating-emoji${!starActivo ? ' event-card__rating-emoji--inactive' : ''}`}>⭐</span>
-                    {starCount > 0 && (
-                      <span className="event-card__rating-count event-card__rating-count--star">
-                        {starCount}
-                      </span>
-                    )}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={`event-card__rating-btn event-card__rating-btn--star${starActivo ? ' event-card__rating-btn--active' : ''}`}
+                  onClick={e => {
+                    e.preventDefault()
+                    if (isTablet) votarEstrellaTablet(b)
+                    else if (!starActivo && b.blokePostId) rateBloke(b.blokePostId, 'star_1', { star_1: starCount })
+                  }}
+                  title={isTablet ? 'Dar una estrella a este bloque' : '¡Blokazo!'}
+                  aria-label={isTablet ? 'Dar una estrella a este bloque' : '¡Blokazo!'}
+                >
+                  <span className={`event-card__rating-emoji${!starActivo ? ' event-card__rating-emoji--inactive' : ''}`}>⭐</span>
+                  {starCount > 0 && (
+                    <span className="event-card__rating-count event-card__rating-count--star">
+                      {starCount}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   className={`event-card__done-btn${(topActivo || bonusActivo) ? ' event-card__done-btn--active' : ''}`}
