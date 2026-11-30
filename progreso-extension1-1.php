@@ -19561,6 +19561,8 @@ function overtime_present($entry, $rates = null) {
         $out['rate_custom'] = isset($entry['rate_override']) && $entry['rate_override'] !== null;
         $out['amount']  = $rate !== null ? round($rate * $entry['hours'], 2) : null;
         $out['paid_at'] = $entry['paid_at'] ?? null;
+        // 30/11: por dónde se paga esta línea ('' = como el resto de lo suyo; transferencia/efectivo = aparte)
+        $out['via']     = $entry['via'] ?? '';
     }
     return $out;
 }
@@ -19826,6 +19828,17 @@ function payroll_edit_overtime($request) {
             $entries[$i]['rate_override'] = $r;
             if ($entries[$i]['status'] === 'pagado') $entries[$i]['paid_rate'] = $r;
         }
+    }
+    // 30/11: desde Nóminas también el motivo y por dónde se paga la línea
+    if (array_key_exists('reason', $body)) {
+        $reason = trim(sanitize_textarea_field($body['reason']));
+        if ($reason === '') return new WP_Error('invalid_reason', 'Indica el motivo', array('status' => 400));
+        $entries[$i]['reason'] = mb_substr($reason, 0, 500);
+    }
+    if (array_key_exists('via', $body)) {
+        $via = (string) $body['via'];
+        if (in_array($via, array('transferencia', 'efectivo'), true)) $entries[$i]['via'] = $via;
+        else unset($entries[$i]['via']);
     }
     $entries[$i]['updated_at'] = (new DateTime())->format('c');
     overtime_save_entries($entries);
