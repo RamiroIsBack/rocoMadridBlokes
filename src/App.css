@@ -894,6 +894,37 @@
   filter: grayscale(0);
 }
 
+/* Cuenta atrás de la ventana de 1h30 en Los Blokes, modo compe (30/11, Ramiro) — fija (sticky)
+   encima de las tarjetas mientras se hace scroll, nunca las tapa (no es position:fixed, solo
+   sticky dentro del flujo normal, así que el resto de la página sigue bajando por debajo).
+   top:0 porque coincide con donde aparece .app-nav--floating (z-index:200) al hacer scroll hacia
+   arriba — z-index más bajo a propósito, para que esa barra la tape un instante si aparece, en
+   vez de pelearse por encima. El tamaño y color crecen con el tiempo (Ramiro: ">20 min normal,
+   20 min un poco más grande, 10 min más grande y ámbar, 5 min más grande aún y rojo con pulso")
+   — con transition en font-size/color para que el cambio de nivel se note animado, no a saltos. */
+.compe-ventana-sticky {
+  position: sticky; top: 0; z-index: 50;
+  margin: 0 0 16px; padding: 10px 14px; border-radius: 10px;
+  background: #1f2937; color: #fff; text-align: center; font-weight: 700;
+  font-size: 1rem; box-shadow: 0 2px 10px rgba(0,0,0,0.3);
+  transition: font-size 0.3s ease, color 0.3s ease, background 0.3s ease;
+}
+.compe-ventana-sticky--espera { background: #111827; color: #d1d5db; font-weight: 600; font-size: 0.9rem; }
+.compe-ventana-sticky--acabada { background: #111827; color: #fbbf24; font-size: 0.9rem; }
+.compe-ventana-sticky--medio { font-size: 1.15rem; }
+.compe-ventana-sticky--ambar { font-size: 1.3rem; background: #78350f; color: #fde68a; }
+.compe-ventana-sticky--rojo {
+  font-size: 1.5rem; background: #7f1d1d; color: #fecaca;
+  animation: compe-ventana-pulso 1.4s ease-in-out infinite;
+}
+@keyframes compe-ventana-pulso {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .compe-ventana-sticky--rojo { animation: none; }
+}
+
 /* ============================================
    CARDS GRID
    ============================================ */

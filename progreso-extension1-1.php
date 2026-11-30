@@ -25000,6 +25000,11 @@ function progreso_compe_mis_resultados($request) {
         $ventana = array(
             'inicio' => $ventana_calc['inicio'], 'minutosRestantes' => $minutos_restantes ?? 0,
             'cerrada' => $minutos_restantes === null,
+            // 30/11 (Ramiro): cuenta atrás con segundos de verdad en el móvil, en vez de solo
+            // minutos — finTs es el instante exacto (epoch, segundos) en que se cierra la
+            // ventana, para que el frontend la calcule al segundo y la resincronice con esto.
+            'finTs' => $ventana_calc['finTs'],
+            'ahoraTs' => current_time('timestamp'),
         );
     }
     $categoria_actual = progreso_compe_categoria_get($competition_id, $participante_tipo, $participante_id);

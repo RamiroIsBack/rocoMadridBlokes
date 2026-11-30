@@ -94,6 +94,52 @@ function resaltarSubsala(subzona) {
   if (subzona) window.dispatchEvent(new CustomEvent('blokes:resaltar-subsala', { detail: subzona }))
 }
 
+// Cuenta atrás de la ventana de 1h30 del usuario, fija encima de las tarjetas (30/11, Ramiro) —
+// componente aparte para que el segundero (setInterval de 1 s) no vuelva a renderizar toda la
+// rejilla de tarjetas/imágenes cada segundo. `ventana` viene de /compe/mis-resultados (mismo
+// helper que la clasificación: primer resultado, top o bonus, mismo día); `pedidaEnMs` es
+// Date.now() en el momento en que se pidió, para calcular el paso del tiempo con el reloj del
+// propio móvil (nunca con su hora absoluta, que puede estar desajustada) en vez de con el reloj
+// del servidor directamente.
+function CompeVentanaBanner({ ventana, pedidaEnMs }) {
+  const [ahoraMs, setAhoraMs] = useState(() => Date.now())
+  const activa = ventana && ventana.finTs != null && pedidaEnMs != null
+  useEffect(() => {
+    if (!activa) return
+    const id = setInterval(() => setAhoraMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [activa, ventana?.finTs, pedidaEnMs])
+
+  if (!ventana) {
+    return <p className="compe-ventana-sticky compe-ventana-sticky--espera">Tu 1h30 empieza con tu primer top o bonus.</p>
+  }
+  if (!activa) return null
+
+  const segundosIniciales = ventana.finTs - ventana.ahoraTs
+  const transcurridos = Math.floor((ahoraMs - pedidaEnMs) / 1000)
+  const segundos = Math.max(0, segundosIniciales - transcurridos)
+
+  if (segundos <= 0) {
+    return (
+      <p className="compe-ventana-sticky compe-ventana-sticky--acabada">
+        ⏱ Tu tiempo de compe ha terminado — lo que apuntes ahora cuenta para tus estadísticas y ligas, no para la compe 😉
+      </p>
+    )
+  }
+  const h = Math.floor(segundos / 3600)
+  const m = Math.floor((segundos % 3600) / 60)
+  const s = segundos % 60
+  const texto = h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`
+  const nivel = segundos <= 300 ? 'rojo' : segundos <= 600 ? 'ambar' : segundos <= 1200 ? 'medio' : 'normal'
+  return (
+    <p className={`compe-ventana-sticky compe-ventana-sticky--${nivel}`}>
+      ⏱ Te quedan {texto} de compe
+    </p>
+  )
+}
+
 // Colección en modo compe: SOLO los 16 bloques, número y color, nunca la foto (se enseña al
 // apagar el modo) — para que nadie sepa cómo son antes de probarlos. En rol "tablet" (Ramiro,
 // 09/11: "lo mismo que sin compe") tocar un bloque abre el mismo picker "¿quién lo ha hecho?"
@@ -154,15 +200,26 @@ function ColeccionModoCompe({ estado }) {
       if (res.ok) setVotosTabletPorBloque(prev => ({ ...prev, [a.compBlockId]: json.data.total }))
     } catch (e) { console.error('Deshacer voto de estrella fallido:', e) }
   }, [avisoEstrella])
-  useEffect(() => {
+  // 30/11 (Ramiro): cuenta atrás de la ventana de 1h30 de ESTE usuario (nunca en tablet, ahí no
+  // hay "yo") — se pide junto con "mis resultados" (mismo endpoint, ya la calculaba para el
+  // aviso de Compe) y se vuelve a pedir al abrir la app y después de apuntar, para que el
+  // contador del móvil no se desincronice del servidor.
+  const [ventana, setVentana] = useState(null)
+  const [ventanaPedidaEn, setVentanaPedidaEn] = useState(null)
+  const cargarMisResultados = useCallback(() => {
     if (isTablet || !window.blokesSiteData?.isLoggedIn || !estado?.competitionId) return
     fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/mis-resultados?competitionId=${estado.competitionId}`, {
       credentials: 'include', headers: getAuthHeadersCompe(),
     })
       .then(r => r.ok ? r.json() : null)
-      .then(j => setMisResultados(j?.data || {}))
+      .then(j => {
+        setMisResultados(j?.data || {})
+        setVentana(j?.ventana || null)
+        setVentanaPedidaEn(Date.now())
+      })
       .catch(() => {})
   }, [isTablet, estado?.competitionId])
+  useEffect(() => { cargarMisResultados() }, [cargarMisResultados])
 
   const tocar = useCallback((e, b) => {
     e.preventDefault()
@@ -208,6 +265,9 @@ function ColeccionModoCompe({ estado }) {
       // esto es siempre "mi" resultado, seguro de reflejar en el botón ✓ de la tarjeta.
       if (p.identity.kind === 'self') {
         setMisResultados(prev => ({ ...prev, [p.bloque.compBlockId]: { top: resultado === 'top', zona: true } }))
+        // 30/11 (Ramiro): resincroniza la cuenta atrás de la ventana con el servidor al apuntar
+        // (puede ser el primer resultado, que la abre, o acercarla/cerrarla).
+        cargarMisResultados()
       }
       setPidiendoResultado(null)
       setResultadoIdentidadActual(null)
@@ -224,7 +284,7 @@ function ColeccionModoCompe({ estado }) {
     } finally {
       setBusy(false)
     }
-  }, [pidiendoResultado])
+  }, [pidiendoResultado, cargarMisResultados])
 
   const elegirResultado = useCallback(resultado => intentarGuardar(resultado, null), [intentarGuardar])
   const elegirCategoria = useCallback(categoria => intentarGuardar(pidiendoResultado?.resultadoElegido, categoria), [intentarGuardar, pidiendoResultado])
@@ -237,10 +297,11 @@ function ColeccionModoCompe({ estado }) {
       await apuntarCompeParaIdentidad(p.bloque.compBlockId, p.identity, 'ninguno')
       if (p.identity.kind === 'self') {
         setMisResultados(prev => { const next = { ...prev }; delete next[p.bloque.compBlockId]; return next })
+        cargarMisResultados()
       }
     } catch (e) { console.error(e) }
     finally { setBusy(false); setPidiendoResultado(null); setResultadoIdentidadActual(null) }
-  }, [pidiendoResultado])
+  }, [pidiendoResultado, cargarMisResultados])
 
   // 22/11 13:50: la X pide confirmación aparte (dentro de ApuntarResultadoModal) — pulsar fuera,
   // en cambio, no hace nada (el overlay no tiene onClick), para que no se pueda saltar sin querer.
@@ -257,6 +318,9 @@ function ColeccionModoCompe({ estado }) {
         <a href="/blokes/compe" style={{ color: '#fbbf24', fontWeight: 600 }}>Compe</a>, que un
         compañero o profe te haya visto hacerlos.
       </div>
+      {!isTablet && window.blokesSiteData?.isLoggedIn && (
+        <CompeVentanaBanner ventana={ventana} pedidaEnMs={ventanaPedidaEn} />
+      )}
       {pickerBloque && (
         <IdentityPicker
           title={`¿Quién ha hecho el bloque ${pickerBloque.numero}?`}
