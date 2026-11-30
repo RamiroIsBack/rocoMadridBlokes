@@ -992,7 +992,7 @@ function InformePorFormaDeCobro({ rows, config, gestoria }) {
         </tfoot>
       </table>
       {!gest && enNomina.length > 0 && (
-        <p className="pr-note">Sin comparar con la gestoría: en «🔍 Revisar nóminas de la gestoría» sube su PDF y pulsa «Añadir al informe».</p>
+        <p className="pr-note">Sin comparar con la gestoría: en «🔍 Revisar nóminas de la gestoría» sube su PDF (se guarda solo).</p>
       )}
 
       <PagadoYPendiente rows={rows} enEfectivo={enEfectivo} efectivoDe={efectivoDe} />
@@ -1139,7 +1139,7 @@ function HojaDeControl({ rows, config, gestoria, extrasVia = {}, cashPlan = {} }
           <p className="pr-note">La remesa va con los importes de la gestoría ({fmtEur(sumImp)}); Blokes calculaba {fmtEur(sumBlk)}. La diferencia ({fmtEur(sumImp - sumBlk)}) son los descuentos de la gestoría (huelga, bajas, retenciones de las horas extra…), explicados en cada línea.</p>
         )}
         {conGestoria && !gest && (
-          <p className="pr-note pr-warn">Todavía sin los importes de la gestoría: son los que calcula Blokes, sin descuentos. En «🔍 Revisar nóminas de la gestoría» sube su PDF y pulsa «Añadir al informe».</p>
+          <p className="pr-note pr-warn">Todavía sin los importes de la gestoría: son los que calcula Blokes, sin descuentos. En «🔍 Revisar nóminas de la gestoría» sube su PDF (se guarda solo).</p>
         )}
       </div>
     )
@@ -1426,8 +1426,8 @@ function PedidoPanel({ month, rows, entries, config, extrasVia, personal, sel, s
 
 function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extrasVia = {}, sel = null, rect = false }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
-  // 30/11: la nómina que mandó la gestoría (líquido), al lado de lo que hay que añadir (bruto). No se
-  // suman: el plus lleva retenciones y el neto final lo calcula la gestoría.
+  // 30/11: la nómina que mandó la gestoría (líquido), lo que hay que añadir (bruto) y en cuánto debería
+  // quedar (aprox.: el plus lleva retenciones y el neto final lo calcula la gestoría).
   const gest = gestoria?.amounts || null
   const enNomina = rows.filter(r => r.pay_mode === 'nomina' && r.type !== 'socio' && (!sel || sel.has(r.id)))
   const datos = enNomina.map(r => ({ r, lineas: lineasGestoria(r, entries, config, extrasVia) }))
@@ -1489,6 +1489,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
                 <tr key={r.id}><td className="nowrap">{nombre}</td><td colSpan={4} className="pr-muted">Nómina habitual, sin añadidos.</td></tr>
               )
               const sub = lineas.reduce((t, l) => t + l.importe, 0)
+              const nom = gest && gest[r.id] != null ? gest[r.id] : null
               return [
                 ...lineas.map((l, i) => (
                   <tr key={`${r.id}-${l.key}`}>
@@ -1501,11 +1502,15 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
                 )),
                 <tr key={`${r.id}-nom`}>
                   <td /><td>Nómina de {monthLabel(month).toLowerCase()} que nos mandasteis (líquido)</td><td /><td />
-                  <td className="num">{gest && gest[r.id] != null ? fmtEur(gest[r.id]) : '—'}</td>
+                  <td className="num">{nom != null ? fmtEur(nom) : '—'}</td>
                 </tr>,
-                <tr key={`${r.id}-sub`} className="pr-subtotal">
+                <tr key={`${r.id}-sub`}>
                   <td /><td>A añadir como «Plus Productividad» (bruto)</td><td /><td />
-                  <td className="num"><strong>{fmtEur(sub)}</strong></td>
+                  <td className="num">+ {fmtEur(sub)}</td>
+                </tr>,
+                <tr key={`${r.id}-tot`} className="pr-subtotal">
+                  <td /><td>La nómina debería quedar en (aprox.*)</td><td /><td />
+                  <td className="num"><strong>{nom != null ? fmtEur(nom + sub) : '—'}</strong></td>
                 </tr>,
               ]
             })}
@@ -1514,6 +1519,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
             <tr><td>Total a añadir (bruto)</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
           </tfoot>
         </table>
+        <p className="pr-note">* Aproximado: es el líquido de la nómina más el plus en bruto. El plus lleva retenciones, así que el líquido final será algo menor; el importe exacto lo calculáis vosotros.</p>
       </section>
 
       <section className="pr-section">
