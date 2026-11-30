@@ -19276,6 +19276,17 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_save_extras_via',
         'permission_callback' => $socio_perm,
     ));
+    // 30/11: movimientos del banco ya subidos en Tesorería, para apuntar desde ahí los pagos de Nóminas
+    register_rest_route('superadmin/v1', '/payroll-bank', array(
+        'methods'             => 'GET',
+        'callback'            => 'payroll_bank_get',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-bank-done', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_bank_done_save',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-gestoria', array(
         'methods'             => 'PUT',
         'callback'            => 'payroll_save_gestoria',
@@ -20247,6 +20258,72 @@ function payroll_get_pay_channels() {
 // 27/11: lo que dice la gestoría que va a pagar a cada uno (líquido) en el mes, guardado desde
 // «Revisar nóminas de la gestoría» → «Añadir al informe». Solo nombre→importe (nada de NIF/IBAN).
 // { 'AAAA-MM': { amounts: { id: importe }, saved_at, saved_by } }
+// 30/11 (Álvaro): «el CSV que subo a Tesorería podría servir para automatizar los pagos de Nóminas».
+// Devuelve los cargos (importe < 0) de los movimientos ya guardados en Tesorería con fecha del mes
+// pedido o del siguiente (la remesa y los pagos de un mes suelen salir a primeros del siguiente),
+// y lo que ya se revisó desde Nóminas (blokes_payroll_bank_done: { clave: {action, month, person} }).
+// Solo lectura de los movimientos: Tesorería no cambia.
+function payroll_bank_get($request) {
+    $month = sanitize_text_field($request->get_param('month') ?? '');
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    $next   = (new DateTime($month . '-01'))->modify('+1 month')->format('Y-m');
+    $wanted = array($month, $next);
+    global $wpdb;
+    $items = array();
+    $loaded = array();
+    foreach (array_unique(array(substr($month, 0, 4), substr($next, 0, 4))) as $year) {
+        $like = $wpdb->esc_like('blokes_exp_' . $year . '_') . '%';
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s", $like), ARRAY_A);
+        foreach ($rows as $row) {
+            $saved = json_decode($row['option_value'], true);
+            if (!is_array($saved) || !in_array($saved['month'] ?? '', $wanted, true) || !is_array($saved['items'] ?? null)) continue;
+            $loaded[$saved['month']] = true;
+            foreach ($saved['items'] as $item) {
+                $imp = floatval($item['importe'] ?? 0);
+                if ($imp >= 0 || !empty($item['excluded'])) continue;
+                $items[] = array(
+                    'key'      => blokes_exp_item_key($item),
+                    'month'    => $saved['month'],
+                    'entity'   => $saved['entity'] ?? 'rocoteca',
+                    'fecha'    => $item['fecha'] ?? '',
+                    'concepto' => $item['concepto'] ?? '',
+                    'importe'  => round($imp, 2),
+                    'category' => $item['category'] ?? '',
+                );
+            }
+        }
+    }
+    $done = get_option('blokes_payroll_bank_done', array());
+    return rest_ensure_response(array(
+        'success' => true,
+        'items'   => $items,
+        'loaded'  => array_keys($loaded),
+        'done'    => (object) (is_array($done) ? $done : array()),
+    ));
+}
+// { key, action: 'aplicado'|'ignorado'|'' (quitar), month, person, note }
+function payroll_bank_done_save($request) {
+    $body   = $request->get_json_params();
+    $key    = mb_substr(sanitize_text_field($body['key'] ?? ''), 0, 300);
+    $action = (string) ($body['action'] ?? '');
+    if ($key === '') return new WP_Error('invalid_key', 'Falta el movimiento', array('status' => 400));
+    $all = get_option('blokes_payroll_bank_done', array());
+    if (!is_array($all)) $all = array();
+    if (in_array($action, array('aplicado', 'ignorado'), true)) {
+        $all[$key] = array(
+            'action' => $action,
+            'month'  => preg_match('/^\d{4}-\d{2}$/', $body['month'] ?? '') ? $body['month'] : '',
+            'person' => sanitize_title($body['person'] ?? ''),
+            'note'   => mb_substr(sanitize_text_field($body['note'] ?? ''), 0, 200),
+            'at'     => current_time('mysql'),
+        );
+    } else {
+        unset($all[$key]);
+    }
+    update_option('blokes_payroll_bank_done', $all, false);
+    return rest_ensure_response(array('success' => true, 'done' => (object) $all));
+}
+
 // 29/11: las horas extra de quien cobra por nómina pueden ir aparte un mes (la gestoría no las
 // mete): { 'AAAA-MM': { id: 'transferencia'|'efectivo' } }. Sin poner = en la nómina.
 function payroll_get_extras_via() {

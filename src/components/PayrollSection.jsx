@@ -5,12 +5,13 @@ import {
 } from 'recharts'
 import {
   usePayroll, usePayrollHistory, savePayrollConfig, savePayrollPersonal, setOvertimeStatus, setPayrollAbsence, movePayrollPayments, editPayrollOvertime, setPayrollExtrasVia, setPayrollCashPlan,
-  createOvertime, deleteOvertime,
+  createOvertime, deleteOvertime, usePayrollBank,
   setPayrollPayment, setPayrollCash, deletePayrollPartial, addPayrollPartial,
   typeLabel, hasBase, sortByType, addOvertimePerson, updateOvertimePerson, PERSON_TYPES,
 } from '../hooks/useOvertime'
 import RemittanceImport from './RemittanceImport'
 import GestoriaReview from './GestoriaReview'
+import BankPayments, { candidatosBanco } from './BankPayments'
 import PartialPayment, { formaPago } from './PartialPayment'
 import { todayISO, currentMonth, shiftMonth, monthLabel, monthShort, fmtDate, fmtHours, fmtEur } from '../utils/monthFormat'
 import { useHorarios } from '../hooks/useDiario'
@@ -832,7 +833,9 @@ function cashDetail(r) {
 // ─── Informe para imprimir / guardar como PDF ───────────────────────────────
 // Se monta directamente en <body> y está oculto en pantalla; al imprimir con printReport()
 // es lo único visible (ver SuperAdminPage.css), así no salen páginas en blanco.
-const CLUB_NAME = 'Rocoteca Madrid'
+// 30/11: las nóminas son del club (no de la Rocoteca): nombre legal y CIF en todos los documentos de Nóminas
+const CLUB_NAME = 'Club Deportivo Elemental RocoMadrid Escalada en Tetuán'
+const CLUB_CIF  = 'G23915655'
 const CLUB_LOGO = 'https://rocomadrid.com/wp-content/uploads/2026/03/logo-estilo-retro1.png'
 
 function reportRef(month, person) {
@@ -1057,14 +1060,18 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
       // 29/11: horas extra y horas fuera de contrato aparte este mes (la gestoría no las mete):
       // la remesa lleva solo la nómina del recibo y lo demás va por transferencia o en efectivo
       // 30/11: ahora línea a línea (cada hora extra con su «Se paga»)
-      const ap = mixto ? { transferencia: [], efectivo: [] } : partesAparte(r, entries, extrasVia)
+      // (en el pago mixto también cuenta el «Se paga» de cada línea, p. ej. Sigurd: preparación del curso)
+      const ap = partesAparte(r, entries, mixto ? {} : extrasVia)
       const apTodo = [...ap.transferencia, ...ap.efectivo]
       const ceAparte = apTodo.some(x => x.contrato)
       const apHoras = sumaDe(apTodo, 'horas'), apImp = sumaDe(apTodo, 'importe')
       const apExtras = apImp - (ceAparte ? (r.contract_extra || 0) : 0)
       // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo menos lo de aparte
-      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + r.extras : (r.base || 0)) : r.total - apImp
-      const pendBanco = mixto ? (r.nomina_outstanding || 0) : Math.max(0, (r.outstanding || 0) - sumaDe(apTodo, 'falta'))
+      const extrasDentro = r.extras - apExtras, horasDentro = r.hours - apHoras
+      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + extrasDentro : (r.base || 0)) : r.total - apImp
+      const pendBanco = mixto
+        ? Math.max(0, (r.nomina_outstanding || 0) - (r.extras_in_bank ? sumaDe(apTodo, 'falta') : 0))
+        : Math.max(0, (r.outstanding || 0) - sumaDe(apTodo, 'falta'))
       // 30/11: lo que se paga de verdad es lo de la gestoría (huelga, retenciones de las extras…):
       // si está, manda; la línea dice el descuento. Con la remesa ya cargada, manda lo que pagó el banco.
       const g = gest && gest[r.id] != null && !r.payment ? gest[r.id] : null
@@ -1072,21 +1079,23 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
       const txtG = Math.abs(dg) > 0.005 ? (dg < 0 ? ` − descuento de la gestoría ${fmtEur(-dg)}` : ` + ajuste de la gestoría ${fmtEur(dg)}`) : ''
       const faltaG = pendBanco > 0.01 ? Math.max(0, pendBanco + dg) : pendBanco
       ajuste.total += dg; ajuste.falta += faltaG - pendBanco
-      const enNom = mixto ? (r.extras_in_bank ? extrasTxt(r) : '') : extrasTxt(r, r.hours - apHoras, r.extras - apExtras)
+      const enNom = mixto && !r.extras_in_bank ? '' : extrasTxt(r, horasDentro, extrasDentro)
       remesa.push({ r, desc: `${nom}${ceAparte ? '' : fuera}${enNom}${txtG}${menos}`, importe: g != null ? g : porBanco, blokes: porBanco, falta: faltaG, sinGestoria: !!gest && gest[r.id] == null && !r.payment, pagadoEl: r.payment?.date })
       empujarAparte(r, ap, 'aparte de la nómina: la gestoría no lo incluye')
       if (mixto) {
-        let ef = r.cash_paid ? r.cash_paid.amount : (r.cash_due || 0)
-        let faltaEf = r.cash_paid ? 0 : (r.extras_outstanding ?? ef)
+        // Si sus extras van en el efectivo, lo que se paga aparte no entra en él
+        const apEnEf = r.extras_in_bank ? 0 : apExtras
+        let ef = r.cash_paid ? r.cash_paid.amount : Math.max(0, (r.cash_due || 0) - apEnEf)
+        let faltaEf = r.cash_paid ? 0 : Math.max(0, (r.extras_outstanding ?? ef) - (r.extras_in_bank ? 0 : sumaDe(apTodo, 'falta')))
         let nota = r.cash_estimated ? ' (estimado hasta la remesa)' : ''
         // Con lo de la gestoría, el efectivo es lo que falta hasta el total pactado sobre su nómina real
         if (g != null && !r.cash_paid && r.cash_estimated) {
-          const nominaReal = g - (r.extras_in_bank ? r.extras : 0)
-          const efReal = Math.max(0, Math.round((r.cash_total - nominaReal + (r.extras_in_bank ? 0 : r.extras)) * 100) / 100)
+          const nominaReal = g - (r.extras_in_bank ? extrasDentro : 0)
+          const efReal = Math.max(0, Math.round((r.cash_total - nominaReal + (r.extras_in_bank ? 0 : extrasDentro)) * 100) / 100)
           ajuste.total += efReal - ef; ajuste.falta += efReal - faltaEf
           ef = efReal; faltaEf = efReal; nota = ' (según la nómina de la gestoría)'
         }
-        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r)}${nota}`, importe: ef, falta: faltaEf, pagadoEl: r.cash_paid?.date })
+        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r, horasDentro, extrasDentro)}${nota}`, importe: ef, falta: faltaEf, pagadoEl: r.cash_paid?.date })
       }
       return
     }
@@ -1209,7 +1218,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
           <img src={CLUB_LOGO} alt="" className="pr-header__logo" />
           <div>
             <p className="pr-header__org">{CLUB_NAME}</p>
-            <p className="pr-header__dept">Administración · Nóminas</p>
+            <p className="pr-header__dept">CIF {CLUB_CIF} · Administración · Nóminas</p>
           </div>
         </div>
         <div className="pr-header__doc">
@@ -1473,7 +1482,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
           <img src={CLUB_LOGO} alt="" className="pr-header__logo" />
           <div>
             <p className="pr-header__org">{CLUB_NAME}</p>
-            <p className="pr-header__dept">Administración · Nóminas</p>
+            <p className="pr-header__dept">CIF {CLUB_CIF} · Administración · Nóminas</p>
           </div>
         </div>
         <div className="pr-header__doc">
@@ -1483,7 +1492,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
       </header>
 
       <dl className="pr-meta">
-        <div><dt>Para</dt><dd>Gestoría</dd></div>
+        <div><dt>Para</dt><dd>Soto Asesores (Naudy)</dd></div>
         <div><dt>Nóminas de</dt><dd>{monthLabel(month)}</dd></div>
         <div><dt>Referencia</dt><dd>{rect ? 'RECT' : 'PED'}-{month}</dd></div>
         <div><dt>Fecha</dt><dd>{today}</dd></div>
@@ -1596,6 +1605,9 @@ export default function PayrollSection() {
 
   const { data, loading, error, reload } = usePayroll(month)
   const history = usePayrollHistory(month)
+  // 30/11: pagos del banco ya subidos en Tesorería (CSV), para apuntarlos sin subir nada aquí
+  const bank = usePayrollBank(month)
+  const [showBanco, setShowBanco] = useState(false)
 
   const rows    = data?.rows || []
   const totals  = data?.totals
@@ -1696,7 +1708,7 @@ export default function PayrollSection() {
     setBusy(true)
     try {
       await action()
-      await Promise.all([reload(), history.reload()])
+      await Promise.all([reload(), history.reload(), bank.reload()])
       if (okMsg) setFeedback(okMsg)
       return true
     } catch (e) {
@@ -1708,7 +1720,7 @@ export default function PayrollSection() {
     }
   }
 
-  const refreshAll = () => Promise.all([reload(), history.reload()])
+  const refreshAll = () => Promise.all([reload(), history.reload(), bank.reload()])
 
   // Pulsar la etiqueta de Nómina: pendiente ↔ pagado. Si el pago viene de una remesa se pide
   // confirmación, porque quitarlo borra el importe y la fecha del banco de ese mes.
@@ -1795,6 +1807,16 @@ export default function PayrollSection() {
                 ⎙ {selPerson ? `Informe de ${selPerson.name}` : 'Informe del mes'} (PDF)
               </button>
             )}
+            {data && (() => {
+              const c = candidatosBanco(bank.data, month, people, personal)
+              const n = c.remesas.length + c.transfers.length
+              return (
+                <button className={`sa-pay-action sa-pay-print${n ? ' sa-pay-print--main' : ''}`} onClick={() => setShowBanco(s => !s)}
+                  title="Pagos de nóminas que ya están en el CSV del banco subido en Tesorería">
+                  🏦 Pagos del banco{n ? ` (${n} nuevos)` : ''}
+                </button>
+              )
+            })()}
             {data && (
               <button className="sa-pay-action sa-pay-print" onClick={() => setShowRemesa(s => !s)}>
                 ⬆ Cargar remesa (PDF)
@@ -1835,6 +1857,13 @@ export default function PayrollSection() {
                 />
               )}
               {/* 29/11: se abren aquí arriba, junto a su botón */}
+              {showBanco && (
+                <BankPayments
+                  month={month} bank={bank.data} people={people} personal={personal} rows={rows} gestoria={data.gestoria}
+                  onDone={async msg => { await refreshAll(); setFeedback(msg); setTimeout(() => setFeedback(''), 5000) }}
+                  onClose={() => setShowBanco(false)}
+                />
+              )}
               {showRemesa && (
                 <RemittanceImport
                   month={month} people={people} rows={rows} personal={personal}
