@@ -24818,6 +24818,12 @@ function progreso_compe_estrella_tablet_deshacer($request) {
     return rest_ensure_response(array('success' => true, 'data' => array('total' => $total)));
 }
 
+// 1/12 (Ramiro): quita tildes/mayúsculas para que el buscador de participantes no distinga
+// "Noemi" de "Noemí". remove_accents() es nativo de WordPress (wp-includes/formatting.php).
+function blokes_normalizar_busqueda($s) {
+    return mb_strtolower(remove_accents((string) $s), 'UTF-8');
+}
+
 // GET /progreso/v1/compe/buscar-participante?q=X&competitionId=Y — "¿quién eres?" de recepción
 // (Ramiro, 07/11 08:46/08:48): busca entre usuarios reales de WordPress (nombre/nickname, en el
 // sitio Principal) y entre los participantes rápidos YA creados en esta compe (para no crear
@@ -24852,10 +24858,16 @@ function progreso_compe_buscar_participante($request) {
     // no puede buscar por estos metadatos directamente con 'search' — se trae a todos los socios
     // y se filtra aquí (WP precarga su meta en una sola consulta extra para todos a la vez, no
     // una por persona).
+    // 1/12 (Ramiro): el buscador distinguía tildes ("Noemi" no encontraba a "Noemí") y
+    // mayúsculas, no miraba alias ni teléfono de facturación, y get_users() sin 'number' => -1
+    // podía devolver menos usuarios de los que hay (de ahí el corte en 16 en vez de 20).
+    // blokes_normalizar_busqueda() quita tildes (remove_accents(), nativo de WP) y pasa a
+    // minúsculas, así "Noemi"/"noemí"/"NOEMÍ" son la misma cadena a efectos de comparar.
     $es_multisite = is_multisite();
     if ($es_multisite) switch_to_blog(1);
-    $todos = get_users(array('fields' => array('ID', 'display_name', 'user_email')));
-    $palabras = array_values(array_filter(explode(' ', mb_strtolower($q))));
+    $todos = get_users(array('fields' => array('ID', 'display_name', 'user_email'), 'number' => -1));
+    $palabras = array_values(array_filter(explode(' ', blokes_normalizar_busqueda($q))));
+    $candidatos = array();
     foreach ($todos as $u) {
         $first = get_user_meta($u->ID, 'first_name', true);
         $last = get_user_meta($u->ID, 'last_name', true);
@@ -24863,20 +24875,36 @@ function progreso_compe_buscar_participante($request) {
         $blast = get_user_meta($u->ID, 'billing_last_name', true);
         $nombre_real = trim(($first ?: $bfirst) . ' ' . ($last ?: $blast));
         if ($nombre_real === '') $nombre_real = $u->display_name;
-        $haystack = mb_strtolower($nombre_real . ' ' . $u->display_name);
-        $coincide = true;
-        foreach ($palabras as $palabra) {
-            if (mb_strpos($haystack, $palabra) === false) { $coincide = false; break; }
-        }
-        if (!$coincide) continue;
         $nick = blokes_get_user_nickname($u->ID);
+        $telefono = get_user_meta($u->ID, 'billing_phone', true);
+
+        // Primero se mira solo nombre/apellidos/display_name (prioridad 0: coincidencia "de
+        // verdad"); si no coincide ahí, se mira también alias y teléfono (prioridad 1), para
+        // que un acierto por nombre siempre salga antes que uno solo por alias/teléfono.
+        $haystack_nombre = blokes_normalizar_busqueda($nombre_real . ' ' . $u->display_name);
+        $haystack_extra = blokes_normalizar_busqueda($haystack_nombre . ' ' . $nick . ' ' . $telefono);
+        $prioridad = null;
+        foreach (array(0 => $haystack_nombre, 1 => $haystack_extra) as $pri => $haystack) {
+            $coincide = true;
+            foreach ($palabras as $palabra) {
+                if (mb_strpos($haystack, $palabra) === false) { $coincide = false; break; }
+            }
+            if ($coincide) { $prioridad = $pri; break; }
+        }
+        if ($prioridad === null) continue;
+
         $nombre_mostrar = $nick ? "{$nombre_real} ({$nick})" : $nombre_real;
         $clase = $clase_por_email[strtolower($u->user_email)] ?? '';
         if ($clase) $nombre_mostrar .= " · {$clase}";
-        $resultado[] = array('tipo' => 'user', 'id' => intval($u->ID), 'nombreMostrar' => $nombre_mostrar);
-        if (count($resultado) >= 20) break;
+        $candidatos[] = array('tipo' => 'user', 'id' => intval($u->ID), 'nombreMostrar' => $nombre_mostrar, 'prioridad' => $prioridad);
     }
     if ($es_multisite) restore_current_blog();
+
+    usort($candidatos, function ($a, $b) { return $a['prioridad'] - $b['prioridad']; });
+    foreach (array_slice($candidatos, 0, 20) as $c) {
+        unset($c['prioridad']);
+        $resultado[] = $c;
+    }
 
     if ($competition_id) {
         $rapidos = $wpdb->get_results($wpdb->prepare(
