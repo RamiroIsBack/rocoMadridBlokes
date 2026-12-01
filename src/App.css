@@ -481,7 +481,7 @@
 /* Marco con la misma proporción real de mapa-equipacion.jpg (1600×570) — así object-fit:contain
    no deja huecos a los lados y el % de xPct/yPct cae justo donde toca en la imagen visible. La
    altura sigue los mismos tres tamaños que .app-header__salas de siempre (200/140/240px). */
-.map-compe-frame { position: relative; height: 200px; aspect-ratio: 1600 / 570; margin: 0 auto; }
+.map-compe-frame { position: relative; height: 200px; max-width: 100%; aspect-ratio: 1600 / 570; margin: 0 auto; }
 .map-compe-frame .app-header__salas--compe { width: 100%; height: 100%; object-fit: contain; }
 .map-compe-bloque {
   position: absolute;
@@ -504,7 +504,10 @@
 
 /* 01/12 (Álvaro): solo en modo compe, tops y bonus de cada bloque a la izquierda del mapa;
    en el móvil (< 1000 px) pasan debajo como fichas. */
-.map-compe-con-tabla { display: flex; align-items: center; justify-content: center; gap: 12px; }
+/* 01/12 (Ramiro, tras prueba): en el móvil esto se salía de la pantalla y obligaba a hacer
+   scroll lateral — width/max-width:100% + box-sizing:border-box para que nunca sea más ancho
+   que su contenedor, en portrait y en landscape. */
+.map-compe-con-tabla { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; max-width: 100%; box-sizing: border-box; }
 .map-compe-tabla { display: flex; gap: 8px; flex-shrink: 0; }
 .map-compe-tabla table { border-collapse: collapse; font-size: 11px; line-height: 1; }
 .map-compe-tabla th {
@@ -762,7 +765,11 @@
   .app-header__mapa-toggle { display: block; }
   .app-header__salas-wrap { justify-content: center; }
   .app-header__salas { height: 140px; }
-  .map-compe-frame { height: 140px; }
+  /* 01/12 (Ramiro, tras prueba): con height fijo + aspect-ratio, el ancho resultante (~393px)
+     se salía de pantallas más estrechas (scroll lateral), en portrait y en landscape. Igual que
+     el arreglo de landscape extremo de más abajo: ancho 100% del contenedor y alto automático
+     por aspect-ratio, así nunca es más ancho que la pantalla. */
+  .map-compe-frame { width: 100%; height: auto; }
 
   .app-nav__list {
     flex-wrap: nowrap;
