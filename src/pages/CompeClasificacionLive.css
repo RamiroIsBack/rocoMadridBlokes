@@ -112,4 +112,43 @@
   pointer-events: none; white-space: nowrap;
 }
 
+/* 1/12 (Ramiro): pestaña de mapa dentro de la rotativa — "el mapa y debajo los bloques con sus
+   tops, que se ajuste perfectamente a cualquier resolución, que no se corte ni en ancho ni en
+   alto". Mientras está activa, la columna derecha (Últimos tops / valorados) se oculta para
+   darle todo el ancho de .cl-body a .cl-col-c. Mismas unidades vh/vw/clamp() que el resto de
+   esta página — nunca px fijos — para que escale igual en la tele real (960×540) que en
+   cualquier otra resolución. */
+.cl-col-u--oculta { display: none; }
+.cl-mapa { display: flex; flex-direction: column; height: 100%; gap: 1.6vh; }
+/* flex:0 1 auto + max-height clava el alto del mapa a como mucho el 55% del hueco disponible;
+   aspect-ratio (misma proporción que la foto, 1600×570) calcula el ancho a partir de ese alto,
+   así nunca se pasa ni de ancho ni de alto — object-fit:contain en la imagen es solo la red de
+   seguridad de siempre si aun así no coincidiera exacto. */
+.cl-mapa-frame { position: relative; flex: 0 1 auto; width: 100%; max-height: 55%; aspect-ratio: 1600 / 570; margin: 0 auto; }
+.cl-mapa-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cl-mapa-bloque {
+  position: absolute; width: 2.6vh; height: 2.6vh; min-width: 16px; min-height: 16px;
+  margin-left: -1.3vh; margin-top: -1.3vh; border-radius: 50%; border: 2px solid rgba(255,255,255,.8);
+  display: flex; align-items: center; justify-content: center; font-weight: 800;
+  font-size: clamp(0.5rem, 1.3vh, 0.9rem); box-shadow: 0 1px 3px rgba(0,0,0,.5);
+}
+/* Fichas de tops/bonus: grid que se reparte solo, sin un número de columnas fijo — en 960×540
+   caben pocas más anchas, en una pantalla grande caben muchas más estrechas. overflow:hidden es
+   red de seguridad, igual que en .cl-list, nunca debería hacer falta con pocos bloques (~20). */
+.cl-mapa-fichas {
+  flex: 1; min-height: 0; overflow: hidden; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7vw, 1fr)); grid-auto-rows: min-content;
+  gap: 0.7vh 0.8vw; align-content: start;
+}
+.cl-mapa-ficha {
+  display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 0.5vw;
+  padding: 0.5vh 0.8vw; border-radius: 6px; border: 1px solid #1f2937; background: rgba(255,255,255,.03);
+}
+.cl-mapa-ficha__num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2em; height: 2em; border-radius: 50%; font-weight: 800; font-size: clamp(0.55rem, 1.5vh, 0.95rem);
+}
+.cl-mapa-ficha__dato { display: flex; flex-direction: column; align-items: center; font-weight: 800; font-size: clamp(0.55rem, 1.6vh, 1rem); line-height: 1.1; }
+.cl-mapa-ficha__dato small { font-size: 0.6em; font-weight: 600; text-transform: uppercase; opacity: .7; }
+
 @media (prefers-reduced-motion: reduce) { .cl-row, .cl-hl { transition: none; } .cl-list.flip .cl-row { animation: none; } }

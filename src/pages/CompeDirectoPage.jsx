@@ -482,7 +482,7 @@ export default function CompeDirectoPage() {
         </div>
       </header>
       <div className="td-live-body-wrap">
-        <CompeClasificacionLive clasif={clasif} totalBloques={estado.bloques?.length} />
+        <CompeClasificacionLive clasif={clasif} totalBloques={estado.bloques?.length} bloques={estado.bloques} />
       </div>
       <footer className="td-footer">
         Apunta tus tops en la app Blokes o en recepción · Norma de honor

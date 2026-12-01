@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
+import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import './CompeClasificacionLive.css'
 
 // Clasificación en directo de la tele (20/11 06:30, punto 2) — puerto a producción del
@@ -26,6 +27,53 @@ const MIN_ROW_PX_TRI = 24 // igual, pero en columnas (letra más pequeña, 3 lis
 // columna); debajo, "⭐ Bloques más valorados" se reparte el resto y sí es dinámico (nunca un
 // número fijo, "los que quepan bien grandes" — mismo principio que el resto de esta pantalla).
 const MIN_VAL_PX = 34
+// 1/12 (Ramiro): "otra slide con el mapa y debajo los bloques con sus tops, que dure igual que
+// las otras secciones" — se añade como una pestaña más de la rotativa (id especial, nunca choca
+// con un id de categoría real del backend), con 1 sola "página" de PAGE_MS — exactamente lo que
+// dura cualquier otra página de categoría. En la vista de columnas no aparece (no tiene sentido
+// una 4ª columna ahí); se filtra igual que ya se filtraba el id='' de categoría vieja.
+const MAPA_TAB_ID = '__mapa__'
+
+// Construye el mapa + fichas de tops/bonus para la pestaña especial de arriba — mismos datos
+// (xPct/yPct/color/tops/bonus) que ya consume MapaCompeHeader en la cabecera de la app, mismas
+// unidades vh/vw/clamp() que el resto de esta página para que no se corte en ninguna resolución.
+function construirMapaSlide(bloques, totalBloques) {
+  const wrap = document.createElement('div')
+  wrap.className = 'cl-mapa'
+  const frame = document.createElement('div')
+  frame.className = 'cl-mapa-frame'
+  const img = document.createElement('img')
+  img.src = mapaEquipacion
+  img.alt = 'Mapa del rocódromo'
+  img.className = 'cl-mapa-img'
+  frame.appendChild(img)
+  const colocados = (bloques || []).filter(b => b.xPct != null && b.yPct != null)
+  colocados.forEach(b => {
+    const col = colorPorNumeroBloque(b.numero, totalBloques)
+    const bub = document.createElement('div')
+    bub.className = 'cl-mapa-bloque'
+    bub.style.left = b.xPct + '%'
+    bub.style.top = b.yPct + '%'
+    bub.style.background = col.bg
+    bub.style.color = col.text
+    bub.textContent = b.numero
+    frame.appendChild(bub)
+  })
+  wrap.appendChild(frame)
+
+  const fichas = document.createElement('div')
+  fichas.className = 'cl-mapa-fichas'
+  const ordenados = [...(bloques || [])].sort((a, b) => (+a.numero || 0) - (+b.numero || 0))
+  ordenados.forEach(b => {
+    const col = colorPorNumeroBloque(b.numero, totalBloques)
+    const ficha = document.createElement('div')
+    ficha.className = 'cl-mapa-ficha'
+    ficha.innerHTML = `<span class="cl-mapa-ficha__num" style="background:${col.bg};color:${col.text}">${b.numero}</span><span class="cl-mapa-ficha__dato"><small>Tops</small>${b.tops || 0}</span><span class="cl-mapa-ficha__dato"><small>Bonus</small>${b.bonus || 0}</span>`
+    fichas.appendChild(ficha)
+  })
+  wrap.appendChild(fichas)
+  return wrap
+}
 
 // "?vista=rotativo|columnas" en la URL de la tele (20/11 06:30) — para comparar las dos en la
 // tele real sin tocar código, igual que ya existe "?escala=" en esta misma página.
@@ -58,7 +106,7 @@ function filasVisibles(orden, filasPorPagina, pagina) {
 // 23/11 06:50: el puesto ya viene del backend en cada fila (`p.puesto`) — con empates que
 // comparten puesto, la posición en el array (i) ya no es lo mismo que el puesto real.
 
-export default function CompeClasificacionLive({ clasif, totalBloques }) {
+export default function CompeClasificacionLive({ clasif, totalBloques, bloques }) {
   const stageRef = useRef(null)
   const listRef = useRef(null)
   const tabsRef = useRef(null)
@@ -74,10 +122,15 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
   const debugOn = useRef(debugActivo()).current
   const [debugInfo, setDebugInfo] = useState(null)
   const [valoradosCount, setValoradosCount] = useState(8)
+  // 1/12: mientras se ve la pestaña especial del mapa, "Últimos tops"/"⭐ valorados" (columna
+  // derecha) se ocultan para darle todo el ancho — puente simple entre el estado imperativo de
+  // abajo (que decide cuándo toca esa pestaña) y React (que pinta esa columna).
+  const [mapaActivo, setMapaActivo] = useState(false)
 
   // Estado imperativo de la animación — no re-renderiza React, solo pinta el DOM directamente.
   const st = useRef({
-    cats: [], // [{id, nombre}] — de clasif.categorias (masculina/femenina/infantil)
+    cats: [], // [{id, nombre}] — de clasif.categorias (masculina/femenina/infantil) + la pestaña de mapa
+    bloques: [], // último valor del prop `bloques`, para pintar la pestaña de mapa
     orden: {}, // catId -> array [{clave, nombreMostrar, tops}] en el orden MOSTRADO ahora mismo
     pagina: {}, // catId -> página actual (1-indexada) de la zona NO podio
     totalPaginasRot: {}, // catId -> nº de páginas, calculado la última vez que se mostró en rotativa
@@ -191,6 +244,22 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
     st.catIdx = i
     const cat = st.cats[i]
     if (!cat) return
+    const esMapa = cat.id === MAPA_TAB_ID
+    setMapaActivo(esMapa)
+    if (esMapa) {
+      if ($(catTitleRef)) $(catTitleRef).textContent = 'Mapa del rocódromo'
+      if ($(catPagRef)) $(catPagRef).textContent = ''
+      const box = $(listRef)
+      if (box) {
+        box.innerHTML = ''
+        box.appendChild(construirMapaSlide(st.bloques, totalBloques))
+        if (flip) { box.classList.remove('flip'); void box.offsetWidth; box.classList.add('flip') }
+      }
+      st.pagina[cat.id] = 1
+      st.totalPaginasRot[cat.id] = 1 // 1 sola "página", igual que dura cualquier otra página de categoría (PAGE_MS)
+      drawTabs(false)
+      return
+    }
     if ($(catTitleRef)) $(catTitleRef).textContent = 'Clasificación ' + cat.nombre.toLowerCase()
     const r = renderCategoria($(listRef), $(catPagRef), st.orden[cat.id] || [], st.pagina[cat.id] || 1, flip)
     st.pagina[cat.id] = r.pagina
@@ -198,11 +267,12 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
     drawTabs(false)
   }
   // 22/11: el backend ya no manda nunca "Sin categoría" (nadie puede quedar sin categoría en
-  // la compe) — este filtro es solo defensivo, por si algún dato viejo la trajera de antes.
+  // la compe) — este filtro es solo defensivo, por si algún dato viejo la trajera de antes. La
+  // pestaña de mapa (1/12) tampoco entra aquí — no tiene sentido una 4ª columna para ella.
   function renderTri() {
     const tri = $(triRef)
     if (!tri) return
-    const cats = st.cats.filter(c => c.id !== '')
+    const cats = st.cats.filter(c => c.id !== '' && c.id !== MAPA_TAB_ID)
     tri.innerHTML = cats.map(c => `<div><div class="cl-h2"><span>${c.nombre}</span><span class="cl-pag"></span><span>pts</span></div><div class="cl-list" data-cat="${c.id}"></div></div>`).join('')
     cats.forEach(c => {
       const box = tri.querySelector(`.cl-list[data-cat="${c.id}"]`)
@@ -324,10 +394,19 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
   }
   function enqueue(ev) { st.queue.push(ev); if (!st.busy) animate(st.queue.shift()) }
 
+  // 1/12: se sincroniza aparte (antes del efecto de abajo, mismo commit) para que la pestaña de
+  // mapa que ese efecto añade a st.cats ya tenga los bloques puestos al pintarla.
+  useEffect(() => { st.bloques = bloques || [] }, [bloques]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---- aplicar datos nuevos del sondeo ----
   useEffect(() => {
     if (!clasif) return
     const cats = (clasif.categorias || []).map(c => ({ id: c.id, nombre: c.nombre }))
+    // 1/12 (Ramiro): "otra slide con el mapa y debajo los bloques con sus tops" — una pestaña
+    // más en la misma rotativa, solo si hay bloques ya colocados en el mapa.
+    if ((st.bloques || []).some(b => b.xPct != null && b.yPct != null)) {
+      cats.push({ id: MAPA_TAB_ID, nombre: 'Mapa' })
+    }
     const catsCambiaron = cats.length !== st.cats.length || cats.some((c, i) => c.id !== st.cats[i]?.id)
     st.cats = cats
 
@@ -439,7 +518,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques }) {
           <div className="cl-h2"><span ref={catTitleRef}>Clasificación</span><span className="cl-pag" ref={catPagRef}></span><span>pts</span></div>
           <div className="cl-list" ref={listRef}></div>
         </section>
-        <section className="cl-col-u">
+        <section className={`cl-col-u${mapaActivo ? ' cl-col-u--oculta' : ''}`}>
           <div className="cl-ult-wrap">
             <div className="cl-h2"><span>Últimos tops</span></div>
             <ul className="cl-ult">
