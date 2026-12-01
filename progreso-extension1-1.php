@@ -24873,7 +24873,9 @@ function progreso_compe_buscar_participante($request) {
         $last = get_user_meta($u->ID, 'last_name', true);
         $bfirst = get_user_meta($u->ID, 'billing_first_name', true);
         $blast = get_user_meta($u->ID, 'billing_last_name', true);
-        $nombre_real = trim(($first ?: $bfirst) . ' ' . ($last ?: $blast));
+        $nombre_pila = $first ?: $bfirst;
+        $apellidos = $last ?: $blast;
+        $nombre_real = trim($nombre_pila . ' ' . $apellidos);
         if ($nombre_real === '') $nombre_real = $u->display_name;
         $nick = blokes_get_user_nickname($u->ID);
         $telefono = get_user_meta($u->ID, 'billing_phone', true);
@@ -24893,16 +24895,38 @@ function progreso_compe_buscar_participante($request) {
         }
         if ($prioridad === null) continue;
 
+        // 1/12 (Ramiro, prueba): "olga" sacaba antes a Jesus Casado FOLGAdo que a Olga Ortega —
+        // dentro de la misma prioridad, se ordena por DÓNDE cae cada palabra buscada: primero al
+        // inicio del nombre de pila (rango 0), luego al inicio de algún apellido (rango 1), y
+        // solo al final en medio de una palabra (rango 2, como "Folgado" con "olga"). El rango
+        // de cada candidato es el PEOR de sus palabras (si una sola cae en medio, no es tan buen
+        // resultado como uno con todas al principio).
+        $nombre_pila_norm = blokes_normalizar_busqueda($nombre_pila);
+        $apellido_palabras = array_values(array_filter(explode(' ', blokes_normalizar_busqueda($apellidos))));
+        $subrango = 0;
+        foreach ($palabras as $palabra) {
+            if ($nombre_pila_norm !== '' && mb_strpos($nombre_pila_norm, $palabra) === 0) {
+                $rango = 0;
+            } elseif (array_filter($apellido_palabras, function ($ap) use ($palabra) { return mb_strpos($ap, $palabra) === 0; })) {
+                $rango = 1;
+            } else {
+                $rango = 2;
+            }
+            $subrango = max($subrango, $rango);
+        }
+
         $nombre_mostrar = $nick ? "{$nombre_real} ({$nick})" : $nombre_real;
         $clase = $clase_por_email[strtolower($u->user_email)] ?? '';
         if ($clase) $nombre_mostrar .= " · {$clase}";
-        $candidatos[] = array('tipo' => 'user', 'id' => intval($u->ID), 'nombreMostrar' => $nombre_mostrar, 'prioridad' => $prioridad);
+        $candidatos[] = array('tipo' => 'user', 'id' => intval($u->ID), 'nombreMostrar' => $nombre_mostrar, 'prioridad' => $prioridad, 'subrango' => $subrango);
     }
     if ($es_multisite) restore_current_blog();
 
-    usort($candidatos, function ($a, $b) { return $a['prioridad'] - $b['prioridad']; });
+    usort($candidatos, function ($a, $b) {
+        return $a['prioridad'] !== $b['prioridad'] ? $a['prioridad'] - $b['prioridad'] : $a['subrango'] - $b['subrango'];
+    });
     foreach (array_slice($candidatos, 0, 20) as $c) {
-        unset($c['prioridad']);
+        unset($c['prioridad'], $c['subrango']);
         $resultado[] = $c;
     }
 

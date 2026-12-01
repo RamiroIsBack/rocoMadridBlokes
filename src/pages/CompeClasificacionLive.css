@@ -120,11 +120,15 @@
    cualquier otra resolución. */
 .cl-col-u--oculta { display: none; }
 .cl-mapa { display: flex; flex-direction: column; height: 100%; gap: 1.6vh; }
-/* flex:0 1 auto + max-height clava el alto del mapa a como mucho el 55% del hueco disponible;
-   aspect-ratio (misma proporción que la foto, 1600×570) calcula el ancho a partir de ese alto,
-   así nunca se pasa ni de ancho ni de alto — object-fit:contain en la imagen es solo la red de
-   seguridad de siempre si aun así no coincidiera exacto. */
-.cl-mapa-frame { position: relative; flex: 0 1 auto; width: 100%; max-height: 55%; aspect-ratio: 1600 / 570; margin: 0 auto; }
+/* 1/12 (Ramiro, prueba en vivo a 1568×726): con width:100% Y max-height:55% a la vez, el
+   navegador no podía respetar los dos límites y el aspect-ratio dejaba de aplicarse de verdad
+   — la imagen (object-fit:contain) se encogía letterboxed dentro de un marco más ancho que
+   ella, y las burbujas (puestas en % DEL MARCO) caían fuera de la foto visible. Arreglo: width
+   y height en auto (nada que fuerce un eje) + max-width/max-height como único límite — así el
+   navegador calcula el tamaño que cabe en los dos límites manteniendo la proporción 1600:570
+   de verdad, el marco acaba siendo EXACTAMENTE la foto visible, y las burbujas en % ya caen
+   donde tocan. object-fit:contain se queda como red de seguridad, ya no hace ningún trabajo. */
+.cl-mapa-frame { position: relative; flex: 0 1 auto; width: auto; height: auto; max-width: 100%; max-height: 55%; aspect-ratio: 1600 / 570; margin: 0 auto; }
 .cl-mapa-img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .cl-mapa-bloque {
   position: absolute; width: 2.6vh; height: 2.6vh; min-width: 16px; min-height: 16px;

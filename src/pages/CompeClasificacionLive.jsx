@@ -515,7 +515,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques }
       <div className="cl-tabs" ref={tabsRef}></div>
       <div className="cl-body">
         <section className="cl-col-c">
-          <div className="cl-h2"><span ref={catTitleRef}>Clasificación</span><span className="cl-pag" ref={catPagRef}></span><span>pts</span></div>
+          <div className="cl-h2"><span ref={catTitleRef}>Clasificación</span><span className="cl-pag" ref={catPagRef}></span>{!mapaActivo && <span>pts</span>}</div>
           <div className="cl-list" ref={listRef}></div>
         </section>
         <section className={`cl-col-u${mapaActivo ? ' cl-col-u--oculta' : ''}`}>
