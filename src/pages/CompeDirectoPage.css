@@ -195,6 +195,15 @@
 .td-live-header-right { text-align: right; flex-shrink: 0; }
 .td-live-header-right .td-muted { font-size: clamp(0.7rem, 1.8vh, 1.1rem); color: #9ca3af; }
 .td-live-header-right .td-cuenta { font-size: clamp(0.8rem, 2vh, 1.3rem); font-weight: 700; color: #fbbf24; }
+/* 1/12 (Ramiro, móvil vertical 412×915): "Compe RocoMadrid" se cortaba ("Co…") — en una franja
+   estrecha, .td-live-header-right (texto largo: "Clasificación provisional · 17 bloques")
+   competía por el mismo ancho que el título vía justify-content:space-between y lo encogía.
+   En vertical pasa a su propia línea debajo, con todo el ancho para el título. No toca nada en
+   horizontal (960×540 y 1568×726 son horizontales, se quedan igual). */
+@media (orientation: portrait) {
+  .td-live-header { flex-direction: column; align-items: flex-start; max-height: none; gap: 0.4vh; }
+  .td-live-header-right { text-align: left; }
+}
 
 /* 20/11 06:30 (punto 2): el cuerpo de la clasificación en directo (tabs, columnas, animación)
    lo pinta CompeClasificacionLive.jsx/.css (prefijo cl-) — esto solo le da el hueco flexible. */

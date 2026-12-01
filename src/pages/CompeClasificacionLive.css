@@ -19,8 +19,16 @@
 @keyframes cl-fill { to { width: 100%; } }
 
 .cl-body { flex: 1; min-height: 0; display: flex; gap: 3vw; padding: 0 3vw; box-sizing: border-box; }
-.cl-col-c { flex: 2; min-width: 0; display: flex; flex-direction: column; }
-.cl-col-u { flex: 1; min-width: 0; border-left: 1px solid #1f2937; padding-left: 2vw; display: flex; flex-direction: column; }
+.cl-col-c { flex: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.cl-col-u { flex: 1; min-width: 0; min-height: 0; border-left: 1px solid #1f2937; padding-left: 2vw; display: flex; flex-direction: column; }
+/* 1/12 (Ramiro): en vertical (móvil, o cualquier pantalla más alta que ancha), "Últimos tops" +
+   "⭐ valorados" van DEBAJO de la clasificación, no al lado — con el ancho de un móvil no cabían
+   las dos columnas a la vez sin encoger la letra por debajo de lo legible. No toca nada en
+   horizontal (la tele real es 960×540 y 1568×726 son ambas horizontales, se quedan igual). */
+@media (orientation: portrait) {
+  .cl-body { flex-direction: column; gap: 1.4vh; }
+  .cl-col-u { border-left: none; padding-left: 0; border-top: 1px solid #1f2937; padding-top: 1vh; }
+}
 .cl-h2 {
   font-size: clamp(0.7rem, 1.8vh, 1.2rem); color: #9ca3af; margin: 0 0 0.8vh; font-weight: 700;
   letter-spacing: .06em; text-transform: uppercase; display: flex; justify-content: space-between; flex: 0 0 auto;
@@ -120,15 +128,15 @@
    cualquier otra resolución. */
 .cl-col-u--oculta { display: none; }
 .cl-mapa { display: flex; flex-direction: column; height: 100%; gap: 1.6vh; }
-/* 1/12 (Ramiro, prueba en vivo a 1568×726): con width:100% Y max-height:55% a la vez, el
-   navegador no podía respetar los dos límites y el aspect-ratio dejaba de aplicarse de verdad
-   — la imagen (object-fit:contain) se encogía letterboxed dentro de un marco más ancho que
-   ella, y las burbujas (puestas en % DEL MARCO) caían fuera de la foto visible. Arreglo: width
-   y height en auto (nada que fuerce un eje) + max-width/max-height como único límite — así el
-   navegador calcula el tamaño que cabe en los dos límites manteniendo la proporción 1600:570
-   de verdad, el marco acaba siendo EXACTAMENTE la foto visible, y las burbujas en % ya caen
-   donde tocan. object-fit:contain se queda como red de seguridad, ya no hace ningún trabajo. */
-.cl-mapa-frame { position: relative; flex: 0 1 auto; width: auto; height: auto; max-width: 100%; max-height: 55%; aspect-ratio: 1600 / 570; margin: 0 auto; }
+/* 1/12 (Ramiro, prueba en vivo a 1568×726): el intento anterior (width:100% + max-height:55% +
+   aspect-ratio en CSS) no bastaba — con los dos ejes "definidos" a la vez el navegador no
+   respetaba la proporción de verdad, la foto (object-fit:contain) quedaba letterboxed más
+   estrecha que el marco, y las burbujas (en % DEL MARCO) caían fuera de ella. Ahora el ancho y
+   el alto los calcula JS a partir del hueco REAL (medidasMarcoMapa() en el .jsx, igual que
+   filasPorPaginaDesde/rowHDesde ya hacen para la lista) y se ponen en línea en el propio
+   elemento — el marco es entonces EXACTAMENTE la foto visible, sea cual sea la resolución.
+   object-fit:contain se queda solo como red de seguridad. */
+.cl-mapa-frame { position: relative; flex-shrink: 0; margin: 0 auto; }
 .cl-mapa-img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .cl-mapa-bloque {
   position: absolute; width: 2.6vh; height: 2.6vh; min-width: 16px; min-height: 16px;
@@ -136,23 +144,28 @@
   display: flex; align-items: center; justify-content: center; font-weight: 800;
   font-size: clamp(0.5rem, 1.3vh, 0.9rem); box-shadow: 0 1px 3px rgba(0,0,0,.5);
 }
-/* Fichas de tops/bonus: grid que se reparte solo, sin un número de columnas fijo — en 960×540
-   caben pocas más anchas, en una pantalla grande caben muchas más estrechas. overflow:hidden es
-   red de seguridad, igual que en .cl-list, nunca debería hacer falta con pocos bloques (~20). */
+/* Fichas de tops/bonus: grid que se reparte solo, sin un número de columnas fijo. 1/12 (Ramiro,
+   prueba en móvil vertical): el mínimo anterior (7vw) era demasiado pequeño en un móvil
+   estrecho (412px → ~29px) — el círculo del número no cabía en eso y tapaba "Tops/Bonus" y las
+   cifras. clamp(96px,26vw,150px) da un mínimo de verdad (nunca menos de 96px) que crece con el
+   ancho hasta 150px, así bajan solas a 3-6 por fila según el ancho en vez de amontonarse en 12.
+   min-width:0 en la ficha y en cada dato (mismo truco ya usado en OrganizacionPage.css para este
+   tipo de bug) para que puedan encoger dentro de su columna en vez de forzarla más ancha. */
 .cl-mapa-fichas {
   flex: 1; min-height: 0; overflow: hidden; display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(7vw, 1fr)); grid-auto-rows: min-content;
+  grid-template-columns: repeat(auto-fit, minmax(clamp(96px, 26vw, 150px), 1fr)); grid-auto-rows: min-content;
   gap: 0.7vh 0.8vw; align-content: start;
 }
 .cl-mapa-ficha {
-  display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 0.5vw;
+  display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 0.4em;
   padding: 0.5vh 0.8vw; border-radius: 6px; border: 1px solid #1f2937; background: rgba(255,255,255,.03);
+  min-width: 0; overflow: hidden;
 }
 .cl-mapa-ficha__num {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 2em; height: 2em; border-radius: 50%; font-weight: 800; font-size: clamp(0.55rem, 1.5vh, 0.95rem);
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 1.8em; height: 1.8em; min-width: 1.8em; border-radius: 50%; font-weight: 800; font-size: clamp(0.55rem, 1.5vh, 0.95rem);
 }
-.cl-mapa-ficha__dato { display: flex; flex-direction: column; align-items: center; font-weight: 800; font-size: clamp(0.55rem, 1.6vh, 1rem); line-height: 1.1; }
-.cl-mapa-ficha__dato small { font-size: 0.6em; font-weight: 600; text-transform: uppercase; opacity: .7; }
+.cl-mapa-ficha__dato { display: flex; flex-direction: column; align-items: center; min-width: 0; font-weight: 800; font-size: clamp(0.55rem, 1.6vh, 1rem); line-height: 1.1; }
+.cl-mapa-ficha__dato small { font-size: 0.6em; font-weight: 600; text-transform: uppercase; opacity: .7; white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) { .cl-row, .cl-hl { transition: none; } .cl-list.flip .cl-row { animation: none; } }

@@ -34,14 +34,34 @@ const MIN_VAL_PX = 34
 // una 4ª columna ahí); se filtra igual que ya se filtraba el id='' de categoría vieja.
 const MAPA_TAB_ID = '__mapa__'
 
+// Proporción real de mapa-equipacion.jpg — la misma que usa MapaCompeHeader en la cabecera.
+const MAPA_RATIO = 1600 / 570
+// A partir del tamaño REAL del hueco (box.clientWidth/clientHeight, nunca una unidad vh/vw
+// inventada): hasta un 55% del alto para el mapa, y de ahí el ancho que le toque por la
+// proporción real — nunca al revés. 1/12 (Ramiro, prueba en vivo a 1568×726): antes el marco
+// fijaba ancho:100% Y alto:55% a la vez con aspect-ratio en CSS — con los dos ejes ya
+// "definidos" el navegador deja de poder respetar la proporción de verdad, la imagen queda
+// letterboxed más estrecha que el marco, y las burbujas (en % DEL MARCO) caen fuera de la foto.
+// Igual que ya hace el resto de este fichero para encajar sin cortar (filasPorPaginaDesde/
+// rowHDesde), aquí se calculan los px exactos en JS y se ponen como estilo en línea — el marco
+// y la foto visible son entonces EXACTAMENTE la misma caja, en cualquier resolución.
+function medidasMarcoMapa(boxWidth, boxHeight) {
+  let h = Math.max(1, Math.floor((boxHeight || 0) * 0.55))
+  let w = Math.round(h * MAPA_RATIO)
+  if (boxWidth && w > boxWidth) { w = Math.floor(boxWidth); h = Math.round(w / MAPA_RATIO) }
+  return { w, h }
+}
+
 // Construye el mapa + fichas de tops/bonus para la pestaña especial de arriba — mismos datos
-// (xPct/yPct/color/tops/bonus) que ya consume MapaCompeHeader en la cabecera de la app, mismas
-// unidades vh/vw/clamp() que el resto de esta página para que no se corte en ninguna resolución.
-function construirMapaSlide(bloques, totalBloques) {
+// (xPct/yPct/color/tops/bonus) que ya consume MapaCompeHeader en la cabecera de la app.
+function construirMapaSlide(bloques, totalBloques, boxWidth, boxHeight) {
+  const { w: marcoW, h: marcoH } = medidasMarcoMapa(boxWidth, boxHeight)
   const wrap = document.createElement('div')
   wrap.className = 'cl-mapa'
   const frame = document.createElement('div')
   frame.className = 'cl-mapa-frame'
+  frame.style.width = marcoW + 'px'
+  frame.style.height = marcoH + 'px'
   const img = document.createElement('img')
   img.src = mapaEquipacion
   img.alt = 'Mapa del rocódromo'
@@ -252,7 +272,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques }
       const box = $(listRef)
       if (box) {
         box.innerHTML = ''
-        box.appendChild(construirMapaSlide(st.bloques, totalBloques))
+        box.appendChild(construirMapaSlide(st.bloques, totalBloques, box.clientWidth, box.clientHeight))
         if (flip) { box.classList.remove('flip'); void box.offsetWidth; box.classList.add('flip') }
       }
       st.pagina[cat.id] = 1
