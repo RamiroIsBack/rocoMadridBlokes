@@ -502,6 +502,39 @@
 }
 .map-compe-bloque:hover { transform: scale(1.15); }
 
+/* 01/12 (Álvaro): solo en modo compe, tops y bonus de cada bloque a la izquierda del mapa;
+   en el móvil (< 1000 px) pasan debajo como fichas. */
+.map-compe-con-tabla { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.map-compe-tabla { display: flex; gap: 8px; flex-shrink: 0; }
+.map-compe-tabla table { border-collapse: collapse; font-size: 11px; line-height: 1; }
+.map-compe-tabla th {
+  font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  opacity: 0.75; padding: 0 5px 3px; text-align: center;
+}
+.map-compe-tabla td { padding: 1px 5px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.map-compe-tabla__num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%;
+  font-size: 10px; font-weight: 800; border: 1px solid rgba(255, 255, 255, 0.7);
+}
+.map-compe-fichas { display: none; }
+@media (min-width: 1000px) { .map-compe-con-tabla .map-compe-frame { flex-shrink: 0; margin: 0; } }
+@media (max-width: 999px) {
+  .map-compe-con-tabla { flex-direction: column; gap: 8px; }
+  .map-compe-tabla { display: none; }
+  .map-compe-fichas {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+    gap: 6px; width: 100%; max-width: 560px;
+  }
+  .map-compe-ficha {
+    display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 4px;
+    padding: 4px 6px; border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.05);
+  }
+  .map-compe-ficha__dato { display: flex; flex-direction: column; align-items: center; font-weight: 800; font-size: 13px; line-height: 1.1; }
+  .map-compe-ficha__dato small { font-size: 8px; font-weight: 600; text-transform: uppercase; opacity: 0.7; }
+}
+
 /* Aviso al tocar un número del mapa de la compe (29/11 19:48, Ramiro) — totales de tops/bonus
    de ese bloque, junto al número, se cierra solo. */
 .map-compe-aviso {

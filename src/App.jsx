@@ -672,12 +672,38 @@ function MapaCompeHeader({ bloques }) {
   }, [abierto])
   const colocados = bloques.filter(b => b.xPct != null && b.yPct != null)
   const bloqueAbierto = colocados.find(b => b.compBlockId === abierto) || null
+  // 01/12 (Álvaro): solo en modo compe, a la izquierda del mapa (en el móvil, debajo) los tops y
+  // bonus de cada bloque a la vista, sin tener que tocar cada número. Mismos datos que el aviso.
+  const ordenados = [...bloques].sort((a, b) => (+a.numero || 0) - (+b.numero || 0))
+  const burbuja = b => {
+    const info = COLOR_BUBBLE[GRADO_COMPE_A_COLOR_BUBBLE[b.color]] || null
+    return { background: info?.bg || '#fbbf24', color: info?.text || '#1a1400' }
+  }
+  const mitad = ordenados.length > 10 ? Math.ceil(ordenados.length / 2) : ordenados.length
+  const columnas = [ordenados.slice(0, mitad), ordenados.slice(mitad)].filter(c => c.length)
   return (
-    // 29/11 19:06 (cowork): los números salían fuera de la imagen — con object-fit:contain en
-    // un contenedor más ancho que la foto (1600×570), la imagen queda centrada con huecos a
-    // los lados y un % de la IMAGEN ya no coincide con el mismo % del CONTENEDOR. Este marco
-    // fuerza la misma proporción que la foto (sin huecos), así las burbujas se colocan
-    // relativas a la imagen de verdad.
+    <div className="map-compe-con-tabla">
+      <div className="map-compe-tabla" aria-label="Tops y bonus por bloque">
+        {columnas.map((col, i) => (
+          <table key={i}>
+            <thead><tr><th>Nº</th><th>Tops</th><th>Bonus</th></tr></thead>
+            <tbody>
+              {col.map(b => (
+                <tr key={b.compBlockId}>
+                  <td><span className="map-compe-tabla__num" style={burbuja(b)}>{b.numero}</span></td>
+                  <td>{b.tops || 0}</td>
+                  <td>{b.bonus || 0}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ))}
+      </div>
+      {/* 29/11 19:06 (cowork): los números salían fuera de la imagen — con object-fit:contain en
+          un contenedor más ancho que la foto (1600×570), la imagen queda centrada con huecos a
+          los lados y un % de la IMAGEN ya no coincide con el mismo % del CONTENEDOR. Este marco
+          fuerza la misma proporción que la foto (sin huecos), así las burbujas se colocan
+          relativas a la imagen de verdad. */}
     <div className="map-compe-frame">
       <img
         src={mapaEquipacion}
@@ -717,6 +743,17 @@ function MapaCompeHeader({ bloques }) {
           )}
         </div>
       )}
+    </div>
+      {/* En el móvil: fichas debajo del mapa (nº arriba, tops y bonus debajo) */}
+      <div className="map-compe-fichas" aria-hidden="true">
+        {ordenados.map(b => (
+          <div key={b.compBlockId} className="map-compe-ficha">
+            <span className="map-compe-tabla__num" style={burbuja(b)}>{b.numero}</span>
+            <span className="map-compe-ficha__dato"><small>Tops</small>{b.tops || 0}</span>
+            <span className="map-compe-ficha__dato"><small>Bonus</small>{b.bonus || 0}</span>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
