@@ -679,26 +679,32 @@ function MapaCompeHeader({ bloques }) {
     const info = COLOR_BUBBLE[GRADO_COMPE_A_COLOR_BUBBLE[b.color]] || null
     return { background: info?.bg || '#fbbf24', color: info?.text || '#1a1400' }
   }
-  const mitad = ordenados.length > 10 ? Math.ceil(ordenados.length / 2) : ordenados.length
-  const columnas = [ordenados.slice(0, mitad), ordenados.slice(mitad)].filter(c => c.length)
+  // Ordenador: 2 columnas a la izquierda del mapa. Móvil: 3 columnas debajo (cabe en 390 px).
+  const enColumnas = n => {
+    const porCol = Math.ceil(ordenados.length / n)
+    return Array.from({ length: n }, (_, i) => ordenados.slice(i * porCol, (i + 1) * porCol)).filter(c => c.length)
+  }
+  const tabla = (n, extra) => (
+    <div className={`map-compe-tabla ${extra}`} aria-label="Tops y bonus por bloque">
+      {enColumnas(n).map((col, i) => (
+        <table key={i}>
+          <thead><tr><th>Nº</th><th>Tops</th><th>Bonus</th></tr></thead>
+          <tbody>
+            {col.map(b => (
+              <tr key={b.compBlockId}>
+                <td><span className="map-compe-tabla__num" style={burbuja(b)}>{b.numero}</span></td>
+                <td>{b.tops || 0}</td>
+                <td>{b.bonus || 0}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+    </div>
+  )
   return (
     <div className="map-compe-con-tabla">
-      <div className="map-compe-tabla" aria-label="Tops y bonus por bloque">
-        {columnas.map((col, i) => (
-          <table key={i}>
-            <thead><tr><th>Nº</th><th>Tops</th><th>Bonus</th></tr></thead>
-            <tbody>
-              {col.map(b => (
-                <tr key={b.compBlockId}>
-                  <td><span className="map-compe-tabla__num" style={burbuja(b)}>{b.numero}</span></td>
-                  <td>{b.tops || 0}</td>
-                  <td>{b.bonus || 0}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ))}
-      </div>
+      {tabla(ordenados.length > 10 ? 2 : 1, 'map-compe-tabla--lado')}
       {/* 29/11 19:06 (cowork): los números salían fuera de la imagen — con object-fit:contain en
           un contenedor más ancho que la foto (1600×570), la imagen queda centrada con huecos a
           los lados y un % de la IMAGEN ya no coincide con el mismo % del CONTENEDOR. Este marco
@@ -744,16 +750,8 @@ function MapaCompeHeader({ bloques }) {
         </div>
       )}
     </div>
-      {/* En el móvil: fichas debajo del mapa (nº arriba, tops y bonus debajo) */}
-      <div className="map-compe-fichas" aria-hidden="true">
-        {ordenados.map(b => (
-          <div key={b.compBlockId} className="map-compe-ficha">
-            <span className="map-compe-tabla__num" style={burbuja(b)}>{b.numero}</span>
-            <span className="map-compe-ficha__dato"><small>Tops</small>{b.tops || 0}</span>
-            <span className="map-compe-ficha__dato"><small>Bonus</small>{b.bonus || 0}</span>
-          </div>
-        ))}
-      </div>
+      {/* En el móvil y tablet: la misma tabla, debajo del mapa */}
+      {tabla(3, 'map-compe-tabla--debajo')}
     </div>
   )
 }
