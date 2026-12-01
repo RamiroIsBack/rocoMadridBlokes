@@ -514,15 +514,20 @@
   font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
   opacity: 0.75; padding: 0 5px 3px; text-align: center;
 }
-.map-compe-tabla td { padding: 1px 5px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.map-compe-tabla td { padding: 0 4px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 .map-compe-tabla__num {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; border-radius: 50%;
-  font-size: 10px; font-weight: 800; border: 1px solid rgba(255, 255, 255, 0.7);
+  width: 16px; height: 16px; border-radius: 50%;
+  font-size: 9px; font-weight: 800; border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);   /* que el blanco se vea también con el tema claro */
 }
 .map-compe-fichas { display: none; }
-@media (min-width: 1000px) { .map-compe-con-tabla .map-compe-frame { flex-shrink: 0; margin: 0; } }
-@media (max-width: 999px) {
+/* Tabla + mapa caben en el mismo hueco que tenía el mapa solo (si no, la cabecera salta de línea):
+   el mapa se queda un poco más bajo. Por debajo de 1125 px, fichas debajo como en el móvil. */
+@media (min-width: 1125px) {
+  .map-compe-con-tabla .map-compe-frame { flex-shrink: 0; margin: 0; height: 165px; }
+}
+@media (max-width: 1124px) {
   .map-compe-con-tabla { flex-direction: column; gap: 8px; }
   .map-compe-tabla { display: none; }
   .map-compe-fichas {
