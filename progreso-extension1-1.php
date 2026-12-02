@@ -1829,6 +1829,16 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/compe/participante-rapido', array(
         'methods' => 'POST', 'callback' => 'progreso_compe_crear_participante_rapido', 'permission_callback' => 'is_user_logged_in',
     ));
+    // 02/12 (Ramiro, URGENTE en vivo): "Jorge Pri" se quedó apuntado como participante rápido
+    // mil veces (clicks repetidos en "Crear y apuntar" en recepción) cuando el de verdad es un
+    // usuario con cuenta (Jorge Prieto, nick jorgePri) — cualquier top/bonus que se le haya
+    // apuntado a un "Jorge Pri" rápido por error se traspasa al usuario real (o se fusiona con
+    // lo que ya tuviera en ese bloque, quedándose con el mejor resultado) y el duplicado rápido
+    // se borra. Mismo permiso que el resto de este bloque (can_supervise) — se llama desde el
+    // navegador ya logueado de recepción/supervisión, nunca por curl sin sesión.
+    register_rest_route('progreso/v1', '/compe/mantenimiento/fusionar-rapidos', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_fusionar_rapidos_duplicados', 'permission_callback' => 'is_user_logged_in',
+    ));
     // 20/11 06:30 (punto 3): "simulador" solo para socio, solo en compes de prueba — apunta
     // tops falsos para ver la animación de la tele sin tener que ir apuntando uno a uno a mano.
     register_rest_route('progreso/v1', '/compe/simular-top', array(
@@ -24973,6 +24983,115 @@ function progreso_compe_crear_participante_rapido($request) {
     ));
     $id = $wpdb->insert_id;
     return rest_ensure_response(array('success' => true, 'data' => array('id' => $id, 'nombreMostrar' => $nombre . ' (sin cuenta)')));
+}
+
+// POST /progreso/v1/compe/mantenimiento/fusionar-rapidos — arreglo puntual de un duplicado de
+// recepción (02/12, "Jorge Pri" apuntado mil veces en vez de usar la cuenta real de Jorge
+// Prieto). Mismo permiso que crear/buscar participante (can_supervise) — nada de token ni
+// bypass, se llama desde el navegador ya logueado de quien está en recepción/supervisión.
+// Body: competitionId (opcional, si no se pasa usa la compe con modo_activo=1), nombre (texto
+// tal cual aparece en comp_participantes_rapidos, comparado normalizado — sin acentos ni
+// mayúsculas), nicknameReal (nick de la cuenta de verdad, tal cual en _blokes_nickname),
+// confirm (si no viene o es falso, es solo un dry-run: cuenta y enseña qué haría, sin tocar
+// nada). Por cada "rápido" que encaje con ese nombre: sus resultados (top/zona/intentos) se
+// traspasan al usuario real si ese bloque todavía no lo tenía, o se fusionan quedándose con el
+// mejor de los dos (top/zona a 1 si cualquiera de los dos lo tenía, intentos el mayor) si ya lo
+// tenía; después se borra su categoría y el propio rápido. Nunca toca resultados que YA eran
+// del usuario real en bloques donde el rápido no apuntó nada.
+function progreso_compe_fusionar_rapidos_duplicados($request) {
+    if (!blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    if (!$competition_id) {
+        $competition_id = intval($wpdb->get_var(
+            "SELECT id FROM " . progreso_equip_table('competitions') . " WHERE modo_activo = 1 ORDER BY id DESC LIMIT 1"
+        ));
+    }
+    $nombre_buscado = blokes_normalizar_busqueda((string) $request->get_param('nombre'));
+    $nickname_real = trim((string) $request->get_param('nicknameReal'));
+    $confirm = (bool) $request->get_param('confirm');
+    if (!$competition_id || $nombre_buscado === '' || $nickname_real === '') {
+        return new WP_Error('bad_request', 'Faltan parámetros (competitionId, nombre, nicknameReal).', array('status' => 400));
+    }
+
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $users = get_users(array('meta_key' => '_blokes_nickname', 'meta_value' => $nickname_real, 'number' => 5));
+    if ($es_multisite) restore_current_blog();
+    if (count($users) !== 1) {
+        return new WP_Error('usuario_ambiguo', 'Se esperaba exactamente un usuario con ese nickname y se han encontrado ' . count($users) . '.', array('status' => 404));
+    }
+    $real_user_id = intval($users[0]->ID);
+
+    $rapidos = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE competition_id = %d", $competition_id
+    ), ARRAY_A);
+    $rapidos_a_fusionar = array();
+    foreach ($rapidos as $r) {
+        if (blokes_normalizar_busqueda($r['nombre']) === $nombre_buscado) $rapidos_a_fusionar[] = $r;
+    }
+    if (!$rapidos_a_fusionar) {
+        return rest_ensure_response(array('success' => true, 'data' => array(
+            'modo' => $confirm ? 'ejecutado' : 'simulacion', 'competitionId' => $competition_id,
+            'usuarioReal' => array('id' => $real_user_id, 'nombre' => $users[0]->display_name),
+            'rapidosEncontrados' => 0, 'detalle' => array(),
+        )));
+    }
+
+    $detalle = array();
+    $resultados_reasignados = 0;
+    $resultados_fusionados = 0;
+    $rapidos_borrados = 0;
+
+    foreach ($rapidos_a_fusionar as $r) {
+        $rid = intval($r['id']);
+        $resultados = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND participante_tipo = 'rapido' AND participante_id = %d",
+            $competition_id, $rid
+        ), ARRAY_A);
+        $info = array('rapidoId' => $rid, 'nombre' => $r['nombre'], 'resultados' => count($resultados));
+        if ($confirm) {
+            foreach ($resultados as $res) {
+                $existe = $wpdb->get_row($wpdb->prepare(
+                    "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = 'user' AND participante_id = %d",
+                    $competition_id, intval($res['comp_block_id']), $real_user_id
+                ), ARRAY_A);
+                if (!$existe) {
+                    $wpdb->update(progreso_equip_table('comp_resultados'),
+                        array('participante_tipo' => 'user', 'participante_id' => $real_user_id, 'updated_at' => current_time('mysql')),
+                        array('id' => intval($res['id'])), array('%s', '%d', '%s'), array('%d')
+                    );
+                    $resultados_reasignados++;
+                } else {
+                    $wpdb->update(progreso_equip_table('comp_resultados'),
+                        array(
+                            'top' => max(intval($existe['top']), intval($res['top'])),
+                            'zona' => max(intval($existe['zona']), intval($res['zona'])),
+                            'intentos' => max(intval($existe['intentos']), intval($res['intentos'])),
+                            'updated_at' => current_time('mysql'),
+                        ),
+                        array('id' => intval($existe['id'])), array('%d', '%d', '%d', '%s'), array('%d')
+                    );
+                    $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($res['id'])), array('%d'));
+                    $resultados_fusionados++;
+                }
+            }
+            $wpdb->delete(progreso_equip_table('comp_categorias'), array('competition_id' => $competition_id, 'participante_tipo' => 'rapido', 'participante_id' => $rid), array('%d', '%s', '%d'));
+            $wpdb->delete(progreso_equip_table('comp_participantes_rapidos'), array('id' => $rid), array('%d'));
+            $rapidos_borrados++;
+        }
+        $detalle[] = $info;
+    }
+
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'modo' => $confirm ? 'ejecutado' : 'simulacion', 'competitionId' => $competition_id,
+        'usuarioReal' => array('id' => $real_user_id, 'nombre' => $users[0]->display_name),
+        'rapidosEncontrados' => count($rapidos_a_fusionar),
+        'resultadosReasignados' => $resultados_reasignados,
+        'resultadosFusionados' => $resultados_fusionados,
+        'rapidosBorrados' => $rapidos_borrados,
+        'detalle' => $detalle,
+    )));
 }
 
 // POST /progreso/v1/compe/simular-top (20/11 06:30, punto 3) — solo socio, solo compes de
