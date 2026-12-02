@@ -104,6 +104,10 @@ export const setPayrollCash = (month, person, paid, amount) =>
 // Pagos parciales en efectivo (solo socios). concept: 'nomina' | 'extras'; note = justificación (obligatoria)
 export const addPayrollPartial = (month, fields) =>
   request('/payroll-partials', 'POST', { month, ...fields })
+// Ajustes del mes en neto (02/12): sumar o descontar a una persona, con su motivo
+export const addPayrollAdjustment = (month, fields) => request('/payroll-adjustments', 'POST', { month, ...fields })
+export const setPayrollAdjustmentPaid = (month, id, paid) => request(`/payroll-adjustments/${id}`, 'PUT', { month, paid })
+export const deletePayrollAdjustment = (month, id) => request(`/payroll-adjustments/${id}?month=${month}`, 'DELETE')
 export const deletePayrollPartial = (month, id) =>
   request(`/payroll-partials/${id}?month=${month}`, 'DELETE')
 
