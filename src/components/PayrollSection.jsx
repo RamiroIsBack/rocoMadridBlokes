@@ -715,6 +715,45 @@ function CashPlanInput({ row, month, busy, run, value }) {
   )
 }
 
+// ─── Cuenta del mes (02/12, Álvaro) ──────────────────────────────────────────
+// Paso a paso y en neto: lo que le toca − lo pagado = lo que falta (o lo que cobró de más).
+function cuentaDelMes(r) {
+  const suma = [], pagos = []
+  const ajustes = r.adjustments || []
+  const ce = r.cash_total == null ? (r.contract_extra || 0) : 0
+  const base = r.total - (r.extras || 0) - ce - ajustes.reduce((t, x) => t + x.amount, 0)
+  suma.push([r.cash_total != null ? 'Acuerdo del mes (banco + efectivo)' : r.absent ? 'Sin asistencia' : 'Importe normal del mes', base])
+  if (ce > 0.005) suma.push(['Horas fuera de contrato', ce])
+  if (r.extras > 0.005) suma.push([`Horas extra (${fmtHours(r.hours)} h)`, r.extras])
+  ajustes.forEach(x => suma.push([x.note, x.amount]))
+  if (r.payment?.amount != null) pagos.push([`Remesa${r.payment.date ? ` del ${fmtDate(r.payment.date)}` : ''}`, r.payment.amount])
+  ;(r.partials || []).forEach(x => pagos.push([`${formaPago(x.method).label} del ${fmtDate(x.date)}: ${x.note}`, x.amount]))
+  if (r.cash_paid) pagos.push([`Efectivo del ${fmtDate(r.cash_paid.date)}`, r.cash_paid.amount])
+  ajustes.filter(x => x.amount > 0 && x.paid).forEach(x => pagos.push([`Pagado: ${x.note}`, x.amount]))
+  const falta = Math.max(0, r.outstanding || 0)
+  const resto = Math.round((r.total - pagos.reduce((t, x) => t + x[1], 0) - falta) * 100) / 100
+  if (resto > 0.01) pagos.push(['Marcado como pagado a mano', resto])
+  return { suma, pagos, total: r.total, falta, deMas: resto < -0.01 ? -resto : 0 }
+}
+
+function CuentaDelMes({ row, tabla = 'sa-pay-table' }) {
+  const c = cuentaDelMes(row)
+  const num = tabla === 'pr-table' ? 'num' : 'sa-pay-num'
+  return (
+    <table className={tabla}>
+      <tbody>
+        {c.suma.map(([t, n], i) => <tr key={`s${i}`}><td>{i > 0 && n > 0 ? '+ ' : n < 0 ? '− ' : ''}{t}</td><td className={num}>{fmtEur(Math.abs(n))}</td></tr>)}
+        <tr><td><strong>Le toca (neto)</strong></td><td className={num}><strong>{fmtEur(c.total)}</strong></td></tr>
+        {c.pagos.map(([t, n], i) => <tr key={`p${i}`}><td>− {t}</td><td className={num}>{fmtEur(n)}</td></tr>)}
+        <tr>
+          <td><strong>{c.deMas ? 'Cobró de más' : c.falta > 0.01 ? 'Falta pagarle' : 'Todo pagado ✓'}</strong></td>
+          <td className={num}><strong>{c.deMas ? fmtEur(c.deMas) : c.falta > 0.01 ? fmtEur(c.falta) : ''}</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  )
+}
+
 // ─── Ajustes del mes (02/12, Álvaro) ─────────────────────────────────────────
 // Sumar o restar dinero neto a una persona este mes, con su motivo (mitad de un curso, regularizar…).
 function AjustesMes({ row, month, busy, run }) {
@@ -857,6 +896,10 @@ function PersonPayments({ row, month, busy, run, onToggleNomina, extrasVia = {},
             >{row.cash_paid ? `Entregado ${fmtDate(row.cash_paid.date).slice(0, 5)}` : 'Pendiente'}</button>
           </div>
         )}
+      </div>
+      <div className="sa-socios">
+        <b>Cuenta de {monthLabel(month).toLowerCase()}</b>
+        <CuentaDelMes row={row} />
       </div>
       <AjustesMes key={row.id} row={row} month={month} busy={busy} run={run} />
       {row.partials?.length > 0 && (
@@ -1384,6 +1427,12 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
               ? <>{row.outstanding > 0.01 ? 'Pago parcial' : 'Pagado'}{row.payment.date ? ` el ${fmtDate(row.payment.date)}` : ''}{row.payment.amount != null ? ` · ${fmtEur(row.payment.amount)} por banco` : ' (marcado manualmente)'}{row.outstanding > 0.01 ? ` · pendiente ${fmtEur(row.outstanding)}` : ''}</>
               : `Pendiente · ${fmtEur(row.outstanding)}`}
           </p>
+        )}
+        {person && row && (
+          <div className="pr-grupo">
+            <h3 className="pr-subtitle">Cuenta del mes</h3>
+            <CuentaDelMes row={row} tabla="pr-table" />
+          </div>
         )}
         {person && row && row.adjustments?.length > 0 && (
           <p className="pr-note">
