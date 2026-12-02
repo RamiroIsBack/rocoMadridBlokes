@@ -1798,6 +1798,12 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/compe/mis-resultados', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_mis_resultados', 'permission_callback' => 'is_user_logged_in',
     ));
+    // 2/12 (Ramiro, URGENTE, compe 7): olvidos de recepción fuera de la ventana de 2 h que
+    // Ramiro decide que SÍ cuenten — solo un socio puede forzarlo (permission_callback aparte,
+    // no basta can_supervise). Queda en comp_resultado_log como cualquier otro cambio.
+    register_rest_route('progreso/v1', '/compe/resultado/forzar-dentro-tiempo', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_forzar_dentro_tiempo', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     // 30/11 (Ramiro): estrellas de tablet (profe/recepción) AL BLOQUE, no a una persona — cada
     // toque suma un voto nuevo (nunca un sí/no); deshacer borra ese voto concreto por su id.
     register_rest_route('progreso/v1', '/compe/estrella-tablet', array(
@@ -21165,7 +21171,14 @@ function progreso_equip_ensure_tables() {
     // resultado, visible en Organización → Compe → Participantes. Necesario para poder diagnosticar
     // de verdad la próxima vez que algo así vuelva a pasar (no se pudo reproducir con solo leer el
     // código esta vez).
-    $version = '22';
+    // v23 (2/12, URGENTE Ramiro en vivo — compe 7): comp_resultados.forzado_dentro_tiempo/
+    // forzado_por/forzado_at — recepción apuntó algunos resultados fuera de la ventana de 2 h
+    // por olvido y Ramiro decide que SÍ cuenten; reapuntarlos no sirve (la ventana se mide por
+    // created_at, y el update lo conserva). Con la marca, progreso_compe_marcar_ventanas() trata
+    // el resultado como dentro de ventana para la clasificación, aunque no lo esté de verdad.
+    // Solo un socio puede ponerla (progreso_compe_forzar_dentro_tiempo), y queda en el historial
+    // de cambios (comp_resultado_log) como cualquier otro cambio.
+    $version = '23';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -21326,6 +21339,9 @@ function progreso_equip_ensure_tables() {
         estado            varchar(20)         NOT NULL DEFAULT 'pendiente',
         validado_por      bigint(20) UNSIGNED NULL,
         validado_at       datetime            NULL,
+        forzado_dentro_tiempo tinyint(1)      NOT NULL DEFAULT 0,
+        forzado_por       bigint(20) UNSIGNED NULL,
+        forzado_at        datetime            NULL,
         created_at        datetime            NOT NULL,
         updated_at        datetime            NOT NULL,
         PRIMARY KEY (id),
@@ -24715,6 +24731,41 @@ function progreso_compe_apuntar_resultado($request) {
     )));
 }
 
+// POST /progreso/v1/compe/resultado/forzar-dentro-tiempo (2/12, URGENTE, compe 7) — Ramiro
+// decide que un resultado apuntado fuera de la ventana de 2 h de verdad (olvido de recepción)
+// cuente igual para la clasificación. Solo cambia la marca forzado_dentro_tiempo del resultado
+// YA existente (reapuntarlo no serviría: la ventana se mide por created_at, y el UPDATE de
+// progreso_compe_apuntar_resultado nunca lo toca) — nunca inventa un resultado nuevo. body:
+// competitionId, compBlockId, participanteTipo ('user'|'rapido'|'placeholder'), participanteId,
+// forzado (true pone la marca, false la quita — por si se marcó alguien por error).
+function progreso_compe_forzar_dentro_tiempo($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo'));
+    $participante_id = intval($request->get_param('participanteId'));
+    $forzado = (bool) $request->get_param('forzado');
+    if (!$competition_id || !$comp_block_id || !$participante_tipo || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId, compBlockId, participanteTipo o participanteId.', array('status' => 400));
+    }
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    if (!$existente) return new WP_Error('not_found', 'No hay ningún resultado apuntado en ese bloque para esa persona.', array('status' => 404));
+    $wpdb->update(progreso_equip_table('comp_resultados'), array(
+        'forzado_dentro_tiempo' => $forzado ? 1 : 0,
+        'forzado_por'           => $forzado ? get_current_user_id() : null,
+        'forzado_at'            => $forzado ? current_time('mysql') : null,
+        'updated_at'            => current_time('mysql'),
+    ), array('id' => intval($existente['id'])), array('%d', '%d', '%s', '%s'), array('%d'));
+    progreso_compe_log_resultado(
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id,
+        $existente['forzado_dentro_tiempo'] ? 'forzado' : '', $forzado ? 'forzado' : '', 'socio_forzar'
+    );
+    return rest_ensure_response(array('success' => true, 'data' => array('forzado' => $forzado)));
+}
+
 // Historial de un resultado (Ramiro, 30/11 20:25, bug del bloque 17): quién, cuándo, de qué a
 // qué y desde dónde — se llama justo después de aplicar el cambio de verdad en comp_resultados,
 // nunca antes (si la escritura fallara, no queda un log de algo que no pasó). $valor_anterior/
@@ -25172,7 +25223,11 @@ function progreso_compe_marcar_ventanas(&$filas) {
     foreach ($primeros as $clave => $primero) $ventanas[$clave] = progreso_compe_ventana_calcular($primero);
     foreach ($filas as &$f) {
         $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
-        $f['enVentana'] = progreso_compe_en_ventana($f['created_at'], $ventanas[$clave]);
+        // 2/12 (Ramiro, URGENTE, compe 7): un socio puede forzar que un resultado cuente aunque
+        // su created_at caiga fuera de la ventana de 2 h de verdad (olvidos de recepción) — ver
+        // progreso_compe_forzar_dentro_tiempo(). Único punto donde se aplica, así nunca puede
+        // desincronizarse entre clasificación, temporada, Participantes y mis-resultados.
+        $f['enVentana'] = progreso_compe_en_ventana($f['created_at'], $ventanas[$clave]) || !empty($f['forzado_dentro_tiempo']);
     }
     unset($f);
     return $ventanas;
@@ -25349,7 +25404,7 @@ function progreso_compe_participantes_listar($request) {
     $puntos_tabla = blokes_compe_puntos_tabla_get();
 
     $filas = $wpdb->get_results($wpdb->prepare(
-        "SELECT r.participante_tipo, r.participante_id, r.top, r.zona, r.created_at, b.number AS numero
+        "SELECT r.participante_tipo, r.participante_id, r.top, r.zona, r.created_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id = %d AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
@@ -25461,7 +25516,7 @@ function progreso_compe_mis_resultados($request) {
     $participante_id = $subject_rapido_id ?: ($subject_placeholder_id ?: ($subject_user_id ?: get_current_user_id()));
     if (!$competition_id) return new WP_Error('bad_request', 'Falta competitionId.', array('status' => 400));
     $filas = $wpdb->get_results($wpdb->prepare(
-        "SELECT r.comp_block_id, r.top, r.zona, r.intentos, r.estado, r.created_at, b.number AS numero
+        "SELECT r.comp_block_id, r.top, r.zona, r.intentos, r.estado, r.created_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id = %d AND r.participante_tipo = %s AND r.participante_id = %d",
@@ -25490,7 +25545,10 @@ function progreso_compe_mis_resultados($request) {
     }
     $ventana_calc = progreso_compe_ventana_calcular($ventana_inicio);
     foreach ($filas as $f) {
-        $en_ventana = progreso_compe_en_ventana($f['created_at'], $ventana_calc);
+        // 2/12 (Ramiro, URGENTE, compe 7): forzado por un socio (progreso_compe_forzar_dentro_
+        // tiempo) — mismo criterio que progreso_compe_marcar_ventanas(), para que Recepción deje
+        // de enseñar "fuera de tiempo" en cuanto un socio lo fuerza.
+        $en_ventana = progreso_compe_en_ventana($f['created_at'], $ventana_calc) || !empty($f['forzado_dentro_tiempo']);
         // 30/11 (Ramiro, bug): el frontend sumaba los puntos de cada resultado al total sin mirar
         // si contaba para la compe — ahora cada bloque lleva su propio 'fueraDeVentana', para que
         // la tarjeta pueda enseñar "Top · fuera de tiempo (0 pts para la compe)" en vez de sumar
@@ -25806,7 +25864,7 @@ function progreso_compe_clasificacion_temporada($request) {
     $ids_sql = implode(',', array_map('intval', array_column($competiciones, 'id')));
 
     $filas = $wpdb->get_results(
-        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, r.created_at, r.updated_at, b.number AS numero
+        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, r.created_at, r.updated_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id IN ($ids_sql) AND r.participante_tipo = 'user'
@@ -25835,7 +25893,9 @@ function progreso_compe_clasificacion_temporada($request) {
         $num = $competicion_a_prueba[intval($f['competition_id'])] ?? null;
         if (!$num) continue;
         $grupo = intval($f['competition_id']) . ':' . $uid;
-        if (!progreso_compe_en_ventana($f['created_at'], $ventanas_por_grupo[$grupo] ?? null)) continue;
+        // 2/12 (Ramiro, compe 7): mismo forzado que progreso_compe_marcar_ventanas() — un
+        // resultado forzado por un socio cuenta también en la clasificación de TEMPORADA.
+        if (!progreso_compe_en_ventana($f['created_at'], $ventanas_por_grupo[$grupo] ?? null) && empty($f['forzado_dentro_tiempo'])) continue;
         if (!isset($por_usuario[$uid])) $por_usuario[$uid] = array();
         if (!isset($por_usuario[$uid][$num])) $por_usuario[$uid][$num] = 0;
         $por_usuario[$uid][$num] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);

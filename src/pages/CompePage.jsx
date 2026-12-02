@@ -373,6 +373,11 @@ function RecepcionTab({ bloques, competitionId }) {
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   // 30/11 (Ramiro): diálogo modal "fuera de tiempo" — { numero, resultado, nombre } | null.
   const [avisoTiempo, setAvisoTiempo] = useState(null)
+  // 2/12 (Ramiro, URGENTE, compe 7): olvidos de recepción fuera de la ventana de 2 h que sí
+  // deben contar — solo un socio puede forzarlo, y solo aquí en Recepción (donde se ve el
+  // detalle por bloque de la persona elegida).
+  const esSocio = window.blokesSiteData?.userRole === 'socio'
+  const [forzandoCompBlockId, setForzandoCompBlockId] = useState(null)
 
   function volverABuscar() {
     setSeleccionado(null); setMisResultados({}); setTotalPuntos(0); setCategoriaActual(null); setQ(''); setResultados(null); setPidiendoResultado(null)
@@ -423,6 +428,28 @@ function RecepcionTab({ bloques, competitionId }) {
         setCategoriaActual(r.categoria || null)
       })
   }, [competitionId])
+
+  // 2/12 (Ramiro, URGENTE, compe 7): hace que un resultado ya apuntado fuera de la ventana de
+  // 2 h cuente igual para la clasificación — nunca reapunta nada (la ventana se mide por
+  // created_at y reapuntar no la cambiaría).
+  async function forzarDentroTiempo(compBlockId) {
+    if (!seleccionado) return
+    setForzandoCompBlockId(compBlockId)
+    try {
+      await api('POST', '/compe/resultado/forzar-dentro-tiempo', {
+        competitionId, compBlockId,
+        participanteTipo: seleccionado.tipo === 'rapido' ? 'rapido' : 'user',
+        participanteId: seleccionado.id, forzado: true,
+      })
+      await cargarMisResultadosPara(seleccionado)
+      setAviso(`✓ Bloque ${bloques.find(b => b.compBlockId === compBlockId)?.numero ?? ''} ya cuenta para la clasificación.`)
+      setTimeout(() => setAviso(null), 3000)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setForzandoCompBlockId(null)
+    }
+  }
 
   async function elegir(p) {
     setSeleccionado(p)
@@ -560,6 +587,27 @@ function RecepcionTab({ bloques, competitionId }) {
             />
           ))}
         </div>
+        {/* 2/12 (Ramiro, URGENTE, compe 7): olvidos de recepción fuera de la ventana de 2 h —
+            solo un socio ve este botón; en cuanto fuerza uno, deja de salir aquí (ya cuenta). */}
+        {esSocio && bloques.some(b => misResultados[b.compBlockId]?.fueraDeVentana) && (
+          <div className="compe-page__grid" style={{ marginTop: 12 }}>
+            <p className="compe-page__muted">Fuera de la ventana de 2 h — solo socios pueden hacer que cuenten igual:</p>
+            <ul className="compe-recepcion-lista">
+              {bloques.filter(b => misResultados[b.compBlockId]?.fueraDeVentana).map(b => (
+                <li key={b.compBlockId}>
+                  Bloque {b.numero} — {misResultados[b.compBlockId].top ? 'Top' : 'Bonus'}{' '}
+                  <button
+                    type="button" className="compe-intentos-link"
+                    disabled={forzandoCompBlockId === b.compBlockId}
+                    onClick={() => forzarDentroTiempo(b.compBlockId)}
+                  >
+                    {forzandoCompBlockId === b.compBlockId ? 'Guardando…' : 'Contar igual'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     )
   }
