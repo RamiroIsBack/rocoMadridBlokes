@@ -5,7 +5,7 @@ import {
 } from 'recharts'
 import {
   usePayroll, usePayrollHistory, savePayrollConfig, savePayrollPersonal, setOvertimeStatus, setPayrollAbsence, movePayrollPayments, editPayrollOvertime, setPayrollExtrasVia, setPayrollCashPlan,
-  createOvertime, deleteOvertime, usePayrollBank,
+  createOvertime, deleteOvertime, usePayrollBank, addPayrollAdjustment, setPayrollAdjustmentPaid, deletePayrollAdjustment,
   setPayrollPayment, setPayrollCash, deletePayrollPartial, addPayrollPartial,
   typeLabel, hasBase, sortByType, addOvertimePerson, updateOvertimePerson, PERSON_TYPES,
 } from '../hooks/useOvertime'
@@ -179,6 +179,7 @@ function ResumenPagos({ rows, entries, totals, month }) {
                 <span className="sa-pay-dot" style={{ background: r.color }} />
                 <b>{r.name}</b>: {fmtEur(r.outstanding)}
                 {detalle(r) && <span className="nomina-resumen__det"> — {detalle(r)}</span>}
+                {r.adjustments?.length > 0 && <span className="nomina-resumen__det"> · ajustes: {r.adjustments.map(x => `${x.amount > 0 ? '+' : '−'}${fmtEur(Math.abs(x.amount))} ${x.note}${x.paid ? ' ✓' : ''}`).join(', ')}</span>}
               </li>
             ))}
           </ul>
@@ -414,7 +415,7 @@ function PayrollConfig({ people, config, onSaved }) {
         <h2 className="sa-section-title">Configuración</h2>
       </div>
       <p className="sa-pay-note">
-        <b>Cómo cobra</b> cada persona: <b>Nómina</b> (va en la nómina de la gestoría: pon el neto del recibo; las horas extra
+        <b>Todos los importes son NETOS</b> (lo que recibe la persona), también las horas extra. <b>Cómo cobra</b> cada persona: <b>Nómina</b> (va en la nómina de la gestoría: pon el neto del recibo; las horas extra
         van dentro de la nómina y, si das las «h/sem de contrato», las horas pactadas que pasen del contrato se suman solas
         cada mes a su €/h); <b>Por horas</b> (la web calcula horas/sem × €/h × 4); <b>Fijo</b> (un importe acordado).
         Por horas y fijo se pagan por transferencia o en efectivo (elígelo debajo). «Total pactado» solo en nómina, para quien cobra parte en efectivo: el efectivo es lo que
@@ -429,9 +430,9 @@ function PayrollConfig({ people, config, onSaved }) {
               <th>Persona</th>
               <th>Tipo</th>
               <th>Cómo cobra</th>
-              <th className="sa-pay-num" title="Nómina: neto del recibo · Fijo: importe acordado · Por horas: lo calcula la web">Importe / mes</th>
+              <th className="sa-pay-num" title="Nómina: neto del recibo · Fijo: importe acordado · Por horas: lo calcula la web">Neto / mes</th>
               <th className="sa-pay-num" title="Solo si cobra parte en efectivo">Total pactado</th>
-              <th className="sa-pay-num">€/h extra</th>
+              <th className="sa-pay-num">€/h extra (neto)</th>
               <th className="sa-pay-num" title="Horas a la semana pactadas">Horas/sem pactadas</th>
               <th className="sa-pay-num" title="Solo nómina: horas a la semana que cubre el contrato">h/sem de contrato</th>
               <th className="sa-pay-num" title="Lo que suma el cronograma del Diario">Según horario</th>
@@ -714,6 +715,61 @@ function CashPlanInput({ row, month, busy, run, value }) {
   )
 }
 
+// ─── Ajustes del mes (02/12, Álvaro) ─────────────────────────────────────────
+// Sumar o restar dinero neto a una persona este mes, con su motivo (mitad de un curso, regularizar…).
+function AjustesMes({ row, month, busy, run }) {
+  const [signo, setSigno] = useState('+')
+  const [importe, setImporte] = useState('')
+  const [motivo, setMotivo] = useState('')
+  const [via, setVia] = useState('transferencia')
+  const n = Math.abs(parseFloat(String(importe).replace(',', '.')) || 0)
+  async function guardar(e) {
+    e.preventDefault()
+    const ok = await run(
+      () => addPayrollAdjustment(month, { person: row.id, amount: signo === '-' ? -n : n, note: motivo.trim(), via }),
+      `✓ ${row.name}: ajuste guardado`,
+    )
+    if (ok !== false) { setImporte(''); setMotivo('') }
+  }
+  return (
+    <div className="sa-socios">
+      <b>Ajustes de {monthLabel(month).toLowerCase()} (neto)</b>
+      {row.adjustments?.length > 0 && (
+        <ul className="sa-pay-person-pay__list">
+          {row.adjustments.map(x => (
+            <li key={x.id}>
+              <b>{x.amount > 0 ? '+' : '−'}{fmtEur(Math.abs(x.amount))}</b> · {x.note}
+              {x.amount > 0 ? (
+                <button type="button" className="sa-pay-action" disabled={busy}
+                  onClick={() => run(() => setPayrollAdjustmentPaid(month, x.id, !x.paid), x.paid ? '✓ Ajuste pendiente' : '✓ Ajuste pagado')}>
+                  {x.paid ? `✓ Pagado por ${x.via}` : `Marcar pagado (${x.via})`}
+                </button>
+              ) : <span className="sa-pay-muted"> · se descuenta de lo que cobra</span>}
+              <button type="button" className="sa-pay-filter__clear" disabled={busy} aria-label="Borrar ajuste"
+                onClick={() => window.confirm(`¿Borrar el ajuste «${x.note}»?`) && run(() => deletePayrollAdjustment(month, x.id), '✓ Ajuste borrado')}>✕</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="sa-socios__add" onSubmit={guardar}>
+        <select className="sa-pay-input sa-pay-mode" value={signo} onChange={e => setSigno(e.target.value)} aria-label="Sumar o descontar">
+          <option value="+">Sumar</option>
+          <option value="-">Descontar</option>
+        </select>
+        <input type="text" inputMode="decimal" className="sa-pay-input" placeholder="€ netos" value={importe} onChange={e => setImporte(e.target.value)} />
+        <input type="text" maxLength={300} className="sa-pay-file__input" placeholder="Motivo" value={motivo} onChange={e => setMotivo(e.target.value)} />
+        {signo === '+' && (
+          <select className="sa-pay-input sa-pay-mode" value={via} onChange={e => setVia(e.target.value)} aria-label="Cómo se paga">
+            <option value="transferencia">🏦 transferencia</option>
+            <option value="efectivo">💶 efectivo</option>
+          </select>
+        )}
+        <button type="submit" className="sa-pay-action" disabled={busy || n < 0.01 || !motivo.trim()}>Guardar ajuste</button>
+      </form>
+    </div>
+  )
+}
+
 function PersonPayments({ row, month, busy, run, onToggleNomina, extrasVia = {}, cashPlan = {} }) {
   const absenceBtn = row.base_nominal != null && (
     <button
@@ -802,6 +858,7 @@ function PersonPayments({ row, month, busy, run, onToggleNomina, extrasVia = {},
           </div>
         )}
       </div>
+      <AjustesMes key={row.id} row={row} month={month} busy={busy} run={run} />
       {row.partials?.length > 0 && (
         <ul className="sa-pay-person-pay__list">
           {row.partials.map(x => (
@@ -890,7 +947,7 @@ function PagadoYPendiente({ rows, enEfectivo, efectivoDe }) {
 // Informe del mes (general): todos agrupados por cómo cobran, con el cálculo de cada importe, y
 // al final cuánto sale por remesa (nóminas), por transferencias y en efectivo.
 const GRUPOS_COBRO = [
-  { id: 'nomina', title: 'Por nómina (gestoría)', desc: 'Neto del recibo + horas fuera de contrato + horas extra (dentro de la nómina, a €/h brutos: el neto real será algo menor).' },
+  { id: 'nomina', title: 'Por nómina (gestoría)', desc: 'Neto del recibo + horas fuera de contrato + horas extra (dentro de la nómina). Todo en neto.' },
   { id: 'horas',  title: 'Por transferencia · por horas', desc: 'Horas/semana pactadas × €/h × 4 semanas + horas extra.' },
   { id: 'fijo',   title: 'Por transferencia · importe fijo', desc: 'Importe acordado + horas extra.' },
 ]
@@ -999,8 +1056,7 @@ function InformePorFormaDeCobro({ rows, config, gestoria }) {
 
       <PagadoYPendiente rows={rows} enEfectivo={enEfectivo} efectivoDe={efectivoDe} />
       <p className="pr-note">
-        La remesa real puede ser algo menor: las horas extra y las horas fuera de contrato se piden en bruto y la gestoría
-        descuenta la Seguridad Social del trabajador. Si alguien tiene huelga o baja, su nómina también baja: compruébalo con
+        Todos los importes son netos. Si alguien tiene huelga o baja, su nómina también baja: compruébalo con
         «Revisar nóminas de la gestoría».
       </p>
     </section>
@@ -1052,9 +1108,15 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
   const ajuste = { total: 0, falta: 0 }   // lo que cambia por usar los importes de la gestoría
   rows.filter(r => r.total > 0.005 || r.hours > 0).forEach(r => {
     const pagado = yaPagado(r)
-    const menos = pagado ? ` − ya pagado ${fmtEur(pagado.total)} (${pagado.txt})` : ''
+    // 02/12: ajustes del mes. Los descuentos van en su línea normal; lo que se suma, en línea propia.
+    const negs = (r.adjustments || []).filter(x => x.amount < 0)
+    const menosAj = negs.map(x => ` − ${fmtEur(-x.amount)} (${x.note})`).join('')
+    const menos = menosAj + (pagado ? ` − ya pagado ${fmtEur(pagado.total)} (${pagado.txt})` : '')
+    ;(r.adjustments || []).filter(x => x.amount > 0).forEach(x => (x.via === 'efectivo' ? efect : transf).push({
+      r, key: x.id, desc: `ajuste: ${x.note}`, importe: x.amount, falta: x.paid ? 0 : x.amount, pagadoEl: x.paid_at,
+    }))
     if (r.pay_mode === 'nomina') {
-      const nom = r.absent ? 'sin asistencia' : `nómina ${fmtEur((r.base || 0) - (r.contract_extra || 0))}`
+      const nom = r.absent ? 'sin asistencia' : `nómina neta ${fmtEur((r.base || 0) - (r.contract_extra || 0))}`
       const fuera = r.contract_extra ? ` + fuera de contrato ${fmtEur(r.contract_extra)}` : ''
       const mixto = r.cash_total != null
       // 29/11: horas extra y horas fuera de contrato aparte este mes (la gestoría no las mete):
@@ -1068,10 +1130,10 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
       const apExtras = apImp - (ceAparte ? (r.contract_extra || 0) : 0)
       // Por banco: en el pago mixto con extras dentro de la nómina, nómina + extras; si no, todo menos lo de aparte
       const extrasDentro = r.extras - apExtras, horasDentro = r.hours - apHoras
-      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + extrasDentro : (r.base || 0)) : r.total - apImp
+      const porBanco = mixto ? (r.extras_in_bank ? (r.base || 0) + extrasDentro : (r.base || 0)) : r.total - (r.adjust_pos || 0) - apImp
       const pendBanco = mixto
         ? Math.max(0, (r.nomina_outstanding || 0) - (r.extras_in_bank ? sumaDe(apTodo, 'falta') : 0))
-        : Math.max(0, (r.outstanding || 0) - sumaDe(apTodo, 'falta'))
+        : Math.max(0, (r.outstanding || 0) - (r.adjust_outstanding || 0) - sumaDe(apTodo, 'falta'))
       // 30/11: lo que se paga de verdad es lo de la gestoría (huelga, retenciones de las extras…):
       // si está, manda; la línea dice el descuento. Con la remesa ya cargada, manda lo que pagó el banco.
       const g = gest && gest[r.id] != null && !r.payment ? gest[r.id] : null
@@ -1080,7 +1142,7 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
       const faltaG = pendBanco > 0.01 ? Math.max(0, pendBanco + dg) : pendBanco
       ajuste.total += dg; ajuste.falta += faltaG - pendBanco
       const enNom = mixto && !r.extras_in_bank ? '' : extrasTxt(r, horasDentro, extrasDentro)
-      remesa.push({ r, desc: `${nom}${ceAparte ? '' : fuera}${enNom}${txtG}${menos}`, importe: g != null ? g : porBanco, blokes: porBanco, falta: faltaG, sinGestoria: !!gest && gest[r.id] == null && !r.payment, pagadoEl: r.payment?.date })
+      remesa.push({ r, desc: `${nom}${ceAparte ? '' : fuera}${enNom}${txtG}${mixto ? '' : menos}`, importe: g != null ? g : porBanco, blokes: porBanco, falta: faltaG, sinGestoria: !!gest && gest[r.id] == null && !r.payment, pagadoEl: r.payment?.date })
       empujarAparte(r, ap, 'aparte de la nómina: la gestoría no lo incluye')
       if (mixto) {
         // Si sus extras van en el efectivo, lo que se paga aparte no entra en él
@@ -1091,11 +1153,11 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
         // Con lo de la gestoría, el efectivo es lo que falta hasta el total pactado sobre su nómina real
         if (g != null && !r.cash_paid && r.cash_estimated) {
           const nominaReal = g - (r.extras_in_bank ? extrasDentro : 0)
-          const efReal = Math.max(0, Math.round((r.cash_total - nominaReal + (r.extras_in_bank ? 0 : extrasDentro)) * 100) / 100)
+          const efReal = Math.max(0, Math.round((r.cash_total - nominaReal + (r.adjust_neg || 0) + (r.extras_in_bank ? 0 : extrasDentro)) * 100) / 100)
           ajuste.total += efReal - ef; ajuste.falta += efReal - faltaEf
           ef = efReal; faltaEf = efReal; nota = ' (según la nómina de la gestoría)'
         }
-        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r, horasDentro, extrasDentro)}${nota}`, importe: ef, falta: faltaEf, pagadoEl: r.cash_paid?.date })
+        efect.push({ r, desc: `hasta el total pactado de ${fmtEur(r.cash_total)}${r.extras_in_bank ? '' : extrasTxt(r, horasDentro, extrasDentro)}${menos}${nota}`, importe: ef, falta: faltaEf, pagadoEl: r.cash_paid?.date })
       }
       return
     }
@@ -1112,7 +1174,7 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
     const apImp = sumaDe(apTodo, 'importe'), apFalta = sumaDe(apTodo, 'falta')
     const ext = extrasTxt(r, r.hours - sumaDe(apTodo, 'horas'), r.extras - apImp)
     const desc = (calc ? calc + ext : ext.replace(/^ \+ /, '')) + (r.rate != null && !calc && r.hours > 0 ? ` (${fmtEur(r.rate)}/h)` : '') + menos
-    const importeR = r.total - apImp, faltaR = Math.max(0, (r.outstanding || 0) - apFalta)
+    const importeR = r.total - (r.adjust_pos || 0) - apImp, faltaR = Math.max(0, (r.outstanding || 0) - (r.adjust_outstanding || 0) - apFalta)
     // 30/11: parte de lo que falta, en efectivo (p. ej. Ana: 303 € → 203 por transferencia y 100 en efectivo).
     // Lo ya entregado en efectivo (pagos parciales en efectivo) se descuenta de esa parte.
     const plan = !enEfectivo(r) ? (parseFloat(cashPlan[r.id]) || 0) : 0
@@ -1196,7 +1258,7 @@ function HojaDeControl({ rows, entries = [], config, gestoria, extrasVia = {}, c
       {bloque('A', 'Remesa de la gestoría (por banco)', remesa, true)}
       {bloque('B', 'Transferencias', transf, false)}
       {bloque('C', 'Efectivo', efect, false)}
-      <p className="pr-note">☐ falta por pagar · ✓ ya pagado en Blokes. Las horas extra ya están sumadas en cada línea (detalle en el anexo).</p>
+      <p className="pr-note">☐ falta por pagar · ✓ ya pagado en Blokes. <b>Todos los importes son netos.</b> Las horas extra ya están sumadas en cada línea (detalle en el anexo).</p>
     </section>
   )
 }
@@ -1237,7 +1299,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
       {/* ── Resumen en cifras (solo en el de una persona; el general lleva los suyos en la hoja de control) ── */}
       {person && <div className="pr-kpis">
         <div className="pr-kpi">
-          <span className="pr-kpi__label">Nómina base</span>
+          <span className="pr-kpi__label">Nómina base (neto)</span>
           <span className="pr-kpi__value">{person && !hasBase(person.type) ? '—' : fmtEur(sum.base ?? 0)}</span>
         </div>
         <div className="pr-kpi">
@@ -1249,7 +1311,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
           <span className="pr-kpi__value">{fmtEur(sum.extras)}</span>
         </div>
         <div className="pr-kpi pr-kpi--total">
-          <span className="pr-kpi__label">Total a percibir</span>
+          <span className="pr-kpi__label">Total a percibir (neto)</span>
           <span className="pr-kpi__value">{fmtEur(sum.total)}</span>
         </div>
       </div>}
@@ -1281,7 +1343,7 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
             <thead>
               <tr>
                 {person ? <th>Concepto</th> : <th>Persona</th>}
-                <th className="num">Nómina base</th>
+                <th className="num">Nómina base (neto)</th>
                 <th className="num">Horas extra</th>
                 <th className="num">€/h extra</th>
                 <th className="num">Extras</th>
@@ -1321,6 +1383,12 @@ function PayrollReport({ month, person, personal, notes, rows, entries, totals, 
             {row.payment
               ? <>{row.outstanding > 0.01 ? 'Pago parcial' : 'Pagado'}{row.payment.date ? ` el ${fmtDate(row.payment.date)}` : ''}{row.payment.amount != null ? ` · ${fmtEur(row.payment.amount)} por banco` : ' (marcado manualmente)'}{row.outstanding > 0.01 ? ` · pendiente ${fmtEur(row.outstanding)}` : ''}</>
               : `Pendiente · ${fmtEur(row.outstanding)}`}
+          </p>
+        )}
+        {person && row && row.adjustments?.length > 0 && (
+          <p className="pr-note">
+            <strong>Ajustes del mes (neto):</strong>{' '}
+            {row.adjustments.map(x => `${x.amount > 0 ? '+' : '−'}${fmtEur(Math.abs(x.amount))} ${x.note}`).join(' · ')}
           </p>
         )}
         {person && row && row.partials?.length > 0 && (
@@ -1420,6 +1488,10 @@ function lineasGestoria(r, entries, config, extrasVia = {}) {
     key: e.id, que: `Horas extra del ${fmtDate(e.date)}${e.reason ? ` · ${e.reason}` : ''}`,
     horas: e.hours, rate: e.rate, importe: e.amount || 0,
   }))
+  // 02/12: descuentos del mes; con total pactado (Sigurd) se descuentan de lo que va fuera de la nómina
+  if (r.cash_total == null) (r.adjustments || []).filter(x => x.amount < 0).forEach(x => lineas.push({
+    key: x.id, que: `Descuento: ${x.note}`, horas: 0, rate: null, importe: x.amount,
+  }))
   return lineas
 }
 
@@ -1448,7 +1520,7 @@ function PedidoPanel({ month, rows, entries, config, extrasVia, personal, sel, s
               <input type="checkbox" checked={marcado(r.id)} onChange={() => toggle(r.id)} />{' '}
               <b>{personal[r.id]?.full_name || r.name}</b> · {fmtEur(lineas.reduce((t, l) => t + l.importe, 0))}
             </label>
-            <ul>{lineas.map(l => <li key={l.key} className="sa-pay-muted">{l.que} · {fmtHours(l.horas)} h × {l.rate == null ? '—' : fmtEur(l.rate)} = {fmtEur(l.importe)}</li>)}</ul>
+            <ul>{lineas.map(l => <li key={l.key} className="sa-pay-muted">{l.que}{l.horas ? ` · ${fmtHours(l.horas)} h × ${l.rate == null ? '—' : fmtEur(l.rate)}` : ''} = {fmtEur(l.importe)}</li>)}</ul>
           </li>
         ))}
       </ul>
@@ -1501,13 +1573,13 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
       {rect ? (
         <p className="pr-note">
           Os pedimos que <b>rectifiquéis las nóminas de {monthLabel(month).toLowerCase()}</b> de las personas siguientes, añadiendo lo que se
-          indica. Todo va a <b>€/hora en bruto</b> y como <b>«Plus Productividad»</b>. El resto de nóminas de {monthLabel(month).toLowerCase()} están bien
+          indica. Todos los importes son <b>NETOS</b>: lo que tiene que recibir la persona. Subid el bruto lo necesario; las horas, como <b>«Plus Productividad»</b>. El resto de nóminas de {monthLabel(month).toLowerCase()} están bien
           como nos las mandasteis. Cuando las tengáis, ¿nos reenviáis las nóminas rectificadas y el listado para la remesa? Gracias.
         </p>
       ) : (
         <p className="pr-note">
-          Os pedimos que en las nóminas de {monthLabel(month).toLowerCase()} incluyáis lo siguiente. Todo va a <b>€/hora en bruto</b> y
-          como <b>«Plus Productividad»</b>. Quien no aparece en la tabla lleva su nómina habitual sin cambios.
+          Os pedimos que en las nóminas de {monthLabel(month).toLowerCase()} incluyáis lo siguiente. Todos los importes son <b>NETOS</b>: lo que
+          tiene que recibir la persona. Subid el bruto lo necesario; las horas, como <b>«Plus Productividad»</b>. Quien no aparece en la tabla lleva su nómina habitual sin cambios.
         </p>
       )}
 
@@ -1520,14 +1592,16 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
               <th>Concepto</th>
               <th className="num">Horas</th>
               <th className="num">€/h</th>
-              <th className="num">Importe bruto</th>
+              <th className="num">Importe neto</th>
             </tr>
           </thead>
           <tbody>
             {datos.map(({ r, lineas }) => {
               const nombre = personal[r.id]?.full_name || r.name
+              // Neto pactado de un mes normal (sin horas fuera de contrato)
+              const habitual = r.base == null ? null : r.base - (r.contract_extra || 0)
               if (!lineas.length) return (
-                <tr key={r.id}><td className="nowrap">{nombre}</td><td colSpan={4} className="pr-muted">Nómina habitual, sin añadidos.</td></tr>
+                <tr key={r.id}><td className="nowrap">{nombre}</td><td colSpan={3}>Nómina habitual, sin añadidos (neto)</td><td className="num"><strong>{habitual != null ? fmtEur(habitual) : '—'}</strong></td></tr>
               )
               const sub = lineas.reduce((t, l) => t + l.importe, 0)
               const nom = gest && gest[r.id] != null ? gest[r.id] : null
@@ -1536,37 +1610,40 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
                   <tr key={`${r.id}-${l.key}`}>
                     <td className="nowrap">{i === 0 ? nombre : ''}</td>
                     <td>{l.que}</td>
-                    <td className="num">{fmtHours(l.horas)}</td>
+                    <td className="num">{l.horas ? fmtHours(l.horas) : '—'}</td>
                     <td className="num">{l.rate == null ? '—' : fmtEur(l.rate)}</td>
                     <td className="num">{fmtEur(l.importe)}</td>
                   </tr>
                 )),
-                <tr key={`${r.id}-nom`}>
-                  <td /><td>Nómina de {monthLabel(month).toLowerCase()} que nos mandasteis (líquido)</td><td /><td />
-                  <td className="num">{nom != null ? fmtEur(nom) : '—'}</td>
+                <tr key={`${r.id}-hab`}>
+                  <td /><td>Nómina habitual pactada (neto)</td><td /><td />
+                  <td className="num">{habitual != null ? fmtEur(habitual) : '—'}</td>
+                </tr>,
+                nom != null && <tr key={`${r.id}-nom`}>
+                  <td /><td>Líquido de la nómina de {monthLabel(month).toLowerCase()} que nos mandasteis</td><td /><td />
+                  <td className="num">{fmtEur(nom)}</td>
                 </tr>,
                 <tr key={`${r.id}-sub`}>
-                  <td /><td>A añadir como «Plus Productividad» (bruto)</td><td /><td />
-                  <td className="num">+ {fmtEur(sub)}</td>
+                  <td /><td>Total de las líneas de arriba (neto)</td><td /><td />
+                  <td className="num">{sub < 0 ? '' : '+ '}{fmtEur(sub)}</td>
                 </tr>,
                 <tr key={`${r.id}-tot`} className="pr-subtotal">
-                  <td /><td>La nómina debería quedar en (aprox.*)</td><td /><td />
-                  <td className="num"><strong>{nom != null ? fmtEur(nom + sub) : '—'}</strong></td>
+                  <td /><td>Neto que debe recibir{nom != null && rect ? ' (sobre la nómina que mandasteis)' : ', salvo huelga o baja'}</td><td /><td />
+                  <td className="num"><strong>{nom != null && rect ? fmtEur(nom + sub) : habitual != null ? fmtEur(habitual + sub) : '—'}</strong></td>
                 </tr>,
               ]
             })}
           </tbody>
           <tfoot>
-            <tr><td>Total a añadir (bruto)</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
+            <tr><td>Total de cambios (neto)</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
           </tfoot>
         </table>
-        <p className="pr-note">* Aproximado: es el líquido de la nómina más el plus en bruto. El plus lleva retenciones, así que el líquido final será algo menor; el importe exacto lo calculáis vosotros.</p>
       </section>
 
       <section className="pr-section">
         <h2 className="pr-title">2. Criterios (todos los meses)</h2>
         <ul className="pr-list">
-          <li>Las horas extra y las horas fuera de contrato van <b>dentro de la nómina</b>, al €/h indicado en <b>bruto</b>, como «Plus Productividad».</li>
+          <li>Las horas extra y las horas fuera de contrato van <b>dentro de la nómina</b> como «Plus Productividad», y el €/h indicado es <b>neto</b>.</li>
           <li>Si una línea lleva un €/h distinto del habitual es un acuerdo puntual para esas horas.</li>
           <li>Los voluntarios y colaboradores <b>no van en nómina</b>: se les paga por transferencia.</li>
           <li>Si hay huelga, baja u otra incidencia, indicadla en Observaciones de la nómina.</li>
@@ -1749,6 +1826,7 @@ export default function PayrollSection() {
         if (r.payment) await setPayrollPayment(month, r.id, false)
         if (r.cash_paid) await setPayrollCash(month, r.id, false)
         if (r.paid > 0) await setOvertimeStatus({ month, professor: r.id }, 'pendiente')
+        for (const x of (r.adjustments || [])) if (x.paid) await setPayrollAdjustmentPaid(month, x.id, false)
       }, `✓ ${r.name}: vuelve a pendiente`)
       return
     }
@@ -1769,6 +1847,7 @@ export default function PayrollSection() {
         }
         if (r.pending > 0) await setOvertimeStatus({ month, professor: r.id }, 'pagado')
       }
+      for (const x of (r.adjustments || [])) if (x.amount > 0 && !x.paid) await setPayrollAdjustmentPaid(month, x.id, true)
     }, `✓ ${r.name}: pagado`)
   }
 

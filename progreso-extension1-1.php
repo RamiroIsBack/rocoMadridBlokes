@@ -19456,6 +19456,16 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_import_payments',
         'permission_callback' => $socio_perm,
     ));
+    register_rest_route('superadmin/v1', '/payroll-adjustments', array(
+        'methods'             => 'POST',
+        'callback'            => 'payroll_add_adjustment',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-adjustments/(?P<id>[a-z0-9-]+)', array(
+        'methods'             => array('PUT', 'DELETE'),
+        'callback'            => 'payroll_change_adjustment',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-partials', array(
         'methods'             => 'POST',
         'callback'            => 'payroll_add_partial',
@@ -20118,7 +20128,16 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
     $pay_modes     = payroll_get_pay_modes();
     $weekly_hours  = payroll_get_weekly_hours();
     $contract_hrs  = payroll_get_contract_hours();
+    $adjustments   = payroll_get_adjustments()[$month] ?? array();
     foreach ($ordered as $p) {
+        // Ajustes del mes (02/12): los descuentos bajan lo que falta de su pago normal; lo que se
+        // suma va aparte y se marca pagado por su cuenta.
+        $my_adj = array_values(array_filter($adjustments, function($x) use ($p) { return $x['person'] === $p['id']; }));
+        $adj_neg = 0.0; $adj_pos = 0.0; $adj_out = 0.0;
+        foreach ($my_adj as $x) {
+            if ($x['amount'] < 0) $adj_neg += $x['amount'];
+            else { $adj_pos += $x['amount']; if (empty($x['paid'])) $adj_out += $x['amount']; }
+        }
         $has_hours = isset($by[$p['id']]);
         $p_base    = (overtime_has_base($p['type']) && $p['active']) ? ($base[$p['id']] ?? null) : null;
         // Forma de cobro (25/11): «por horas» calcula el importe; «nómina» suma sola las horas que
@@ -20138,7 +20157,7 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
         }
         // Profesores activos siempre; voluntarios si tienen base; externos e inactivos solo con horas ese mes.
         $always    = $p['active'] && ($p['type'] === 'profesor' || $p_base !== null);
-        if (!$has_hours && !$always) continue;
+        if (!$has_hours && !$always && !$my_adj) continue;
 
         $absent      = in_array($p['id'], $absent_ids, true);
         $base_nominal = $p_base;
@@ -20159,7 +20178,8 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             'contract_extra' => $contract_extra,
         ), $h);
         $row['extras'] = round($row['extras'], 2);
-        $row['total']  = round(($p_base ?? 0) + $row['extras'], 2);
+        $row['total']  = round(($p_base ?? 0) + $row['extras'] + $adj_neg, 2);
+        $row['adjustments'] = $my_adj;
 
         // Pago de la nómina (remesa o manual). Pendiente = base + extras aún no pagadas − lo pagado
         // en banco (un pago de remesa que supera la base también reduce lo que falta de extras).
@@ -20181,14 +20201,14 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             // paga la nómina + las extras; el efectivo es solo lo que falta hasta el total pactado.
             // Con remesa, la parte de nómina es lo pagado por el banco menos las extras del mes.
             $bank_ref  = ($pay && $pay['amount'] !== null) ? max(0, $pay['amount'] - $row['extras']) : $base_due;
-            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref);
+            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref + $adj_neg);
             $cash_paid = $cash_payments[$p['id']] ?? null;
             $row['cash_total']     = $cash_total;
             $row['cash_due']       = round($cash_base, 2);
             $row['cash_estimated'] = !($pay && $pay['amount'] !== null);
             $row['cash_paid']      = $cash_paid;
             $row['extras_in_bank'] = true;
-            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'], 2);
+            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'] + $adj_neg, 2);
             // nomina_outstanding = lo que falta por banco (nómina + extras); extras_outstanding = efectivo
             $nomina_out  = $pay ? 0 : $base_due + $row['pending_extras'];
             $extras_out  = $cash_paid ? 0 : max(0, $cash_base - $part_nomina - $part_extras);
@@ -20200,13 +20220,13 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             // El efectivo se calcula con lo que pagó realmente el banco (remesa) o, si aún no hay
             // remesa, con la base configurada (estimado). "Sin asistencia" = no se paga nada.
             $bank_ref  = ($pay && $pay['amount'] !== null) ? $pay['amount'] : $base_due;
-            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref);
+            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref + $adj_neg);
             $cash_paid = $cash_payments[$p['id']] ?? null;
             $row['cash_total']     = $cash_total;
             $row['cash_due']       = round($cash_base + $row['extras'], 2);
             $row['cash_estimated'] = !($pay && $pay['amount'] !== null);
             $row['cash_paid']      = $cash_paid;
-            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'], 2);
+            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'] + $adj_neg, 2);
             // Los pagos parciales en efectivo descuentan del efectivo pendiente
             $nomina_out  = $pay ? 0 : $base_due;
             $extras_out  = $cash_paid ? 0 : max(0, $cash_base + $row['pending_extras'] - $part_nomina - $part_extras);
@@ -20218,14 +20238,20 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             // Lo pagado por banco cubre primero la nómina; lo que exceda, las extras.
             // Los pagos parciales en efectivo descuentan de su concepto (nómina o extras).
             $bank_cover = !$pay ? 0 : ($pay['amount'] === null ? $base_due : $pay['amount']);
-            $nomina_out = max(0, $base_due - $bank_cover - $part_nomina);
-            $excess     = max(0, $bank_cover + $part_nomina - $base_due);
+            // El descuento del mes baja la nómina y, si no cabe en ella, las extras
+            $due_adj    = $base_due + $adj_neg;
+            $nomina_out = max(0, $due_adj - $bank_cover - $part_nomina);
+            $excess     = max(0, $bank_cover + $part_nomina - $due_adj);
             $extras_out = max(0, $row['pending_extras'] - $excess - $part_extras);
             // Diferencia entre lo pagado en banco y el total del mes (para detectar bases mal configuradas)
             $row['difference'] = ($pay && $pay['amount'] !== null) ? round($pay['amount'] - $row['total'], 2) : null;
         }
-        $outstanding = $nomina_out + $extras_out;
-        $any_nomina  = $pay || $part_nomina > 0;
+        $row['total'] = round($row['total'] + $adj_pos, 2);
+        $row['adjust_neg'] = round($adj_neg, 2);
+        $row['adjust_pos'] = round($adj_pos, 2);
+        $row['adjust_outstanding'] = round($adj_out, 2);
+        $outstanding = $nomina_out + $extras_out + $adj_out;
+        $any_nomina = $pay || $part_nomina > 0;
         $row['payment']            = $pay;
         $row['partials']           = $my_partials;
         $row['partial_nomina']     = round($part_nomina, 2);
@@ -20571,6 +20597,56 @@ function payroll_get_cash_payments() {
 function payroll_get_partials() {
     $stored = get_option('blokes_payroll_partials', array());
     return is_array($stored) ? $stored : array();
+}
+
+// ── Ajustes del mes (02/12, Álvaro) ──
+// Dinero NETO que se suma o se resta a una persona un mes, con su motivo (p. ej. la mitad de un
+// curso, o regularizar lo pagado de más el mes anterior). { 'YYYY-MM': [ { id, person, amount
+// (con signo), note, via, paid, date, created_by } ] }
+function payroll_get_adjustments() {
+    $stored = get_option('blokes_payroll_adjustments', array());
+    return is_array($stored) ? $stored : array();
+}
+
+function payroll_add_adjustment($request) {
+    $body   = $request->get_json_params();
+    $month  = sanitize_text_field($body['month'] ?? '');
+    $person = sanitize_title($body['person'] ?? '');
+    $amount = round(floatval($body['amount'] ?? 0), 2);
+    $note   = mb_substr(trim(sanitize_textarea_field($body['note'] ?? '')), 0, 300);
+    $via    = ($body['via'] ?? '') === 'efectivo' ? 'efectivo' : 'transferencia';
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    if (overtime_person_index(overtime_get_people(), $person) < 0) return new WP_Error('not_found', 'Persona no encontrada', array('status' => 404));
+    if (abs($amount) < 0.01 || abs($amount) > 20000) return new WP_Error('invalid_amount', 'Importe no válido', array('status' => 400));
+    if ($note === '') return new WP_Error('invalid_note', 'Indica el motivo del ajuste', array('status' => 400));
+    $all = payroll_get_adjustments();
+    $all[$month][] = array(
+        'id' => wp_generate_uuid4(), 'person' => $person, 'amount' => $amount, 'note' => $note, 'via' => $via,
+        'paid' => false, 'date' => current_time('Y-m-d'), 'created_by' => wp_get_current_user()->user_email,
+    );
+    update_option('blokes_payroll_adjustments', $all, false);
+    return rest_ensure_response(array('success' => true));
+}
+
+// PUT { month, paid }: marcar pagado o pendiente · DELETE ?month=: borrar
+function payroll_change_adjustment($request) {
+    $id    = sanitize_text_field($request['id']);
+    $body  = $request->get_json_params();
+    $month = sanitize_text_field($request->get_param('month') ?: ($body['month'] ?? ''));
+    $all   = payroll_get_adjustments();
+    foreach (($all[$month] ?? array()) as $i => $x) {
+        if ($x['id'] !== $id) continue;
+        if ($request->get_method() === 'DELETE') {
+            array_splice($all[$month], $i, 1);
+            if (!$all[$month]) unset($all[$month]);
+        } else {
+            $all[$month][$i]['paid']    = !empty($body['paid']);
+            $all[$month][$i]['paid_at'] = !empty($body['paid']) ? current_time('Y-m-d') : null;
+        }
+        update_option('blokes_payroll_adjustments', $all, false);
+        return rest_ensure_response(array('success' => true));
+    }
+    return new WP_Error('not_found', 'Ajuste no encontrado', array('status' => 404));
 }
 
 function payroll_add_partial($request) {
