@@ -5,7 +5,7 @@ import {
 } from 'recharts'
 import {
   usePayroll, usePayrollHistory, savePayrollConfig, savePayrollPersonal, setOvertimeStatus, setPayrollAbsence, movePayrollPayments, editPayrollOvertime, setPayrollExtrasVia, setPayrollCashPlan,
-  createOvertime, deleteOvertime, usePayrollBank, addPayrollAdjustment, setPayrollAdjustmentPaid, deletePayrollAdjustment,
+  createOvertime, deleteOvertime, usePayrollBank, addPayrollReminder, deletePayrollReminder, addPayrollAdjustment, setPayrollAdjustmentPaid, deletePayrollAdjustment,
   setPayrollPayment, setPayrollCash, deletePayrollPartial, addPayrollPartial,
   typeLabel, hasBase, sortByType, addOvertimePerson, updateOvertimePerson, PERSON_TYPES,
 } from '../hooks/useOvertime'
@@ -711,6 +711,37 @@ function CashPlanInput({ row, month, busy, run, value }) {
           Guardar
         </button>
       )}
+    </div>
+  )
+}
+
+// ─── «Que no se me olvide» (02/12, Álvaro) ───────────────────────────────────
+// Notas fijas arriba de Nóminas, en todos los meses. No suman ni salen en los informes; solo socios.
+function Recordatorios({ list, busy, run }) {
+  const [texto, setTexto] = useState('')
+  async function guardar(e) {
+    e.preventDefault()
+    const ok = await run(() => addPayrollReminder(texto.trim()), '✓ Recordatorio guardado')
+    if (ok !== false) setTexto('')
+  }
+  return (
+    <div className="sa-socios">
+      <b>📌 Que no se me olvide</b> <span className="sa-pay-muted">(solo socios; no suma ni sale en los informes)</span>
+      {list.length > 0 && (
+        <ul className="sa-pay-person-pay__list">
+          {list.map(x => (
+            <li key={x.id}>
+              {x.text} <span className="sa-pay-muted">· {fmtDate(x.date)}</span>
+              <button type="button" className="sa-pay-filter__clear" disabled={busy} aria-label="Quitar recordatorio"
+                onClick={() => window.confirm('¿Quitar este recordatorio?') && run(() => deletePayrollReminder(x.id), '✓ Recordatorio quitado')}>✕</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="sa-socios__add" onSubmit={guardar}>
+        <input type="text" maxLength={500} className="sa-pay-file__input" placeholder="Nuevo recordatorio" value={texto} onChange={e => setTexto(e.target.value)} />
+        <button type="submit" className="sa-pay-action" disabled={busy || !texto.trim()}>Añadir</button>
+      </form>
     </div>
   )
 }
@@ -1534,8 +1565,12 @@ function lineasGestoria(r, entries, config, extrasVia = {}) {
   }
   // 30/11: las horas extra que se pagan aparte (su «Se paga» en el detalle) no se piden a la gestoría
   entries.filter(e => e.professor === r.id && e.status !== 'pagado' && !e.via).forEach(e => lineas.push({
-    key: e.id, que: `Horas extra del ${fmtDate(e.date)}${e.reason ? ` · ${e.reason}` : ''}`,
-    horas: e.hours, rate: e.rate, importe: e.amount || 0,
+    key: e.id,
+    // 02/12: las vacaciones se apuntan como horas extra, pero a la gestoría van con su nombre
+    ...(/vacaciones/i.test(e.reason || '')
+      ? { que: `Vacaciones: ${e.reason}`, horas: 0, rate: null }
+      : { que: `Horas extra del ${fmtDate(e.date)}${e.reason ? ` · ${e.reason}` : ''}`, horas: e.hours, rate: e.rate }),
+    importe: e.amount || 0,
   }))
   // 02/12: descuentos del mes; con total pactado (Sigurd) se descuentan de lo que va fuera de la nómina
   if (r.cash_total == null) (r.adjustments || []).filter(x => x.amount < 0).forEach(x => lineas.push({
@@ -1693,6 +1728,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
         <h2 className="pr-title">2. Criterios (todos los meses)</h2>
         <ul className="pr-list">
           <li>Las horas extra y las horas fuera de contrato van <b>dentro de la nómina</b> como «Plus Productividad», y el €/h indicado es <b>neto</b>.</li>
+          <li>Las <b>vacaciones</b> no son horas: ponedlas con el concepto que corresponda y avisadnos si no se pueden pagar así.</li>
           <li>Si una línea lleva un €/h distinto del habitual es un acuerdo puntual para esas horas.</li>
           <li>Los voluntarios y colaboradores <b>no van en nómina</b>: se les paga por transferencia.</li>
           <li>Si hay huelga, baja u otra incidencia, indicadla en Observaciones de la nómina.</li>
@@ -2045,6 +2081,7 @@ export default function PayrollSection() {
                 </div>
               </div>
 
+              <Recordatorios list={data.reminders || []} busy={busy} run={run} />
               {!selPerson && <ResumenPagos rows={rows} entries={entries} totals={totals} month={month} />}
 
 
