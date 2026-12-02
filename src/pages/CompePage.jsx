@@ -26,6 +26,9 @@ async function api(method, path, body) {
     // code, no por el texto, para enseñar un aviso claro en vez del error genérico.
     const err = new Error(json?.message || `Error ${res.status}`)
     err.code = json?.code
+    // 02/12: /compe/participante-rapido devuelve 409 duplicate_candidates con
+    // data.candidatesDirectas — Recepción lo necesita para enseñar "¿Es esta persona?".
+    err.data = json?.data
     throw err
   }
   return json
@@ -359,6 +362,11 @@ function RecepcionTab({ bloques, competitionId }) {
   const [crearEmail, setCrearEmail] = useState('')
   const [creando, setCreando] = useState(false)
   const [mostrarCrear, setMostrarCrear] = useState(false)
+  // 02/12 URGENTE (caso "JorgePri" × 5 en 45 min cuando ya existía Jorge Prieto): antes de
+  // crear un participante rápido, el backend avisa si ya hay alguien con un nombre parecido
+  // (cuenta real, alias, o mismo nombre ya apuntado en esta compe) — esto guarda esa lista para
+  // enseñar "¿Es esta persona?" en vez de crear a ciegas.
+  const [dupesRapido, setDupesRapido] = useState(null)
   const [aviso, setAviso] = useState(null)
   // 23/11 06:51/06:52: mismo diálogo único que en Apuntar — { compBlockId, numero,
   // mostrarCategoria, resultadoElegido }, nunca se guarda nada sin decir top/bonus.
@@ -426,20 +434,32 @@ function RecepcionTab({ bloques, competitionId }) {
     }
   }
 
-  async function crearRapido() {
+  async function crearRapido(force = false) {
     if (!crearNombre.trim()) { setErr('Pon el nombre.'); return }
     setCreando(true); setErr(null)
     try {
       const r = await api('POST', '/compe/participante-rapido', {
-        competitionId, nombre: crearNombre.trim(), telefono: crearTelefono.trim(), email: crearEmail.trim(),
+        competitionId, nombre: crearNombre.trim(), telefono: crearTelefono.trim(), email: crearEmail.trim(), force,
       })
       await elegir({ tipo: 'rapido', id: r.data.id, nombreMostrar: r.data.nombreMostrar })
-      setMostrarCrear(false); setCrearNombre(''); setCrearTelefono(''); setCrearEmail('')
+      setMostrarCrear(false); setCrearNombre(''); setCrearTelefono(''); setCrearEmail(''); setDupesRapido(null)
     } catch (e) {
-      setErr(e.message)
+      // 02/12: antes de crear a ciegas, si el backend encuentra a alguien con un nombre
+      // parecido (cuenta real, alias, o ya apuntado en esta compe) enseña la lista en vez del
+      // error genérico — "Es esta persona" apunta directo sobre ella, sin crear nada nuevo.
+      if (e.code === 'duplicate_candidates' && e.data?.candidatesDirectas?.length) {
+        setDupesRapido(e.data.candidatesDirectas)
+      } else {
+        setErr(e.message)
+      }
     } finally {
       setCreando(false)
     }
+  }
+
+  async function elegirDupeRapido(c) {
+    await elegir({ tipo: c.tipo, id: c.id, nombreMostrar: c.nombre })
+    setMostrarCrear(false); setDupesRapido(null); setCrearNombre(''); setCrearTelefono(''); setCrearEmail('')
   }
 
   const abrirModalPara = b => setPidiendoResultado({ compBlockId: b.compBlockId, numero: b.numero, mostrarCategoria: false, resultadoElegido: null })
@@ -573,13 +593,13 @@ function RecepcionTab({ bloques, competitionId }) {
       )}
 
       {!mostrarCrear ? (
-        <button type="button" className="compe-intentos-link" onClick={() => { setMostrarCrear(true); setCrearNombre(q) }}>
+        <button type="button" className="compe-intentos-link" onClick={() => { setMostrarCrear(true); setCrearNombre(q); setDupesRapido(null) }}>
           No está en la lista — pase de día sin cuenta
         </button>
       ) : (
         <div className="compe-page__grid" style={{ marginTop: 12 }}>
           <label className="compe-grp-field">Nombre
-            <input className="compe-recepcion-input" type="text" value={crearNombre} onChange={e => setCrearNombre(e.target.value)} />
+            <input className="compe-recepcion-input" type="text" value={crearNombre} onChange={e => { setCrearNombre(e.target.value); setDupesRapido(null) }} />
           </label>
           <label className="compe-grp-field">Teléfono (opcional)
             <input className="compe-recepcion-input" type="text" value={crearTelefono} onChange={e => setCrearTelefono(e.target.value)} />
@@ -587,7 +607,26 @@ function RecepcionTab({ bloques, competitionId }) {
           <label className="compe-grp-field">Email (opcional)
             <input className="compe-recepcion-input" type="email" value={crearEmail} onChange={e => setCrearEmail(e.target.value)} />
           </label>
-          <button className="compe-bloque__guardar" disabled={creando} onClick={crearRapido}>{creando ? 'Creando…' : 'Crear y apuntar'}</button>
+          {/* 02/12 URGENTE: "¿Es esta persona?" antes de crear un duplicado — un click apunta
+              directo sobre la que ya existe, sin crear nada nuevo. */}
+          {dupesRapido && dupesRapido.length > 0 && (
+            <div className="compe-page__grid" style={{ gridColumn: '1 / -1' }}>
+              <p className="compe-page__muted">Ya hay alguien con un nombre parecido — ¿es esta persona?</p>
+              <ul className="compe-recepcion-lista">
+                {dupesRapido.map((c, i) => (
+                  <li key={i}>
+                    <button type="button" className="compe-recepcion-resultado" onClick={() => elegirDupeRapido(c)}>{c.nombre}</button>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" className="compe-intentos-link" onClick={() => crearRapido(true)} disabled={creando}>
+                No es ninguna — crear de todas formas
+              </button>
+            </div>
+          )}
+          {!dupesRapido && (
+            <button className="compe-bloque__guardar" disabled={creando} onClick={() => crearRapido()}>{creando ? 'Creando…' : 'Crear y apuntar'}</button>
+          )}
         </div>
       )}
     </div>
