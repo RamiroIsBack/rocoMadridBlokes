@@ -5687,7 +5687,10 @@ function blokes_franja_clase_descontinuada($dia, $horario) {
     $pareja = blokes_dia_a_pareja($dia);
     $horario = (string) $horario;
     if ($pareja === 'Lunes-Miércoles' && (strpos($horario, '09:00') === 0 || strpos($horario, '10:30') === 0)) return true;
-    if ($pareja === 'Martes-Jueves' && strpos($horario, '07:00') === 0) return true;
+    // 3/12 (Ramiro): M-J 12:00-13:30 (adultos) quitada de la oferta — variación #4662 del
+    // producto 4573 pasada a "private", 0 suscripciones. Ese hueco lo usa ahora Sara para
+    // tareas de equipación.
+    if ($pareja === 'Martes-Jueves' && (strpos($horario, '07:00') === 0 || strpos($horario, '12:00') === 0)) return true;
     if ($pareja === 'Viernes' && $horario === '19:00-21:00') return true;
     return false;
 }
