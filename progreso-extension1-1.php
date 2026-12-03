@@ -19465,6 +19465,16 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_import_payments',
         'permission_callback' => $socio_perm,
     ));
+    register_rest_route('superadmin/v1', '/payroll-reminders', array(
+        'methods'             => 'POST',
+        'callback'            => 'payroll_add_reminder',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-reminders/(?P<id>[a-z0-9-]+)', array(
+        'methods'             => 'DELETE',
+        'callback'            => 'payroll_delete_reminder',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-adjustments', array(
         'methods'             => 'POST',
         'callback'            => 'payroll_add_adjustment',
@@ -20327,6 +20337,7 @@ function payroll_get($request) {
             'gestoria' => payroll_get_gestoria()[$month] ?? null,
             'extras_via' => (object) (payroll_get_extras_via()[$month] ?? array()),
             'cash_plan'  => (object) (payroll_get_cash_plan()[$month] ?? array()),
+            'reminders'  => payroll_get_reminders(),
         )
     ));
 }
@@ -20615,6 +20626,30 @@ function payroll_get_partials() {
 function payroll_get_adjustments() {
     $stored = get_option('blokes_payroll_adjustments', array());
     return is_array($stored) ? $stored : array();
+}
+
+// ── «Que no se me olvide» (02/12, Álvaro) ──
+// Notas de socios fijas arriba de Nóminas, en todos los meses. No suman en ninguna cuenta ni salen
+// en los informes, y Gestión no las ve. [ { id, text, date, created_by } ]
+function payroll_get_reminders() {
+    $stored = get_option('blokes_payroll_reminders', array());
+    return is_array($stored) ? $stored : array();
+}
+
+function payroll_add_reminder($request) {
+    $body = $request->get_json_params();
+    $text = mb_substr(trim(sanitize_textarea_field($body['text'] ?? '')), 0, 500);
+    if ($text === '') return new WP_Error('invalid_text', 'Escribe el recordatorio', array('status' => 400));
+    $all = payroll_get_reminders();
+    $all[] = array('id' => wp_generate_uuid4(), 'text' => $text, 'date' => current_time('Y-m-d'), 'created_by' => wp_get_current_user()->user_email);
+    update_option('blokes_payroll_reminders', $all, false);
+    return rest_ensure_response(array('success' => true));
+}
+
+function payroll_delete_reminder($request) {
+    $id = sanitize_text_field($request['id']);
+    update_option('blokes_payroll_reminders', array_values(array_filter(payroll_get_reminders(), function($x) use ($id) { return $x['id'] !== $id; })), false);
+    return rest_ensure_response(array('success' => true));
 }
 
 function payroll_add_adjustment($request) {
