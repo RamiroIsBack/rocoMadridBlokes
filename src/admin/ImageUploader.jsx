@@ -44,7 +44,7 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
 
   const uploadImages = async () => {
     if (files.length === 0) {
-      setError('Selecciona al menos una imagen')
+      setError('Selecciona al menos una imagen o vídeo')
       return []
     }
 

@@ -52,6 +52,33 @@
     object-fit: cover;
 }
 
+/* 5/12: envoltorio del vídeo de una tarjeta (ver CardVideo, ImageGallery.jsx) — solo para que
+   el ▶ pequeño de reposo se pueda anclar encima del vídeo con position:absolute; el tamaño real
+   lo sigue dando .gallery__image (misma clase que ya tenía el <video>, sin cambios). */
+.gallery__video-wrap {
+    position: relative;
+    width: 100%;
+    line-height: 0; /* evita un hueco bajo el vídeo por el line-height heredado */
+}
+
+/* ▶ pequeño siempre visible en reposo (primer fotograma quieto) — el aviso completo
+   "Click para reproducir" sigue siendo solo al pasar el ratón/tocar (ver .gallery__zoom-hint). */
+.gallery__play-badge {
+    position: absolute;
+    bottom: 8px;
+    left: 8px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    pointer-events: none;
+}
+
 /* Zoom hint overlay */
 .gallery__zoom-hint {
     position: absolute;

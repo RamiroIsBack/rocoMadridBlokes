@@ -3624,7 +3624,19 @@ function blokes_create_with_acf($request) {
 
     if (is_wp_error($post_id)) return $post_id;
 
-    if ($featured_media) set_post_thumbnail($post_id, $featured_media);
+    // 2/12 (bug "vídeo huérfano" — un bloke con solo vídeo salía "Sin imagen" en Colección):
+    // set_post_thumbnail descarta en silencio un adjunto que no sea imagen (un vídeo no puede
+    // ser la imagen destacada de WordPress, y no avisa de nada) — el frontend ya elige la
+    // primera IMAGEN de la lista como featured, pero por si llega algo que no sea imagen de
+    // todas formas, aquí se mete en bloke_gallery en vez de perderse.
+    if ($featured_media) {
+        if (wp_attachment_is_image($featured_media)) {
+            set_post_thumbnail($post_id, $featured_media);
+        } elseif (is_array($acf_fields)) {
+            $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
+            $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($featured_media), $galeria_previa)));
+        }
+    }
 
     if (is_array($acf_fields)) {
         foreach ($acf_fields as $field_name => $field_value) {
@@ -3653,9 +3665,21 @@ function blokes_update_acf($request) {
         wp_update_post(array('ID' => $post_id, 'post_title' => sanitize_text_field($title)));
     }
 
+    // 2/12 (mismo arreglo que blokes_create_with_acf): un vídeo no puede ser la imagen
+    // destacada — set_post_thumbnail lo descarta en silencio, así que si no es una imagen de
+    // verdad se mete en bloke_gallery en vez de perderse.
     if ($featured_media !== null) {
         $media_id = intval($featured_media);
-        $media_id > 0 ? set_post_thumbnail($post_id, $media_id) : delete_post_thumbnail($post_id);
+        if ($media_id > 0) {
+            if (wp_attachment_is_image($media_id)) {
+                set_post_thumbnail($post_id, $media_id);
+            } elseif (is_array($acf_fields)) {
+                $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
+                $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($media_id), $galeria_previa)));
+            }
+        } else {
+            delete_post_thumbnail($post_id);
+        }
     }
 
     if (is_array($acf_fields)) {

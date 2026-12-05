@@ -375,7 +375,13 @@ export default function StatsPage() {
     setIsDeleting(true) // Reuse loading state
     try {
       // Use custom endpoint for update to handle ACF fields properly
+      // Bug (2/12, mismo arreglo que BlokeForm.jsx al crear): featured = la primera IMAGEN de
+      // la lista, nunca el primer archivo — si el primero era un vídeo, WordPress lo rechazaba
+      // como imagen destacada en silencio y se quedaba huérfano, fuera de la galería.
       const imgs = editingBloke.images || []
+      const primeraImagen = imgs.find(img => !img.isVideo)
+      const featuredId = primeraImagen ? primeraImagen.id : null
+      const galleryIds = imgs.filter(img => img.id !== featuredId).map(img => img.id).filter(Boolean)
       const response = await fetch(`${import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'}/wp-json/blokes/v1/update-acf/${editingBloke.postId}`, {
         method: 'POST',
         headers: {
@@ -385,7 +391,7 @@ export default function StatsPage() {
         body: JSON.stringify({
           title: editingBloke.title,
           content: editingBloke.description,
-          featured_media: imgs[0]?.id || null,
+          featured_media: featuredId,
           acf: {
             bloke_color: editingBloke.color,
             bloke_sala: editingBloke.sala,
@@ -395,7 +401,7 @@ export default function StatsPage() {
             bloke_colorPresa: editingBloke.colorPresa,
             bloke_category: editingBloke.category,
             bloke_equipador: editingBloke.equipador,
-            bloke_gallery: imgs.slice(1).map(img => img.id).filter(Boolean)
+            bloke_gallery: galleryIds
           }
         })
       })

@@ -2,6 +2,97 @@ import { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import './ImageGallery.css'
 
+// 5/12 (Ramiro): preview del vídeo de una tarjeta — en ordenador al pasar el ratón, en móvil/
+// tablet con la tarjeta centrada en pantalla al hacer scroll ("como YouTube"). Coordinador a
+// nivel de módulo (no de componente): solo UN vídeo de tarjeta puede estar reproduciéndose a la
+// vez en toda la página — no hace falta Context para esto, con una variable de módulo compartida
+// basta, y es lo más simple que pide este codebase para algo tan puntual.
+let elementoVideoActivo = null
+function pararOtrosVideos(exceptoEl) {
+  if (elementoVideoActivo && elementoVideoActivo !== exceptoEl) {
+    try { elementoVideoActivo.pause(); elementoVideoActivo.currentTime = 0 } catch { /* noop */ }
+  }
+  elementoVideoActivo = exceptoEl
+}
+function prefiereSinReproduccionAuto() {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches || !!navigator.connection?.saveData
+  } catch { return false }
+}
+// Mismo criterio que ya usa ImageGallery.css (`@media (hover: none) and (pointer: coarse)`)
+// para distinguir táctil de ordenador — aquí en JS para decidir cuál de los dos preview usar.
+function esDispositivoTactil() {
+  try { return window.matchMedia('(hover: none)').matches } catch { return false }
+}
+
+// Vídeo embebido en una tarjeta: primer fotograma en reposo (preload="metadata" + fragmento
+// #t=0.1, sin pedir el vídeo entero de golpe), con el preview (silencioso, en bucle de 10 s,
+// máximo un vídeo a la vez) solo al pasar el ratón (ordenador) o al quedar centrado en pantalla
+// durante el scroll (móvil/tablet, umbral 0,6). Nunca se reproduce solo con "reducir
+// movimiento" o ahorro de datos — en reposo. Tocar/hacer clic sigue abriendo el lightbox de
+// siempre con sonido; esto es solo el preview silencioso de la propia tarjeta.
+function CardVideo({ src, className, alt }) {
+  const videoRef = useRef(null)
+  const wrapRef = useRef(null)
+  const [centrada, setCentrada] = useState(false)
+
+  useEffect(() => {
+    if (!esDispositivoTactil()) return
+    const el = wrapRef.current
+    if (!el) return
+    const obs = new IntersectionObserver(
+      entries => entries.forEach(entry => setCentrada(entry.isIntersecting && entry.intersectionRatio >= 0.6)),
+      { threshold: [0, 0.6, 1] }
+    )
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || !centrada || prefiereSinReproduccionAuto()) return
+    pararOtrosVideos(v)
+    v.play().catch(() => { /* noop — autoplay bloqueado, se queda en el primer fotograma */ })
+    return () => { if (v) { v.pause(); v.currentTime = 0 } }
+  }, [centrada])
+
+  const onTimeUpdate = () => {
+    const v = videoRef.current
+    if (v && v.currentTime >= 10) v.currentTime = 0
+  }
+  const onMouseEnter = () => {
+    if (esDispositivoTactil() || prefiereSinReproduccionAuto()) return
+    const v = videoRef.current
+    if (!v) return
+    pararOtrosVideos(v)
+    v.play().catch(() => { /* noop */ })
+  }
+  const onMouseLeave = () => {
+    if (esDispositivoTactil()) return
+    const v = videoRef.current
+    if (!v) return
+    v.pause()
+    v.currentTime = 0
+  }
+
+  return (
+    <div ref={wrapRef} className="gallery__video-wrap" onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave}>
+      <video
+        ref={videoRef}
+        src={`${src}#t=0.1`}
+        className={className}
+        muted
+        playsInline
+        loop
+        preload="metadata"
+        aria-label={alt}
+        onTimeUpdate={onTimeUpdate}
+      />
+      <span className="gallery__play-badge" aria-hidden="true">▶</span>
+    </div>
+  )
+}
+
 /**
  * Displays 1 image statically, or 2–3 images as a carousel.
  * Clicking opens a lightbox with larger image and navigation.
@@ -130,12 +221,7 @@ export default function ImageGallery({ images, title }) {
           onMouseLeave={() => setIsHovering(false)}
         >
           {isVideo ? (
-            <video
-              src={singleMedia.url}
-              className="gallery__image"
-              muted
-              playsInline
-            />
+            <CardVideo src={singleMedia.url} className="gallery__image" alt={`Vídeo del problema: ${title}`} />
           ) : (
             <img
               src={singleMedia.url}
@@ -204,12 +290,7 @@ export default function ImageGallery({ images, title }) {
           onClick={() => { if (!didSwipe.current) openLightbox() }}
         >
           {isCurrentVideo ? (
-            <video
-              src={currentMedia.url}
-              className="gallery__image"
-              muted
-              playsInline
-            />
+            <CardVideo src={currentMedia.url} className="gallery__image" alt={`Vídeo ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`} />
           ) : (
             <img
               src={currentMedia.url}

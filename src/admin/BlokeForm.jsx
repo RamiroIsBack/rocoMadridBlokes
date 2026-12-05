@@ -233,7 +233,7 @@ export default function BlokeForm() {
     }
     
     if (uploadedImages.length === 0) {
-      setSubmitStatus({ type: 'error', message: 'Sube al menos una imagen' })
+      setSubmitStatus({ type: 'error', message: 'Sube al menos una imagen o vídeo' })
       return
     }
 
@@ -241,10 +241,20 @@ export default function BlokeForm() {
     setSubmitStatus({ type: '', message: '' })
 
     try {
+      // Bug (2/12): un bloke con SOLO vídeo salía "Sin imagen" en Colección — esto mandaba
+      // SIEMPRE el primer archivo subido como featured_media, aunque fuera un vídeo; WordPress
+      // no acepta un vídeo como imagen destacada (set_post_thumbnail lo descarta en silencio,
+      // sin error) y el vídeo se quedaba huérfano, fuera de la galería. Featured = la primera
+      // IMAGEN de la lista (nunca el primer archivo); el resto (vídeos incluidos) va entero a
+      // la galería. Sin ninguna imagen: sin featured, todos los archivos a la galería.
+      const primeraImagen = uploadedImages.find(img => !img.isVideo)
+      const featuredId = primeraImagen ? primeraImagen.id : 0
+      const galleryIds = uploadedImages.filter(img => img.id !== featuredId).map(img => img.id)
+
       // Prepare ACF fields
       const acfFields = {
         bloke_description: description,
-        bloke_gallery: uploadedImages.map(img => img.id).slice(1), // All except first (featured image)
+        bloke_gallery: galleryIds,
         bloke_category: selectedCategories.length > 0 ? (CATEGORIES.find(c => c.id === selectedCategories[0])?.name || 'FUERZA') : 'FUERZA',
         bloke_tipo: tipo,
         bloke_color: color,
@@ -260,7 +270,7 @@ export default function BlokeForm() {
         title: title.slice(0, 35), // Max 35 characters
         categories: selectedCategories.map(id => parseInt(id)),
         content: description.slice(0, 300),
-        featured_media: uploadedImages[0]?.id || 0,
+        featured_media: featuredId,
         acf: acfFields
       }
 
@@ -505,17 +515,20 @@ export default function BlokeForm() {
           
           {uploadedImages.length > 0 && (
             <div className="bloke-form__uploaded-images">
-              <h3>Imágenes listas para publicar:</h3>
+              <h3>Listos para publicar:</h3>
               <ul>
-                {uploadedImages.map((img, index) => (
-                  <li key={img.id}>
-                    {index === 0 ? '⭐ ' : ''}
-                    <a href={img.url} target="_blank" rel="noopener noreferrer">
-                      Imagen {index + 1}
-                    </a>
-                    {index === 0 && ' (imagen destacada)'}
-                  </li>
-                ))}
+                {(() => {
+                  const primeraImagenId = uploadedImages.find(img => !img.isVideo)?.id
+                  return uploadedImages.map((img, index) => (
+                    <li key={img.id}>
+                      {img.id === primeraImagenId ? '⭐ ' : ''}
+                      <a href={img.url} target="_blank" rel="noopener noreferrer">
+                        {img.isVideo ? 'Vídeo' : 'Imagen'} {index + 1}
+                      </a>
+                      {img.id === primeraImagenId && ' (imagen destacada)'}
+                    </li>
+                  ))
+                })()}
               </ul>
             </div>
           )}
