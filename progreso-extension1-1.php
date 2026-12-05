@@ -24663,10 +24663,14 @@ function progreso_compe_estado($request) {
     // cual — es el mismo bloque de datos, solo cambia cuál $comp se mira.
     $terminada = false;
     if (!$comp) {
+        // Fix 5/12 (probado en vivo, compe 7 no salía): comp_end_date puede estar vacío/NULL —
+        // un evento de un solo día solo lleva comp_date (mismo patrón que ya usa el resto del
+        // fichero, p. ej. 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date']).
+        // Exigir comp_end_date IS NOT NULL dejaba fuera justo a compe 7.
         $comp = $wpdb->get_row(
             "SELECT * FROM " . progreso_equip_table('competitions') . "
-             WHERE is_test = 0 AND modo_activo = 0 AND comp_end_date IS NOT NULL AND comp_end_date < CURDATE()
-             ORDER BY comp_end_date DESC, id DESC LIMIT 1", ARRAY_A
+             WHERE is_test = 0 AND modo_activo = 0 AND COALESCE(comp_end_date, comp_date) < CURDATE()
+             ORDER BY COALESCE(comp_end_date, comp_date) DESC, id DESC LIMIT 1", ARRAY_A
         );
         $terminada = (bool) $comp;
     }
