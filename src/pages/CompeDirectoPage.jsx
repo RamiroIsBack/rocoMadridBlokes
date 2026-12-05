@@ -317,9 +317,15 @@ export default function CompeDirectoPage() {
       // proxima no entran en la rotación, así nunca se pierde tiempo en una fase en blanco.
       const fases = proxima ? ['cuenta', 'mapa'] : []
       if (slidesNormales.length > 0) fases.push('slide')
-      if (ligaSemana.length > 0) fases.push('liga')
-      if (temporadaCatsConGente.length > 0) fases.push('temporada')
-      if (resultadosCompeDisponibles.length > 0) fases.push('resultadosCompe')
+      // 5/12 (Ramiro, tele ya con la compe cerrada): mientras el bloque «Resultados <compe>»
+      // esté en el carrusel (hasta su fecha de fin, igual que cualquier diapositiva — ver
+      // resultadosCompeDisponibles), "Esta semana han subido" y la clasificación de temporada
+      // confunden (parece que sigue habiendo gente subiendo EN la compe): se ocultan mientras
+      // dure, y vuelven solas cuando el bloque caduque (resultadosCompeDisponibles pasa a []).
+      const resultadosActivo = resultadosCompeDisponibles.length > 0
+      if (!resultadosActivo && ligaSemana.length > 0) fases.push('liga')
+      if (!resultadosActivo && temporadaCatsConGente.length > 0) fases.push('temporada')
+      if (resultadosActivo) fases.push('resultadosCompe')
       // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke, auto-creadas desde el
       // backend (Supervisión → Tele las gestiona como cualquier otra, marcadas auto).
       if (statsBlokes) fases.push('mapaBlokes')
@@ -521,6 +527,7 @@ export default function CompeDirectoPage() {
               totalBloques={(datosResultadosActual.bloques || []).length}
               bloques={datosResultadosActual.bloques}
               onVueltaCompleta={onVueltaResultadosCompe}
+              modoFinal
             />
           </div>
         </div>

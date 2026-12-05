@@ -21,6 +21,18 @@ async function request(path, method = 'GET', body) {
 
 const VACIO = { titulo: '', imagenUrl: '', texto: '', qrUrl: '', fechaInicio: '', fechaFin: '', duracionSeg: 12, orden: 0 }
 
+// 5/12 (Ramiro): "que se vea claro qué es cada entrada (tipo...)" — las automáticas (tipo !=
+// 'imagen', ver blokes_tele_slide_fila en progreso-extension1-1.php) ya llevaban icono, aquí se
+// añade el nombre en texto además del icono (el icono solo no basta para alguien que no ha
+// visto esta pantalla antes).
+const TIPO_LABEL = {
+  resultados_compe: 'Resultados de compe',
+  mapa_blokes: 'Los Blokes (en vivo)',
+  video_bloke: 'Vídeo de bloke',
+  tecnificacion: 'Tecnificación',
+  clases: 'Clases',
+}
+
 // Tele del Roco (NOTAS_PARA_CODE_tele_roco.md, Ramiro 11/11 05:39) — primera versión: gestión a
 // mano de las diapositivas que rotan en /compe/directo cuando no hay compe. Las diapositivas
 // automáticas (cada actividad/evento con su propia entrada y caducidad sola) quedan para una
@@ -152,7 +164,10 @@ export default function TeleSection() {
       </div>
 
       <div className="tele-divider" />
-      <h3>Diapositivas</h3>
+      <div className="tele-row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <h3 style={{ margin: 0 }}>Diapositivas</h3>
+        <a className="tele-btn tele-btn--primary" href={TELE_URL} target="_blank" rel="noreferrer">▶ Vista previa de la tele</a>
+      </div>
       {!slides && <p className="tele-hint">Cargando…</p>}
       {slides && slides.length === 0 && <p className="tele-hint">Todavía no hay ninguna.</p>}
       {slides?.map(s => (
@@ -167,6 +182,7 @@ export default function TeleSection() {
             {(s.tipo === 'tecnificacion' || s.tipo === 'clases') && <span className="tele-muted">📣 </span>}
             <strong>{s.titulo}</strong>{!s.activo && <span className="tele-muted"> (desactivada)</span>}
             {s.auto && <span className="tele-muted"> (auto)</span>}
+            {TIPO_LABEL[s.tipo] && <span className="tele-muted"> · {TIPO_LABEL[s.tipo]}</span>}
             {!['resultados_compe', 'mapa_blokes', 'video_bloke'].includes(s.tipo) && <span className="tele-muted"> · {s.duracionSeg}s</span>}
             <span className="tele-muted"> · orden {s.orden}</span>
             {(s.fechaInicio || s.fechaFin) && (

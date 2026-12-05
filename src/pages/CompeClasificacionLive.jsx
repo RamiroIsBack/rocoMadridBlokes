@@ -130,7 +130,7 @@ function filasVisibles(orden, filasPorPagina, pagina) {
 // para una compe ya cerrada, dentro del bloque de anuncios. `onVueltaCompleta` (opcional, nunca
 // se pasa en directo — nada cambia ahí) avisa cuando se ha dado una vuelta completa a todas las
 // categorías + el Mapa, para que quien lo use pueda pasar al siguiente anuncio del carrusel.
-export default function CompeClasificacionLive({ clasif, totalBloques, bloques, onVueltaCompleta }) {
+export default function CompeClasificacionLive({ clasif, totalBloques, bloques, onVueltaCompleta, modoFinal }) {
   const stageRef = useRef(null)
   const listRef = useRef(null)
   const tabsRef = useRef(null)
@@ -534,7 +534,17 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
   // Solo los 3 más recientes (antes eran "los que quepan" — ahora el hueco de "Últimos tops" es
   // fijo, ~1/4 de la columna, y el resto es para "Bloques más valorados").
   const ultimos = (clasif?.ultimosValidados || []).slice(0, 3)
-  const valorados = (clasif?.bloquesValorados || []).slice(0, valoradosCount)
+  // 5/12 (Ramiro): "solo los que tienen ≥1 estrella" — bloquesValorados trae TODOS los bloques
+  // de la compe (para poder ordenarlos), el filtro de verdad va aquí, antes de recortar cuántos
+  // caben.
+  const valorados = (clasif?.bloquesValorados || []).filter(b => (b.estrellas || 0) >= 1).slice(0, valoradosCount)
+  // 5/12 (Ramiro, tele con la compe ya cerrada): dentro del bloque «Resultados <compe>» ya no
+  // entran tops nuevos — "Últimos tops" no tiene sentido ahí, se sustituye por un cierre fijo:
+  // los 3 bloques con más tops de toda la compe (mismo dato que ya trae `bloques`, el de la
+  // pestaña Mapa — no hace falta pedir nada nuevo al backend).
+  const masTops = modoFinal
+    ? [...(bloques || [])].filter(b => (b.tops || 0) > 0).sort((a, b) => (b.tops || 0) - (a.tops || 0)).slice(0, 3)
+    : []
 
   return (
     <div className={`cl-stage${view === '3' ? ' v3' : ''}`} ref={stageRef}>
@@ -546,16 +556,28 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
         </section>
         <section className={`cl-col-u${mapaActivo ? ' cl-col-u--oculta' : ''}`}>
           <div className="cl-ult-wrap">
-            <div className="cl-h2"><span>Últimos tops</span></div>
-            <ul className="cl-ult">
-              {ultimos.map((u, i) => (
-                <li key={u.id ?? i}>
-                  <span className="cl-dot" style={{ background: colorPorNumeroBloque(u.numero, totalBloques).bg }} />
-                  <span><strong>{u.nombreMostrar}</strong> · +{u.puntos} pts · bloque {u.numero} · {u.hace}</span>
-                </li>
-              ))}
-              {ultimos.length === 0 && <li style={{ color: '#6b7280', border: 'none' }}>Nada apuntado todavía.</li>}
-            </ul>
+            <div className="cl-h2"><span>{modoFinal ? '🏅 Bloques con más tops' : 'Últimos tops'}</span></div>
+            {modoFinal ? (
+              <ul className="cl-ult">
+                {masTops.map((b, i) => (
+                  <li key={i}>
+                    <span className="cl-dot" style={{ background: colorPorNumeroBloque(b.numero, totalBloques).bg }} />
+                    <span><strong>Bloque {b.numero}</strong> · {b.tops} top{b.tops === 1 ? '' : 's'}{b.sala ? ` · ${b.sala}` : ''}</span>
+                  </li>
+                ))}
+                {masTops.length === 0 && <li style={{ color: '#6b7280', border: 'none' }}>Nadie hizo top en esta compe.</li>}
+              </ul>
+            ) : (
+              <ul className="cl-ult">
+                {ultimos.map((u, i) => (
+                  <li key={u.id ?? i}>
+                    <span className="cl-dot" style={{ background: colorPorNumeroBloque(u.numero, totalBloques).bg }} />
+                    <span><strong>{u.nombreMostrar}</strong> · +{u.puntos} pts · bloque {u.numero} · {u.hace}</span>
+                  </li>
+                ))}
+                {ultimos.length === 0 && <li style={{ color: '#6b7280', border: 'none' }}>Nada apuntado todavía.</li>}
+              </ul>
+            )}
           </div>
           <div className="cl-val-wrap">
             <div className="cl-h2"><span>⭐ Bloques más valorados</span></div>
