@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import cartelCompe from '../assets/cartel-compe-1fase-26-27.jpg'
@@ -230,8 +230,16 @@ export default function CompeDirectoPage() {
   // misma duración por página que en directo) antes de ceder el turno — ver onVueltaResultadosCompe
   // más abajo y el "force" de avanzarFase. Nunca entra en la lista de 'slide' normal (no tiene
   // imagen/texto/QR, lo pinta aparte CompeClasificacionLive).
-  const resultadosCompeSlides = slides.filter(s => s.tipo === 'resultados_compe' && s.competitionId)
-  const slidesNormales = slides.filter(s => s.tipo !== 'resultados_compe')
+  // 5/12 (bug real, probado en vivo — "se queda clavada en una diapositiva"): estos filtros se
+  // recalculaban en cada render como un array NUEVO; usados tal cual como dependencia de un
+  // useEffect (comparación por referencia, no por contenido), el efecto se desmontaba y volvía a
+  // montar en CADA render, así que el setTimeout de avanzarSlide nunca llegaba a cumplirse —
+  // useMemo (clave real: la lista de slides, o los datos ya cargados) arregla la referencia.
+  const resultadosCompeSlides = useMemo(
+    () => slides.filter(s => s.tipo === 'resultados_compe' && s.competitionId),
+    [slides]
+  )
+  const slidesNormales = useMemo(() => slides.filter(s => s.tipo !== 'resultados_compe'), [slides])
   const [datosCompePorId, setDatosCompePorId] = useState({})
   useEffect(() => {
     resultadosCompeSlides.forEach(s => {
@@ -241,16 +249,16 @@ export default function CompeDirectoPage() {
         .then(j => { if (j?.data) setDatosCompePorId(prev => ({ ...prev, [s.competitionId]: j.data })) })
         .catch(() => {})
     })
-  }, [slides]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [resultadosCompeSlides]) // eslint-disable-line react-hooks/exhaustive-deps
   // Solo entran en la rotación las que ya tienen datos Y algo que enseñar (alguien clasificado o
   // el mapa con bloques colocados) — una compe cerrada sin ningún resultado nunca se quedaría
   // "atascada" en una vuelta que no puede completar (sin categorías ni Mapa, la rotación interna
   // de CompeClasificacionLive no arranca y onVueltaCompleta nunca llegaría a llamarse).
-  const resultadosCompeDisponibles = resultadosCompeSlides.filter(s => {
+  const resultadosCompeDisponibles = useMemo(() => resultadosCompeSlides.filter(s => {
     const d = datosCompePorId[s.competitionId]
     if (!d) return false
     return (d.categorias || []).some(c => (c.clasificacion || []).length > 0) || (d.bloques || []).some(b => b.xPct != null)
-  })
+  }), [resultadosCompeSlides, datosCompePorId])
   const [resultadosIdx, setResultadosIdx] = useState(0)
   const resultadosActual = resultadosCompeDisponibles[resultadosIdx % resultadosCompeDisponibles.length] || null
   const datosResultadosActual = resultadosActual ? datosCompePorId[resultadosActual.competitionId] : null
@@ -260,13 +268,17 @@ export default function CompeDirectoPage() {
       // Mientras se ve "Resultados", el reloj de fuera (ROTACION_MS) no la interrumpe a medio
       // dar la vuelta — solo avanza cuando onVueltaResultadosCompe la fuerza de verdad.
       if (v === 'resultadosCompe' && !force) return v
-      const fases = ['cuenta', 'mapa']
+      // 5/12 (punto 5, "que arranque directo en el carrusel"): "cuenta"/"mapa" no tienen NADA que
+      // enseñar sin una "próxima" compe programada (ni cartel ni mapa de bloques colocados) — sin
+      // proxima no entran en la rotación, así nunca se pierde tiempo en una fase en blanco.
+      const fases = proxima ? ['cuenta', 'mapa'] : []
       if (slidesNormales.length > 0) fases.push('slide')
       if (ligaSemana.length > 0) fases.push('liga')
       if (temporadaCatsConGente.length > 0) fases.push('temporada')
       if (resultadosCompeDisponibles.length > 0) fases.push('resultadosCompe')
+      if (fases.length === 0) return v
       const i = fases.indexOf(v)
-      return fases[(i + 1) % fases.length] ?? 'cuenta'
+      return fases[(i + 1) % fases.length] ?? fases[0]
     })
   }
   const onVueltaResultadosCompe = () => {
@@ -276,7 +288,10 @@ export default function CompeDirectoPage() {
   useEffect(() => {
     const id = setInterval(() => avanzarFase(), ROTACION_MS)
     return () => clearInterval(id)
-  }, [slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length])
+    // !!proxima (nunca el objeto suelto): /compe/proxima se repide cada 30 s y da un objeto
+    // NUEVO cada vez aunque el contenido sea el mismo — como dependencia directa reiniciaría
+    // este intervalo cada 30 s (menos que ROTACION_MS=22 s, pero frágil igual) sin necesidad.
+  }, [!!proxima, slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let activo = true
@@ -470,10 +485,12 @@ export default function CompeDirectoPage() {
         <div className="td-page" style={pageStyle}>
           <BotonPantallaCompleta />
           <div className="td-content">
+            {/* 5/12 (Ramiro, punto 5): quitado el mensaje "No hay compe activa ahora mismo" —
+                sin compe, la tele arranca DIRECTAMENTE en el carrusel de anuncios; este logo
+                solo se ve un instante, mientras cargan las diapositivas la primera vez. */}
             {mostrarTemporada ? renderTemporada(temporadaCatActual, (temporada?.pruebas || []).length) : mostrarLiga ? renderLigaSemana(ligaPaginaActual, ligaPaginas.length, ligaPageIdx % ligaPaginas.length) : slide ? renderSlide(slide, avanzarSlide) : (
               <div className="td-content-inner">
                 <Logo className="td-logo" style={{ height: 'min(12vh,110px)', width: 'min(12vh,110px)' }} />
-                <p className="td-sin-conexion">No hay compe activa ahora mismo.</p>
               </div>
             )}
           </div>

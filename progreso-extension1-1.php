@@ -4135,20 +4135,34 @@ function blokes_tele_crear_slide_resultados_compe($competition_id) {
     global $wpdb;
     $competition_id = intval($competition_id);
     if (!$competition_id) return;
+    // Fix 5/12 (probado en vivo — "en el sitio principal sale «Resultados la compe»"): este
+    // plugin está activo en varias webs del multisite, así que esta función puede llegar a
+    // ejecutarse con el blog "principal" (1) como contexto ambiente (p. ej. si algo dispara el
+    // cron fuera del club) — ahí wp_blokes_tele_slides Y comp_equip_competitions son tablas
+    // DISTINTAS (prefijo de blog distinto) de las del club, así que el nombre de la compe nunca
+    // se encontraba ($comp = null → "la compe") y además se creaba la fila en la tabla
+    // equivocada, invisible para la tele de verdad (que solo lee del club, CLUB_URL). Forzar
+    // SIEMPRE el blog del club (BLOKES_CLUB_BLOG_ID) deja esto correcto sin importar desde dónde
+    // se llame.
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
     $ya = $wpdb->get_var($wpdb->prepare(
         "SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'resultados_compe' AND competition_id = %d", $competition_id
     ));
-    if ($ya) return;
+    if ($ya) { if ($es_multisite) restore_current_blog(); return; }
     $comp = $wpdb->get_row($wpdb->prepare(
         "SELECT name FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id
     ), ARRAY_A);
-    $nombre = $comp ? $comp['name'] : 'la compe';
+    // Si ni siquiera en el blog del club se encuentra la compe, algo raro pasa (id equivocado) —
+    // mejor no crear nada con un nombre inventado que una diapositiva engañosa.
+    if (!$comp) { if ($es_multisite) restore_current_blog(); return; }
     $wpdb->insert(blokes_tele_slides_table(), array(
-        'titulo' => 'Resultados ' . $nombre, 'texto' => '', 'tipo' => 'resultados_compe',
+        'titulo' => 'Resultados ' . $comp['name'], 'texto' => '', 'tipo' => 'resultados_compe',
         'competition_id' => $competition_id, 'auto' => 1, 'activo' => 1,
         'fecha_fin' => '2026-12-31', 'duracion_seg' => 12, 'orden' => 0,
         'created_at' => current_time('mysql'),
     ));
+    if ($es_multisite) restore_current_blog();
 }
 
 function blokes_tele_slide_fila($r) {
@@ -24607,8 +24621,8 @@ function progreso_equip_set_modo_compe($request) {
         progreso_equip_cerrar_tareas_de_competicion($id);
         // 5/12 (Ramiro): "al apagar una compe, su bloque Resultados entra solo en la tele" —
         // misma idea que la de arriba, otro helper llamado desde los dos sitios donde se apaga
-        // una compe (aquí y progreso_equip_apagar_compe_auto()).
-        blokes_tele_ensure_table();
+        // una compe (aquí y progreso_equip_apagar_compe_auto()). Se asegura su propio blog (y
+        // su propia tabla) por dentro — nunca depende de en qué blog esté corriendo esto.
         blokes_tele_crear_slide_resultados_compe($id);
     }
 
@@ -24666,8 +24680,9 @@ function progreso_equip_apagar_compe_auto($comp) {
     // 5/12 (Ramiro): mismo cierre de tareas de equipación que la rama manual de arriba.
     progreso_equip_cerrar_tareas_de_competicion($id);
     // 5/12 (Ramiro): mismo bloque "Resultados" en la tele que la rama manual de arriba — este
-    // es el camino que de verdad corrió para la compe 7 (apagado automático a las 23:59).
-    blokes_tele_ensure_table();
+    // es el camino que de verdad corrió para la compe 7 (apagado automático a las 23:59). Se
+    // asegura su propio blog (y su propia tabla) por dentro — nunca depende de en qué blog
+    // esté corriendo el cron.
     blokes_tele_crear_slide_resultados_compe($id);
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
