@@ -4,6 +4,7 @@ import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
 import FueraDeTiempoModal from '../components/FueraDeTiempoModal'
 import { useCompletions } from '../hooks/useCompletions'
 import cartelCompe from '../assets/cartel-compe-1fase-26-27.jpg'
+import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import './CompePage.css'
 
 const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
@@ -112,6 +113,107 @@ function CompeTemporadaView({ onVolver }) {
           )}
         </section>
       ))}
+    </div>
+  )
+}
+
+const CATEGORIA_TABS_FINAL = [
+  { id: 'masculina', label: 'Masculina' },
+  { id: 'femenina', label: 'Femenina' },
+  { id: 'infantil', label: 'Infantil' },
+  { id: 'mapa', label: 'Mapa' },
+]
+
+// 5/12 (Ramiro): compe ya apagada — clasificación final visible de entrada, sin botones, con
+// pestañas como las de la tele (Masculina/Femenina/Infantil/Mapa) pero que NO rotan solas: cada
+// uno se queda en la que toque. Mismo endpoint público que ya usa la tele (/compe/clasificacion),
+// nunca depende de sesión.
+function CompeTerminadaView({ estado, onVolverTemporada }) {
+  const [tab, setTab] = useState('masculina')
+  const [clasif, setClasif] = useState(null)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    api('GET', `/compe/clasificacion?competitionId=${estado.competitionId}`)
+      .then(r => setClasif(r.data))
+      .catch(e => setError(e.message))
+  }, [estado.competitionId])
+
+  const catActual = clasif?.categorias?.find(c => c.id === tab)
+
+  return (
+    <div className="compe-page">
+      <h1>{estado.nombre}</h1>
+      <p className="compe-page__muted">Clasificación final — la compe ya ha terminado.</p>
+      <button type="button" className="compe-page__tele-link" onClick={onVolverTemporada}>🏅 Clasificación de temporada</button>
+      <div className="compe-tabs">
+        {CATEGORIA_TABS_FINAL.map(t => (
+          <button key={t.id} className={`compe-tab${tab === t.id ? ' compe-tab--activo' : ''}`} onClick={() => setTab(t.id)}>{t.label}</button>
+        ))}
+      </div>
+      {error && <p className="compe-page__error">{error}</p>}
+      {!clasif && !error && <p className="compe-page__muted">Cargando…</p>}
+      {tab !== 'mapa' && clasif && (
+        catActual && catActual.clasificacion.length > 0 ? (
+          <div className="compe-temporada-scroll">
+            <table className="compe-temporada-tabla">
+              <thead><tr><th>#</th><th>Nombre</th><th>Puntos</th></tr></thead>
+              <tbody>
+                {catActual.clasificacion.map(f => (
+                  <tr key={f.clave}>
+                    <td>{f.puesto}</td><td>{f.nombreMostrar}</td><td><strong>{f.puntos}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="compe-page__muted">Nadie en esta categoría.</p>
+        )
+      )}
+      {tab === 'mapa' && <CompeMapaFinal bloques={estado.bloques || []} />}
+    </div>
+  )
+}
+
+// Mapa final (5/12): las mismas 2 piezas que había arriba durante la compe (mapa con los
+// números + fichas de cada bloque), pero en una página normal, no en la tele — así que en vez
+// de medir el hueco con JS (patrón de CompeClasificacionLive, pensado para un recuadro de alto
+// fijo) el envoltorio es sencillamente del ancho real de la imagen (`width: min(600px, 100%)`,
+// la imagen al 100% de ESE envoltorio) y las burbujas se colocan en % sobre él — nunca se puede
+// desincronizar del dibujo porque es literalmente su caja, en cualquier ancho de pantalla.
+function CompeMapaFinal({ bloques }) {
+  const totalBloques = bloques.length
+  const conPosicion = bloques.filter(b => b.xPct != null && b.yPct != null)
+  return (
+    <div className="compe-mapa-final">
+      {conPosicion.length > 0 && (
+        <div className="compe-mapa-final__frame">
+          <img src={mapaEquipacion} alt="Mapa del rocódromo" className="compe-mapa-final__img" />
+          {conPosicion.map(b => {
+            const color = colorPorNumeroBloque(b.numero, totalBloques)
+            return (
+              <span
+                key={b.compBlockId} className="compe-mapa-final__bloque"
+                style={{ left: `${b.xPct}%`, top: `${b.yPct}%`, background: color.bg, color: color.text }}
+              >
+                {b.numero}
+              </span>
+            )
+          })}
+        </div>
+      )}
+      <div className="compe-mapa-final__fichas">
+        {bloques.map(b => {
+          const color = colorPorNumeroBloque(b.numero, totalBloques)
+          return (
+            <div key={b.compBlockId} className="compe-mapa-final__ficha">
+              <span className="compe-mapa-final__ficha-num" style={{ background: color.bg, color: color.text }}>{b.numero}</span>
+              <span className="compe-mapa-final__ficha-dato"><small>Tops</small>{b.tops}</span>
+              <span className="compe-mapa-final__ficha-dato"><small>Bonus</small>{b.bonus}</span>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -231,6 +333,12 @@ export default function CompePage() {
   if (err && !estado) return <div className="compe-page"><p className="compe-page__error">{err}</p></div>
 
   if (!estado?.activo) {
+    // 5/12 (Ramiro): la compe 7 ya se apagó — en vez de un callejón sin salida (o la cuenta
+    // atrás de la "próxima"), si el servidor dice que fue una compe de verdad ya terminada
+    // (estado.terminada), se ve su clasificación final de entrada, sin tocar ningún botón.
+    if (estado?.terminada) {
+      return <CompeTerminadaView estado={estado} onVolverTemporada={() => setMostrarTemporada(true)} />
+    }
     return (
       <div className="compe-page">
         <button type="button" className="compe-page__tele-link" onClick={() => setMostrarTemporada(true)}>🏅 Clasificación de temporada</button>

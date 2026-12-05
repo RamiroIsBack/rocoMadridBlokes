@@ -135,6 +135,36 @@
 }
 .compe-tab--activo { background: #2a2015; color: #f5c842; border-color: #2a2015; }
 
+/* 5/12 (Ramiro): Mapa de la clasificación final — pestaña Mapa de CompeTerminadaView. El
+   envoltorio tiene un ancho EXPLÍCITO (min(600px,100%)) y la imagen va al 100% de ESE ancho, así
+   que nunca se desincroniza del dibujo (ver comentario largo en CompeMapaFinal, CompePage.jsx) —
+   funciona igual en móvil vertical/horizontal, tablet y ordenador sin media queries. */
+.compe-mapa-final { display: flex; flex-direction: column; gap: 20px; align-items: center; }
+.compe-mapa-final__frame { position: relative; width: min(600px, 100%); margin: 0 auto; }
+.compe-mapa-final__img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.compe-mapa-final__bloque {
+  position: absolute; transform: translate(-50%, -50%);
+  width: 7%; height: 7%; min-width: 22px; min-height: 22px; max-width: 32px; max-height: 32px;
+  aspect-ratio: 1 / 1; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: clamp(0.6rem, 2.2vw, 0.85rem); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+}
+.compe-mapa-final__fichas {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
+  width: 100%; max-width: 760px;
+}
+.compe-mapa-final__ficha {
+  display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 6px; border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent); min-width: 0;
+}
+.compe-mapa-final__ficha-num {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 1.8em; height: 1.8em; min-width: 1.8em; border-radius: 50%; font-weight: 800; font-size: 0.85rem;
+}
+.compe-mapa-final__ficha-dato { display: flex; flex-direction: column; align-items: center; font-weight: 800; font-size: 0.85rem; line-height: 1.1; }
+.compe-mapa-final__ficha-dato small { font-size: 0.6em; font-weight: 600; text-transform: uppercase; opacity: 0.7; }
+
 .compe-intentos-link {
   background: none; border: none; color: var(--color-text-secondary); font-size: 0.8rem; text-decoration: underline;
   cursor: pointer; padding: 0;

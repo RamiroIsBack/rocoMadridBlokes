@@ -3157,7 +3157,8 @@ const ERROR_LABEL = {
 // categoría de alguien después de elegida — en ningún otro sitio (ni Recepción, ni la
 // clasificación, ni el propio usuario) se puede cambiar una vez puesta; lo hace cumplir
 // progreso_compe_puede_corregir_categoria() en el backend, esto es solo la pantalla.
-function CompeParticipantesView({ compId }) {
+function CompeParticipantesView({ compId, blocks }) {
+  const numeroDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.number ?? compBlockId
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -3165,6 +3166,9 @@ function CompeParticipantesView({ compId }) {
   const [soloErrores, setSoloErrores] = useState(false)
   const [guardandoClave, setGuardandoClave] = useState(null)
   const showToast = useToast()
+  // 5/12 (Ramiro, compe 7 ya apagada): quitar un resultado de una compe cerrada y corregir el
+  // nombre de un participante rápido — solo socio, desde aquí.
+  const esSocio = window.blokesSiteData?.userRole === 'socio'
 
   const reload = useCallback(() => {
     setLoading(true)
@@ -3190,9 +3194,22 @@ function CompeParticipantesView({ compId }) {
   const [historialAbierto, setHistorialAbierto] = useState(null)
   const [historialPorClave, setHistorialPorClave] = useState({})
   const [historialCargando, setHistorialCargando] = useState(null)
+  // 5/12: resultados ACTUALES (no el historial de cambios) de la persona abierta, para poder
+  // quitar uno concreto — mismo endpoint que ya usa Recepción (/compe/mis-resultados), un socio
+  // también cumple blokes_can_supervise().
+  const [resultadosPorClave, setResultadosPorClave] = useState({})
+  const [quitandoBloque, setQuitandoBloque] = useState(null)
+  const paramSujeto = p => p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : p.tipo === 'placeholder' ? `subjectPlaceholderId=${p.id}` : `subjectUserId=${p.id}`
+  const cargarResultadosDe = async p => {
+    try {
+      const r = await api('GET', `/compe/mis-resultados?competitionId=${compId}&${paramSujeto(p)}`)
+      setResultadosPorClave(prev => ({ ...prev, [p.clave]: r.data || {} }))
+    } catch (e) { showToast(e.message || 'No se han podido cargar sus resultados.') }
+  }
   const toggleHistorial = async p => {
     if (historialAbierto === p.clave) { setHistorialAbierto(null); return }
     setHistorialAbierto(p.clave)
+    cargarResultadosDe(p)
     if (historialPorClave[p.clave]) return
     setHistorialCargando(p.clave)
     try {
@@ -3202,6 +3219,38 @@ function CompeParticipantesView({ compId }) {
   }
   const ORIGEN_LABEL = { movil: 'móvil', tablet: 'tablet', recepcion: 'recepción', desconocido: '—' }
   const resultadoHistTexto = (v, esNuevo) => v === 'top' ? 'Top' : v === 'bonus' ? 'Bonus' : (esNuevo ? 'nada (quitado)' : 'nada')
+
+  // 5/12 (Ramiro, URGENTE, compe 7 ya apagada): quitar el resultado de un bloque de esta persona
+  // — /compe/resultado exige la compe activa, este camino es solo para Organización (socio) y
+  // funciona esté la compe activa o no. Si el apagado ya le pasó ese top a ligas/zona personal
+  // (solo pasa con cuentas 'user'), el backend lo deshace también, pero solo para esta persona.
+  const quitarResultado = async (p, compBlockId) => {
+    if (!window.confirm('¿Quitar este resultado? No se puede deshacer desde aquí (habría que volver a apuntarlo a mano).')) return
+    setQuitandoBloque(`${p.clave}:${compBlockId}`)
+    try {
+      const r = await api('POST', '/compe/organizacion/quitar-resultado', {
+        competitionId: compId, compBlockId, participanteTipo: p.tipo, participanteId: p.id,
+      })
+      const liga = r.data?.liga
+      if (liga?.quitadoDeLigas) showToast('Quitado — también se ha quitado de ligas/zona personal (no le quedaba ningún otro bloke).')
+      else if (liga?.tocoLigas && liga?.quedanOtrosCompletados > 0) showToast('Quitado de la compe. Ojo: le quedan otros blokes completados — su fila de ligas no se ha tocado, revísalo a mano si hace falta.')
+      else showToast('Resultado quitado.')
+      await Promise.all([reload(), cargarResultadosDe(p)])
+    } catch (e) { showToast(e.message || 'No se ha podido quitar el resultado.') } finally { setQuitandoBloque(null) }
+  }
+
+  // 5/12 (Ramiro): corregir el nombre de un participante rápido ("hugo horn" → "Hugo Horn").
+  const renombrarRapido = async p => {
+    const actual = p.nombre
+    const nuevo = window.prompt('Nuevo nombre para este participante sin cuenta:', actual)
+    if (nuevo === null) return
+    const limpio = nuevo.trim()
+    if (!limpio || limpio === actual) return
+    try {
+      await api('POST', '/compe/participante-rapido/renombrar', { id: p.id, nombre: limpio })
+      await reload()
+    } catch (e) { showToast(e.message || 'No se ha podido corregir el nombre.') }
+  }
 
   // 30/11 (Ramiro: "borramos todos los participantes actuales, que eran de prueba") — vacía de
   // un tirón resultados/categorías/rápidos de ESTA compe. No toca el mapa/bloques/fotos. No se
@@ -3266,7 +3315,12 @@ function CompeParticipantesView({ compId }) {
             {filtrados.map(p => (
               <Fragment key={p.clave}>
                 <tr>
-                  <td className="org__cp-tabla-persona">{p.nombre}{p.alias ? ` (${p.alias})` : ''}</td>
+                  <td className="org__cp-tabla-persona">
+                    {p.nombre}{p.alias ? ` (${p.alias})` : ''}
+                    {p.tipo === 'rapido' && esSocio && (
+                      <button type="button" className="org__btn org__btn--ghost" style={{ marginLeft: 6, padding: '2px 8px', fontSize: '0.75rem' }} onClick={() => renombrarRapido(p)} title="Corregir nombre (sin cuenta)">✎</button>
+                    )}
+                  </td>
                   <td>{p.telefono || '—'}</td>
                   <td>
                     <select
@@ -3293,6 +3347,31 @@ function CompeParticipantesView({ compId }) {
                 {historialAbierto === p.clave && (
                   <tr>
                     <td colSpan={7}>
+                      {/* 5/12 (Ramiro, compe 7 ya apagada): resultados ACTUALES de esta persona,
+                          con un botón para quitar uno — solo socio. Funcione la compe activa o
+                          no (progreso_compe_organizacion_quitar_resultado no lo exige). */}
+                      {esSocio && resultadosPorClave[p.clave] && Object.keys(resultadosPorClave[p.clave]).length > 0 && (
+                        <div style={{ marginBottom: 10 }}>
+                          <p className="org__hint" style={{ margin: '0 0 4px' }}>Resultados actuales (socio):</p>
+                          <ul className="org__hint" style={{ margin: 0 }}>
+                            {Object.entries(resultadosPorClave[p.clave]).map(([compBlockId, r]) => (
+                              <li key={compBlockId}>
+                                Bloque {numeroDeBloque(Number(compBlockId))}: {r.top ? 'Top' : r.zona ? 'Bonus' : '—'}
+                                {r.fueraDeVentana ? ' (fuera de tiempo)' : ''}
+                                {' '}
+                                <button
+                                  type="button" className="org__btn org__btn--danger"
+                                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                                  disabled={quitandoBloque === `${p.clave}:${compBlockId}`}
+                                  onClick={() => quitarResultado(p, Number(compBlockId))}
+                                >
+                                  {quitandoBloque === `${p.clave}:${compBlockId}` ? 'Quitando…' : 'Quitar'}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                       {historialCargando === p.clave ? (
                         <p className="org__hint">Cargando historial...</p>
                       ) : (historialPorClave[p.clave] || []).length === 0 ? (
@@ -3745,7 +3824,7 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
       )}
 
       <CompePlanView compId={comp.id} taskTypeById={taskTypeById} workers={workers || []} canManage={canManage} workerId={workerId} />
-      <CompeParticipantesView compId={comp.id} />
+      <CompeParticipantesView compId={comp.id} blocks={comp.blocks} />
     </div>
   )
 }

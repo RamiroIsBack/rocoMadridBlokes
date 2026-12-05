@@ -1811,6 +1811,18 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/compe/resultado/forzar-dentro-tiempo', array(
         'methods' => 'POST', 'callback' => 'progreso_compe_forzar_dentro_tiempo', 'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 5/12 (Ramiro, compe 7 ya apagada): /compe/resultado exige modo_activo (o is_test) — para
+    // poder quitar un resultado de una compe YA CERRADA (caso Martina Teixeira duplicada) hace
+    // falta un camino aparte, solo socio, desde Organización → Compe → Participantes. Nunca
+    // reapunta ni crea nada, solo quita.
+    register_rest_route('progreso/v1', '/compe/organizacion/quitar-resultado', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_quitar_resultado_organizacion', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    // 5/12 (Ramiro): corregir el nombre de un participante rápido ya creado (caso "hugo horn" →
+    // "Hugo Horn") — solo socio, Organización → Compe → Participantes.
+    register_rest_route('progreso/v1', '/compe/participante-rapido/renombrar', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_renombrar_participante_rapido', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     // 30/11 (Ramiro): estrellas de tablet (profe/recepción) AL BLOQUE, no a una persona — cada
     // toque suma un voto nuevo (nunca un sí/no); deshacer borra ese voto concreto por su id.
     register_rest_route('progreso/v1', '/compe/estrella-tablet', array(
@@ -24643,6 +24655,21 @@ function progreso_compe_estado($request) {
             "SELECT * FROM " . progreso_equip_table('competitions') . " WHERE modo_activo = 1 ORDER BY id DESC LIMIT 1", ARRAY_A
         );
     }
+    // 5/12 (Ramiro, compe 7 ya apagada): sin compe activa, en vez de un callejón sin salida —
+    // si la última compe de verdad (no de prueba) ya se celebró y se apagó, se enseña su
+    // clasificación final (CompeTerminadaView en el frontend) en vez de nada. `terminada` la
+    // distingue de una futura todavía sin empezar (que el frontend sigue resolviendo con
+    // /compe/proxima, sin tocar). Reutiliza TODO lo de abajo (bloques/totales/estrellas) tal
+    // cual — es el mismo bloque de datos, solo cambia cuál $comp se mira.
+    $terminada = false;
+    if (!$comp) {
+        $comp = $wpdb->get_row(
+            "SELECT * FROM " . progreso_equip_table('competitions') . "
+             WHERE is_test = 0 AND modo_activo = 0 AND comp_end_date IS NOT NULL AND comp_end_date < CURDATE()
+             ORDER BY comp_end_date DESC, id DESC LIMIT 1", ARRAY_A
+        );
+        $terminada = (bool) $comp;
+    }
     if (!$comp) return rest_ensure_response(array('success' => true, 'data' => array('activo' => false)));
     $blocks = $wpdb->get_results($wpdb->prepare(
         "SELECT id, number, grade_color, bloke_post_id, subzone, x_pct, y_pct FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $comp['id']
@@ -24687,7 +24714,7 @@ function progreso_compe_estado($request) {
     }
     if (is_multisite()) restore_current_blog();
     return rest_ensure_response(array('success' => true, 'data' => array(
-        'activo' => true, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
+        'activo' => !$terminada, 'terminada' => $terminada, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
         'compDate' => $comp['comp_date'], 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date'],
         'bloques' => array_map(function($b) use ($sala_de, $sala_label, $totales, $estrellas) {
             $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
@@ -24969,6 +24996,114 @@ function progreso_compe_log_resultado($competition_id, $comp_block_id, $particip
         'actor_user_id' => $actor_id, 'actor_nombre' => $actor ? $actor->display_name : '',
         'created_at' => current_time('mysql'),
     ));
+}
+
+// Deshace la finalización de UN bloke para UNA sola persona (nunca blokes_quitar_completions_de_
+// bloke(), que lo quitaría a TODO el que lo tenga puesto, incluida la cuenta buena si esto es un
+// duplicado) — pensado para una cuenta duplicada a la que el apagado de una compe le pasó un top
+// que no era de verdad suyo (5/12, caso Martina Teixeira). Solo borra la fila de ligas
+// (blokes_user_leagues/blokes_league_events) de esa persona si, DESPUÉS de quitar este bloke, no
+// le queda ningún otro completado — su presencia en ligas era por entero de ese top falso, así
+// que se puede quitar sin arriesgar la clasificación de nadie más. Si le queda aunque sea uno, la
+// fila de ligas NO se toca (podría tener puntos de verdad mezclados) — se avisa en la respuesta
+// para revisarlo a mano, nunca se adivina. Llamar siempre ya dentro de switch_to_blog(1).
+function blokes_quitar_completion_de_usuario_si_solo_de_compe($user_id, $post_id) {
+    global $wpdb;
+    $user_id = intval($user_id); $post_id = intval($post_id);
+    $saved = get_user_meta($user_id, '_blokes_completed', true);
+    $completed_ids = is_array($saved) ? array_map('intval', $saved) : array();
+    $resultado = array('tocoLigas' => false, 'quitadoDeLigas' => false, 'quedanOtrosCompletados' => null);
+    if (!in_array($post_id, $completed_ids, true)) return $resultado;
+    $restantes = array_values(array_diff($completed_ids, array($post_id)));
+    update_user_meta($user_id, '_blokes_completed', $restantes);
+    $log = get_user_meta($user_id, '_blokes_completion_log', true);
+    if (is_array($log)) {
+        update_user_meta($user_id, '_blokes_completion_log', array_values(array_filter($log, function($e) use ($post_id) {
+            return intval($e['postId'] ?? 0) !== $post_id;
+        })));
+    }
+    $fa = get_user_meta($user_id, '_blokes_first_ascents', true);
+    if (is_array($fa) && in_array($post_id, array_map('intval', $fa), true)) {
+        update_user_meta($user_id, '_blokes_first_ascents', array_values(array_diff(array_map('intval', $fa), array($post_id))));
+    }
+    $count = max(0, (int) get_post_meta($post_id, '_bloke_completion_count', true) - 1);
+    update_post_meta($post_id, '_bloke_completion_count', $count);
+    $primer_ascenso = get_post_meta($post_id, '_bloke_first_ascent', true);
+    if (is_array($primer_ascenso) && intval($primer_ascenso['user_id'] ?? 0) === $user_id) {
+        delete_post_meta($post_id, '_bloke_first_ascent');
+    }
+    $resultado['tocoLigas'] = true;
+    $resultado['quedanOtrosCompletados'] = count($restantes);
+    if (count($restantes) === 0) {
+        $tenia_liga = $wpdb->get_row($wpdb->prepare("SELECT user_id FROM {$wpdb->prefix}blokes_user_leagues WHERE user_id = %d", $user_id));
+        if ($tenia_liga) {
+            $wpdb->delete($wpdb->prefix . 'blokes_user_leagues', array('user_id' => $user_id), array('%d'));
+            $wpdb->delete($wpdb->prefix . 'blokes_league_events', array('user_id' => $user_id), array('%d'));
+            $resultado['quitadoDeLigas'] = true;
+        }
+    }
+    return $resultado;
+}
+
+// POST /progreso/v1/compe/organizacion/quitar-resultado (5/12, compe 7 ya apagada) — quita el
+// resultado de UN bloque de UN participante, de cualquier compe, activa o no (/compe/resultado
+// exige modo_activo o is_test, este camino es solo para Organización → Compe → Participantes,
+// solo socio). Si era un TOP de un 'user' y la compe YA está apagada, el apagado ya pasó ese top
+// a zona personal/ligas (progreso_equip_set_modo_compe / apagar_compe_auto) — se deshace también,
+// pero SOLO para esta persona (ver blokes_quitar_completion_de_usuario_si_solo_de_compe). Nunca
+// reapunta ni crea nada, solo quita, y queda en comp_resultado_log como cualquier otro cambio.
+function progreso_compe_quitar_resultado_organizacion($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo'));
+    $participante_id = intval($request->get_param('participanteId'));
+    if (!$competition_id || !$comp_block_id || !$participante_tipo || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId, compBlockId, participanteTipo o participanteId.', array('status' => 400));
+    }
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    if (!$existente) return new WP_Error('not_found', 'No hay ningún resultado apuntado ahí para esa persona.', array('status' => 404));
+    $era_top = (bool) intval($existente['top']);
+    $valor_anterior = $era_top ? 'top' : (intval($existente['zona']) ? 'bonus' : '');
+    $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($existente['id'])), array('%d'));
+    progreso_compe_log_resultado($competition_id, $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, '', 'org_quitar');
+
+    $liga = array('tocoLigas' => false, 'quitadoDeLigas' => false, 'quedanOtrosCompletados' => null);
+    if ($era_top && $participante_tipo === 'user') {
+        $comp_row = $wpdb->get_row($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id), ARRAY_A);
+        if ($comp_row && !intval($comp_row['modo_activo'])) {
+            $block = $wpdb->get_row($wpdb->prepare("SELECT bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", $comp_block_id), ARRAY_A);
+            $post_id = $block ? intval($block['bloke_post_id']) : 0;
+            if ($post_id) {
+                $es_multisite = is_multisite();
+                if ($es_multisite) switch_to_blog(1);
+                $liga = blokes_quitar_completion_de_usuario_si_solo_de_compe($participante_id, $post_id);
+                if ($es_multisite) restore_current_blog();
+            }
+        }
+    }
+    return rest_ensure_response(array('success' => true, 'data' => array('quitado' => $valor_anterior, 'liga' => $liga)));
+}
+
+// POST /progreso/v1/compe/participante-rapido/renombrar (5/12) — corregir el nombre de un
+// participante rápido ya creado (caso "hugo horn" → "Hugo Horn"), solo socio. Nunca cambia
+// competitionId ni nada más de la fila, solo el nombre.
+function progreso_compe_renombrar_participante_rapido($request) {
+    global $wpdb;
+    $id = intval($request->get_param('id'));
+    $nombre = sanitize_text_field((string) $request->get_param('nombre'));
+    if (!$id || $nombre === '') return new WP_Error('bad_request', 'Faltan id o nombre.', array('status' => 400));
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id = %d", $id
+    ), ARRAY_A);
+    if (!$existente) return new WP_Error('not_found', 'Participante rápido no encontrado.', array('status' => 404));
+    $wpdb->update(progreso_equip_table('comp_participantes_rapidos'), array('nombre' => $nombre), array('id' => $id), array('%s'), array('%d'));
+    $u = wp_get_current_user();
+    blokes_gestion_log(0, 'renombrar_rapido', array('nombreAntes' => $existente['nombre']), array('nombreDespues' => $nombre, 'por' => $u ? $u->display_name : ''));
+    return rest_ensure_response(array('success' => true, 'data' => array('id' => $id, 'nombre' => $nombre)));
 }
 
 // GET /progreso/v1/compe/participante-historial?competitionId=X&participanteTipo=Y&participanteId=Z
