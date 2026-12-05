@@ -55,6 +55,39 @@ function renderSlide(slide, onImgError) {
   )
 }
 
+// 5/12 (Ramiro, "todo lo que teníamos"): estadísticas vivas de la Colección — auto-refrescada
+// desde el backend (tipo 'mapa_blokes'); ver la nota larga junto a blokes_tele_refrescar_mapa_
+// blokes() en progreso-extension1-1.php sobre por qué esto NO es el mapa con burbujas
+// posicionadas (no hay coordenadas para blokes normales, solo para los de una compe).
+function renderMapaBlokes(stats) {
+  return (
+    <div className="td-content-inner">
+      <p className="td-slide-title">🧗 Los Blokes</p>
+      <div className="td-row">
+        <div className="td-stat"><strong>{stats.total}</strong><span>bloques en la Colección</span></div>
+        <div className="td-stat"><strong>{stats.nuevosSemana}</strong><span>nuevos esta semana</span></div>
+      </div>
+      {stats.masValorado && (
+        <p className="td-slide-text">⭐ Más valorado: <strong>{stats.masValorado.titulo}</strong>{stats.masValorado.sala ? ` · ${stats.masValorado.sala}` : ''}</p>
+      )}
+    </div>
+  )
+}
+
+// Vídeo de un bloke ya hecho (tipo 'video_bloke', el más reciente con vídeo en su galería) —
+// silenciado, en bucle, con el mismo rótulo que pedía la nota (nombre/color/sala/equipador). Si
+// el vídeo falla al cargar, avanza de fase al momento (mismo patrón que el resto de imágenes).
+function renderVideoBloke(video, onError) {
+  const rotulo = [video.color, video.sala, video.equipador ? `equipado por ${video.equipador}` : ''].filter(Boolean).join(' · ')
+  return (
+    <div className="td-content-inner">
+      <video className="td-video" src={video.videoUrl} autoPlay muted loop playsInline onError={onError} />
+      <p className="td-slide-title">{video.titulo}</p>
+      {rotulo && <p className="td-slide-text">{rotulo}</p>}
+    </div>
+  )
+}
+
 // "Esta semana han subido: …" — opción 4 de NOTAS_PARA_CODE_ligas_incentivo.md. Mismo hueco de
 // la rotación que una diapositiva normal. Repartida en páginas de LIGA_POR_PAGINA filas, para
 // no cortarla por abajo si hay más gente de la que cabe (cowork, 14/11 17:25: con 960×540 solo
@@ -239,7 +272,18 @@ export default function CompeDirectoPage() {
     () => slides.filter(s => s.tipo === 'resultados_compe' && s.competitionId),
     [slides]
   )
-  const slidesNormales = useMemo(() => slides.filter(s => s.tipo !== 'resultados_compe'), [slides])
+  // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke tienen su propio render (su
+  // `texto` lleva datos en JSON, no un texto para enseñar tal cual) — 'tecnificacion'/'clases'
+  // en cambio SÍ encajan en el genérico de siempre (título/texto/QR) y se quedan dentro de
+  // slidesNormales sin tocar nada más.
+  const mapaBlokesSlide = useMemo(() => slides.find(s => s.tipo === 'mapa_blokes') || null, [slides])
+  const videoBlokeSlide = useMemo(() => slides.find(s => s.tipo === 'video_bloke') || null, [slides])
+  const statsBlokes = useMemo(() => { try { return mapaBlokesSlide ? JSON.parse(mapaBlokesSlide.texto) : null } catch { return null } }, [mapaBlokesSlide])
+  const videoBloke = useMemo(() => { try { return videoBlokeSlide ? JSON.parse(videoBlokeSlide.texto) : null } catch { return null } }, [videoBlokeSlide])
+  const slidesNormales = useMemo(
+    () => slides.filter(s => !['resultados_compe', 'mapa_blokes', 'video_bloke'].includes(s.tipo)),
+    [slides]
+  )
   const [datosCompePorId, setDatosCompePorId] = useState({})
   useEffect(() => {
     resultadosCompeSlides.forEach(s => {
@@ -276,6 +320,10 @@ export default function CompeDirectoPage() {
       if (ligaSemana.length > 0) fases.push('liga')
       if (temporadaCatsConGente.length > 0) fases.push('temporada')
       if (resultadosCompeDisponibles.length > 0) fases.push('resultadosCompe')
+      // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke, auto-creadas desde el
+      // backend (Supervisión → Tele las gestiona como cualquier otra, marcadas auto).
+      if (statsBlokes) fases.push('mapaBlokes')
+      if (videoBloke) fases.push('videoBloke')
       if (fases.length === 0) return v
       const i = fases.indexOf(v)
       return fases[(i + 1) % fases.length] ?? fases[0]
@@ -291,7 +339,7 @@ export default function CompeDirectoPage() {
     // !!proxima (nunca el objeto suelto): /compe/proxima se repide cada 30 s y da un objeto
     // NUEVO cada vez aunque el contenido sea el mismo — como dependencia directa reiniciaría
     // este intervalo cada 30 s (menos que ROTACION_MS=22 s, pero frágil igual) sin necesidad.
-  }, [!!proxima, slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [!!proxima, slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length, !!statsBlokes, !!videoBloke]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let activo = true
@@ -433,6 +481,8 @@ export default function CompeDirectoPage() {
     const mostrarTemporada = vistaPrecompe === 'temporada' && temporadaCatsConGente.length > 0
     const temporadaCatActual = temporadaCatsConGente[temporadaCatIdx % temporadaCatsConGente.length] || null
     const mostrarResultadosCompe = vistaPrecompe === 'resultadosCompe' && resultadosActual && datosResultadosActual
+    const mostrarMapaBlokes = vistaPrecompe === 'mapaBlokes' && statsBlokes
+    const mostrarVideoBloke = vistaPrecompe === 'videoBloke' && videoBloke
 
     if (err && !proxima) {
       return (
@@ -472,6 +522,18 @@ export default function CompeDirectoPage() {
               bloques={datosResultadosActual.bloques}
               onVueltaCompleta={onVueltaResultadosCompe}
             />
+          </div>
+        </div>
+      )
+    }
+    // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke, igual que resultadosCompe
+    // — se pintan igual haya o no una próxima compe programada.
+    if (mostrarMapaBlokes || mostrarVideoBloke) {
+      return (
+        <div className="td-page" style={pageStyle}>
+          <BotonPantallaCompleta />
+          <div className="td-content">
+            {mostrarMapaBlokes ? renderMapaBlokes(statsBlokes) : renderVideoBloke(videoBloke, avanzarFase)}
           </div>
         </div>
       )

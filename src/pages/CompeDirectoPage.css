@@ -106,6 +106,14 @@
 .td-slide-title { font-size: clamp(1.2rem, 4.6vh, 2.8rem); font-weight: 800; margin: 0; }
 .td-slide-text { font-size: clamp(0.85rem, 2.4vh, 1.5rem); color: #d1d5db; margin: 0; }
 
+/* 5/12: estadísticas de "Los Blokes" (mapa_blokes) — mismas unidades fluidas que el resto. */
+.td-stat { display: flex; flex-direction: column; align-items: center; gap: 0.4vh; }
+.td-stat strong { font-size: clamp(1.8rem, 7vh, 4rem); font-weight: 800; }
+.td-stat span { font-size: clamp(0.7rem, 1.8vh, 1.1rem); color: #9ca3af; }
+
+/* Vídeo de un bloke (video_bloke): mismo tope que .td-img, nunca más alto que el hueco. */
+.td-video { max-height: 50vh; max-width: 80vw; border-radius: 1vh; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+
 /* Cartel / imagen de diapositiva: por alto, nunca por ancho fijo — así nunca empuja el resto
    fuera de la pantalla en una tele baja y ancha. */
 .td-img {

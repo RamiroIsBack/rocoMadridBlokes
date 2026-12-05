@@ -4165,6 +4165,162 @@ function blokes_tele_crear_slide_resultados_compe($competition_id) {
     if ($es_multisite) restore_current_blog();
 }
 
+// 5/12 (Ramiro: "Ramiro quiere que se anuncie todo lo que teníamos") — diapositivas automáticas
+// pendientes de NOTAS_PARA_CODE_tele_roco.md (11/11, "todo lo que ofrecemos... y lo que vayamos
+// creando"). Mismo patrón que resultados_compe: tipo nuevo en wp_blokes_tele_slides, auto=1,
+// se refrescan solas desde progreso_tele_diapositivas() (el propio sondeo de la tele cada 5 min,
+// sin wp_schedule_event — el cron de este multisite ya demostró ser poco fiable con el blog
+// ambiente, ver el fix de "Resultados la compe" más arriba; aquí no hace falta cron porque el
+// endpoint público YA se pide cada 5 min desde la propia tele). Un transient de 5 min evita
+// recalcular las estadísticas de blokes (consulta a blog 1) en cada petición si hay varias teles
+// o pestañas de prueba abiertas a la vez.
+//
+// Alcance deliberadamente recortado (no inventar datos que no existen):
+// - "Mapa con los blokes": no hay coordenadas (x_pct/y_pct) para blokes normales, solo para
+//   comp_blocks de una compe — eso es un mapa CON BURBUJAS POSICIONADAS, dato que nadie ha
+//   introducido nunca para la Colección normal. En su lugar, esta diapositiva enseña los datos
+//   vivos que SÍ existen: total de blokes, nuevos esta semana, el más valorado (de
+//   blokes_hall_of_fame, ya existente). Si se quiere el mapa de verdad con burbujas, hace falta
+//   antes dar de alta esas posiciones en algún sitio — tarea aparte, no inventada aquí.
+// - "Eventos públicos (/eventos)": /eventos (EventosPage.jsx) es una herramienta INTERNA de
+//   gestión de alquileres/SSA (useEventsAccess exige socio/gestión o email en lista) — no hay
+//   ninguna agenda de eventos PÚBLICA en esta instalación de WordPress. No se crea ninguna
+//   diapositiva de "eventos públicos" porque no hay ningún dato público que mostrar — si Ramiro
+//   quiere esto de verdad, hace falta primero un origen de datos público real (p. ej. una página
+//   o tabla de eventos abiertos a clientes), que no existe hoy.
+// - "Clases" y "yoga y demás actividades": la agrupación real por franja/precio/plazas que ya usa
+//   Supervisión → Grupos es un sistema grande (decenas de funciones de tarifas, Wellhub, etc.);
+//   reconstruirlo aquí para la tele sería una pieza aparte, no algo para encajar en esta ronda.
+//   Se deja una diapositiva "paraguas" por cada una (enlaza con QR a la página real de apuntarse),
+//   que ya cumple "que exista una entrada que lo anuncie" — la versión con franja/horario/precio
+//   por clase necesitaría ese trabajo aparte.
+function blokes_tele_calcular_stats_blokes() {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $ids = get_posts(array('post_type' => 'blokes', 'posts_per_page' => -1, 'post_status' => 'publish', 'fields' => 'ids'));
+    $total = count($ids);
+    $hace_una_semana = strtotime('-7 days');
+    $nuevos_semana = 0;
+    foreach ($ids as $post_id) {
+        $fecha = get_post_time('U', true, $post_id);
+        if ($fecha && $fecha >= $hace_una_semana) $nuevos_semana++;
+    }
+    $hof = get_option('blokes_hall_of_fame', array());
+    $top = (is_array($hof) && count($hof)) ? $hof[0] : null;
+    if ($es_multisite) restore_current_blog();
+    return array(
+        'total' => $total, 'nuevosSemana' => $nuevos_semana,
+        'masValorado' => $top ? array(
+            'titulo' => $top['title'] ?? '', 'color' => $top['color'] ?? '', 'sala' => $top['sala'] ?? '',
+            'interacciones' => intval($top['totalInteractions'] ?? 0),
+        ) : null,
+    );
+}
+function blokes_tele_refrescar_mapa_blokes() {
+    if (get_transient('blokes_tele_stats_blokes_fresca')) return;
+    global $wpdb;
+    $stats = blokes_tele_calcular_stats_blokes();
+    set_transient('blokes_tele_stats_blokes_fresca', 1, 5 * 60);
+    if (!$stats['total']) return; // colección vacía: nada que anunciar todavía
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $texto = wp_json_encode($stats);
+    $ya = $wpdb->get_var("SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'mapa_blokes'");
+    if ($ya) $wpdb->update(blokes_tele_slides_table(), array('texto' => $texto), array('id' => intval($ya)));
+    else $wpdb->insert(blokes_tele_slides_table(), array(
+        'titulo' => 'Los Blokes', 'texto' => $texto, 'tipo' => 'mapa_blokes',
+        'auto' => 1, 'activo' => 1, 'duracion_seg' => 12, 'orden' => 1, 'created_at' => current_time('mysql'),
+    ));
+    if ($es_multisite) restore_current_blog();
+}
+
+// Un bloke con vídeo en su galería (bloke_gallery — array de IDs de adjunto, puede mezclar fotos
+// y vídeos, ver blokes_create_with_acf) — el más reciente que tenga uno. Si ninguno tiene vídeo
+// todavía, null (nunca se inventa un vídeo ni se enseña una foto suelta en su lugar — "Ken Burns"
+// de la nota original es para cuando YA hay un bloke elegido sin vídeo propio, no aplica aquí
+// porque esta diapositiva solo se crea cuando sí hay al menos un vídeo real en la Colección).
+function blokes_tele_calcular_video_bloke() {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $ids = get_posts(array('post_type' => 'blokes', 'posts_per_page' => 40, 'post_status' => 'publish', 'orderby' => 'date', 'order' => 'DESC', 'fields' => 'ids'));
+    $resultado = null;
+    foreach ($ids as $post_id) {
+        $galeria = get_field('bloke_gallery', $post_id);
+        if (!is_array($galeria)) continue;
+        foreach ($galeria as $item) {
+            $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+            if (!$att_id || wp_attachment_is_image($att_id)) continue;
+            $resultado = array(
+                'titulo' => get_the_title($post_id), 'videoUrl' => wp_get_attachment_url($att_id),
+                'color' => (string) (get_field('bloke_color', $post_id) ?: ''),
+                'sala' => (string) (get_field('bloke_sala', $post_id) ?: ''),
+                'equipador' => (string) (get_field('bloke_equipador', $post_id) ?: ''),
+            );
+            break;
+        }
+        if ($resultado) break;
+    }
+    if ($es_multisite) restore_current_blog();
+    return $resultado;
+}
+function blokes_tele_refrescar_video_bloke() {
+    if (get_transient('blokes_tele_video_bloke_fresco')) return;
+    global $wpdb;
+    $video = blokes_tele_calcular_video_bloke();
+    set_transient('blokes_tele_video_bloke_fresco', 1, 5 * 60);
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $ya = $wpdb->get_var("SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'video_bloke'");
+    if (!$video) {
+        // Ningún bloke con vídeo todavía — si había una fila de antes, se desactiva (nunca se
+        // borra el histórico sin que nadie lo pida).
+        if ($ya) $wpdb->update(blokes_tele_slides_table(), array('activo' => 0), array('id' => intval($ya)));
+        if ($es_multisite) restore_current_blog();
+        return;
+    }
+    $campos = array(
+        'titulo' => $video['titulo'], 'texto' => wp_json_encode($video), 'tipo' => 'video_bloke',
+        'auto' => 1, 'activo' => 1, 'duracion_seg' => 15, 'orden' => 2,
+    );
+    if ($ya) $wpdb->update(blokes_tele_slides_table(), $campos, array('id' => intval($ya)));
+    else { $campos['created_at'] = current_time('mysql'); $wpdb->insert(blokes_tele_slides_table(), $campos); }
+    if ($es_multisite) restore_current_blog();
+}
+
+// Tecnificación y Clases: contenido estático (enlace real de la cabecera de la app, con QR) — se
+// crean una sola vez si no existen (nunca se tocan después; Eva puede editarlas/desactivarlas
+// como cualquier diapositiva manual sin que esto las vuelva a sobrescribir).
+function blokes_tele_asegurar_slide_estatica($tipo, $titulo, $texto, $qr_url, $orden) {
+    global $wpdb;
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $ya = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = %s", $tipo
+    ));
+    if (!$ya) {
+        $wpdb->insert(blokes_tele_slides_table(), array(
+            'titulo' => $titulo, 'texto' => $texto, 'qr_url' => $qr_url, 'tipo' => $tipo,
+            'auto' => 1, 'activo' => 1, 'duracion_seg' => 12, 'orden' => $orden,
+            'created_at' => current_time('mysql'),
+        ));
+    }
+    if ($es_multisite) restore_current_blog();
+}
+function blokes_tele_refrescar_tecnificacion() {
+    blokes_tele_asegurar_slide_estatica(
+        'tecnificacion', 'Curso de Tecnificación',
+        'Mejora tu técnica de escalada con nuestro curso. Apúntate.',
+        'https://rocomadrid.com/club/tecnificacion/', 10
+    );
+}
+function blokes_tele_refrescar_clases() {
+    blokes_tele_asegurar_slide_estatica(
+        'clases', 'Apúntate a nuestras clases',
+        'Grupos para todos los niveles — adultos, adolescentes y menores. Yoga y más actividades del Club.',
+        'https://rocomadrid.com/club/actividades-para-socios/', 11
+    );
+}
+
 function blokes_tele_slide_fila($r) {
     return array(
         'id' => intval($r['id']), 'titulo' => $r['titulo'], 'imagenUrl' => $r['imagen_url'],
@@ -5403,6 +5559,17 @@ function superadmin_alumnos_sin_telefono_diagnostico($request) {
 // fechas (si tienen), para que la tele del Roco rote entre ellas sin sesión.
 function progreso_tele_diapositivas($request) {
     blokes_tele_ensure_table();
+    // 5/12: diapositivas automáticas de la oferta (NOTAS_PARA_CODE_tele_roco.md, 11/11 05:43) —
+    // se refrescan aquí mismo, en el propio sondeo público que la tele ya hace cada 5 min (sin
+    // wp_schedule_event: el cron de este multisite ya dio un bug de blog ambiente equivocado,
+    // ver blokes_tele_crear_slide_resultados_compe más arriba). Cada una se protege con su
+    // propio transient de 5 min para no recalcular si hay varias teles/pestañas pidiendo a la
+    // vez. Nunca bloquea la respuesta si algo falla dentro (los transients ya evitan reintentos
+    // constantes, y cada función devuelve pronto si no hay nada nuevo que anunciar).
+    blokes_tele_refrescar_tecnificacion();
+    blokes_tele_refrescar_clases();
+    blokes_tele_refrescar_mapa_blokes();
+    blokes_tele_refrescar_video_bloke();
     global $wpdb;
     $rows = $wpdb->get_results(
         "SELECT * FROM " . blokes_tele_slides_table() . "
