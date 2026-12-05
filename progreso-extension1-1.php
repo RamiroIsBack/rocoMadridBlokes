@@ -4079,6 +4079,9 @@ function blokes_tele_ensure_table() {
         duracion_seg tinyint(3) UNSIGNED NOT NULL DEFAULT 12,
         orden        int(10)     NOT NULL DEFAULT 0,
         activo       tinyint(1)  NOT NULL DEFAULT 1,
+        tipo           varchar(30)         NOT NULL DEFAULT 'imagen',
+        competition_id bigint(20) UNSIGNED NULL,
+        auto           tinyint(1)          NOT NULL DEFAULT 0,
         created_at   datetime    NOT NULL,
         PRIMARY KEY (id)
     ) {$charset};");
@@ -4104,6 +4107,44 @@ function blokes_tele_ensure_table() {
         ));
         update_option('blokes_tele_precarga', 1, false);
     }
+
+    // 5/12 (Ramiro): "Resultados Compe RocoMadrid" en el carrusel de la tele para la compe 7,
+    // ya cerrada — una sola vez, mismo patrón que la precarga de arriba. Cualquier compe NUEVA
+    // que se apague a partir de ahora genera la suya sola, sin tocar código (ver
+    // blokes_tele_crear_slide_resultados_compe(), llamada desde progreso_equip_set_modo_compe()
+    // y progreso_equip_apagar_compe_auto()) — esto es solo para la que ya se apagó antes de
+    // que existiera ese aviso.
+    if (!get_option('blokes_tele_resultados_compe7')) {
+        blokes_tele_crear_slide_resultados_compe(7);
+        update_option('blokes_tele_resultados_compe7', 1, false);
+    }
+}
+
+// Crea (si no existe ya — idempotente, nunca duplica) la diapositiva "Resultados <nombre>" del
+// carrusel de la tele para una compe ya cerrada. Tipo especial 'resultados_compe': sin imagen/
+// texto/QR — CompeDirectoPage la pinta aparte con CompeClasificacionLive (una vuelta completa:
+// Masculina, Femenina, Infantil y Mapa, igual que en directo, con "Clasificación final" en vez
+// de la cuenta atrás). fecha_fin por defecto 31/12/2026 (decisión de Ramiro, 5/12) — Eva puede
+// cambiarla, desactivarla o borrarla desde Supervisión → Tele como cualquier otra diapositiva.
+function blokes_tele_crear_slide_resultados_compe($competition_id) {
+    global $wpdb;
+    blokes_tele_ensure_table();
+    $competition_id = intval($competition_id);
+    if (!$competition_id) return;
+    $ya = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'resultados_compe' AND competition_id = %d", $competition_id
+    ));
+    if ($ya) return;
+    $comp = $wpdb->get_row($wpdb->prepare(
+        "SELECT name FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id
+    ), ARRAY_A);
+    $nombre = $comp ? $comp['name'] : 'la compe';
+    $wpdb->insert(blokes_tele_slides_table(), array(
+        'titulo' => 'Resultados ' . $nombre, 'texto' => '', 'tipo' => 'resultados_compe',
+        'competition_id' => $competition_id, 'auto' => 1, 'activo' => 1,
+        'fecha_fin' => '2026-12-31', 'duracion_seg' => 12, 'orden' => 0,
+        'created_at' => current_time('mysql'),
+    ));
 }
 
 function blokes_tele_slide_fila($r) {
@@ -4112,6 +4153,9 @@ function blokes_tele_slide_fila($r) {
         'texto' => $r['texto'], 'qrUrl' => $r['qr_url'],
         'fechaInicio' => $r['fecha_inicio'], 'fechaFin' => $r['fecha_fin'],
         'duracionSeg' => intval($r['duracion_seg']), 'orden' => intval($r['orden']), 'activo' => (bool) $r['activo'],
+        'tipo' => $r['tipo'] ?: 'imagen',
+        'competitionId' => isset($r['competition_id']) && $r['competition_id'] !== null ? intval($r['competition_id']) : null,
+        'auto' => (bool) ($r['auto'] ?? 0),
     );
 }
 
@@ -24557,6 +24601,10 @@ function progreso_equip_set_modo_compe($request) {
         // 5/12 (Ramiro): tareas de equipación de esta compe, sin hacer, dejan de arrastrarse
         // semana tras semana — ver progreso_equip_cerrar_tareas_de_competicion().
         progreso_equip_cerrar_tareas_de_competicion($id);
+        // 5/12 (Ramiro): "al apagar una compe, su bloque Resultados entra solo en la tele" —
+        // misma idea que la de arriba, otro helper llamado desde los dos sitios donde se apaga
+        // una compe (aquí y progreso_equip_apagar_compe_auto()).
+        blokes_tele_crear_slide_resultados_compe($id);
     }
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => $activo ? 1 : 0), array('id' => $id), array('%d'), array('%d'));
@@ -24612,6 +24660,9 @@ function progreso_equip_apagar_compe_auto($comp) {
     if ($es_multisite) restore_current_blog();
     // 5/12 (Ramiro): mismo cierre de tareas de equipación que la rama manual de arriba.
     progreso_equip_cerrar_tareas_de_competicion($id);
+    // 5/12 (Ramiro): mismo bloque "Resultados" en la tele que la rama manual de arriba — este
+    // es el camino que de verdad corrió para la compe 7 (apagado automático a las 23:59).
+    blokes_tele_crear_slide_resultados_compe($id);
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
 
@@ -25963,13 +26014,17 @@ function progreso_compe_clasificacion($request) {
     $sala_de = array(1 => 'entrada', 2 => 'entrada', 3 => 'sala_grande', 4 => 'sala_grande', 5 => 'sala_grande', 6 => 'sala_grande', 7 => 'sala_grande', 8 => 'cueva');
     $sala_label = array('entrada' => 'Entrada', 'sala_grande' => 'Sala Grande', 'cueva' => 'Cueva');
     $bloques_raw = $wpdb->get_results($wpdb->prepare(
-        "SELECT id, number, grade_color, bloke_post_id, subzone FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $competition_id
+        "SELECT id, number, grade_color, bloke_post_id, subzone, x_pct, y_pct FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $competition_id
     ), ARRAY_A);
     $tops_por_bloque = array();
+    // 5/12 (Ramiro): también bonus por bloque — hace falta para la pestaña Mapa del bloque
+    // "Resultados" de la tele (carrusel sin compe activa), mismo criterio que /compe/estado
+    // (zona=1 y top=0 — un top ya implica zona=1, nunca se cuenta dos veces).
+    $bonus_por_bloque = array();
     foreach ($filas as $f) {
-        if (!intval($f['top'])) continue;
         $bid = intval($f['comp_block_id']);
-        $tops_por_bloque[$bid] = ($tops_por_bloque[$bid] ?? 0) + 1;
+        if (intval($f['top'])) $tops_por_bloque[$bid] = ($tops_por_bloque[$bid] ?? 0) + 1;
+        elseif (intval($f['zona'])) $bonus_por_bloque[$bid] = ($bonus_por_bloque[$bid] ?? 0) + 1;
     }
     // 30/11 (Ramiro): votos de tablet (comp_estrellas_tablet, este blog) — se suman a las
     // estrellas de cada usuario más abajo, antes del switch_to_blog(1) como el resto de aquí.
@@ -26178,10 +26233,30 @@ function progreso_compe_clasificacion($request) {
 
     if ($es_multisite) restore_current_blog();
 
+    // 5/12 (Ramiro): "Resultados <compe>" en el carrusel de la tele sin compe activa — mismo
+    // formato que ya usa /compe/estado (compBlockId/numero/color/subzona/xPct/yPct/tops/bonus/
+    // starCount) para que CompeClasificacionLive pinte la pestaña Mapa igual que en directo,
+    // pero self-contained por competitionId (no solo la última compe, como /compe/estado).
+    $bloques_out = array_map(function($b) use ($sala_de, $sala_label, $tops_por_bloque, $bonus_por_bloque, $estrellas_bloque) {
+        $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
+        $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
+        return array(
+            'compBlockId' => intval($b['id']), 'blokePostId' => intval($b['bloke_post_id']),
+            'numero' => intval($b['number']), 'color' => $b['grade_color'],
+            'subzona' => $subzona, 'sala' => $sala ? $sala_label[$sala] : null,
+            'xPct' => $b['x_pct'] !== null ? floatval($b['x_pct']) : null,
+            'yPct' => $b['y_pct'] !== null ? floatval($b['y_pct']) : null,
+            'tops' => $tops_por_bloque[intval($b['id'])] ?? 0,
+            'bonus' => $bonus_por_bloque[intval($b['id'])] ?? 0,
+            'starCount' => $estrellas_bloque[intval($b['id'])] ?? 0,
+        );
+    }, $bloques_raw);
+
     return rest_ensure_response(array('success' => true, 'data' => array(
         'categorias' => $categorias_out,
         'ultimosValidados' => $ultimos_validados,
         'bloquesValorados' => $bloques_valorados,
+        'bloques' => $bloques_out,
     )));
 }
 

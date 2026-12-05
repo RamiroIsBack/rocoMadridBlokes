@@ -224,20 +224,59 @@ export default function CompeDirectoPage() {
   // desde el "onError" del cartel (saltar de fase ya mismo si la imagen no carga, en vez de
   // esperar los 22 s completos con el hueco roto en pantalla).
   const temporadaCatsConGente = (temporada?.categorias || []).filter(c => (c.clasificacion || []).length > 0)
-  const avanzarFase = () => {
+  // 5/12 (Ramiro): "Resultados <compe>" — un anuncio más del carrusel (tipo 'resultados_compe',
+  // gestionado en Supervisión → Tele), pero NO dura ROTACION_MS como el resto: tiene que dar una
+  // vuelta completa a su propia rotación interna (Masculina, Femenina, Infantil y Mapa, con la
+  // misma duración por página que en directo) antes de ceder el turno — ver onVueltaResultadosCompe
+  // más abajo y el "force" de avanzarFase. Nunca entra en la lista de 'slide' normal (no tiene
+  // imagen/texto/QR, lo pinta aparte CompeClasificacionLive).
+  const resultadosCompeSlides = slides.filter(s => s.tipo === 'resultados_compe' && s.competitionId)
+  const slidesNormales = slides.filter(s => s.tipo !== 'resultados_compe')
+  const [datosCompePorId, setDatosCompePorId] = useState({})
+  useEffect(() => {
+    resultadosCompeSlides.forEach(s => {
+      if (datosCompePorId[s.competitionId]) return
+      fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/clasificacion?competitionId=${s.competitionId}`)
+        .then(r => r.json())
+        .then(j => { if (j?.data) setDatosCompePorId(prev => ({ ...prev, [s.competitionId]: j.data })) })
+        .catch(() => {})
+    })
+  }, [slides]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Solo entran en la rotación las que ya tienen datos Y algo que enseñar (alguien clasificado o
+  // el mapa con bloques colocados) — una compe cerrada sin ningún resultado nunca se quedaría
+  // "atascada" en una vuelta que no puede completar (sin categorías ni Mapa, la rotación interna
+  // de CompeClasificacionLive no arranca y onVueltaCompleta nunca llegaría a llamarse).
+  const resultadosCompeDisponibles = resultadosCompeSlides.filter(s => {
+    const d = datosCompePorId[s.competitionId]
+    if (!d) return false
+    return (d.categorias || []).some(c => (c.clasificacion || []).length > 0) || (d.bloques || []).some(b => b.xPct != null)
+  })
+  const [resultadosIdx, setResultadosIdx] = useState(0)
+  const resultadosActual = resultadosCompeDisponibles[resultadosIdx % resultadosCompeDisponibles.length] || null
+  const datosResultadosActual = resultadosActual ? datosCompePorId[resultadosActual.competitionId] : null
+
+  const avanzarFase = (force = false) => {
     setVistaPrecompe(v => {
+      // Mientras se ve "Resultados", el reloj de fuera (ROTACION_MS) no la interrumpe a medio
+      // dar la vuelta — solo avanza cuando onVueltaResultadosCompe la fuerza de verdad.
+      if (v === 'resultadosCompe' && !force) return v
       const fases = ['cuenta', 'mapa']
-      if (slides.length > 0) fases.push('slide')
+      if (slidesNormales.length > 0) fases.push('slide')
       if (ligaSemana.length > 0) fases.push('liga')
       if (temporadaCatsConGente.length > 0) fases.push('temporada')
+      if (resultadosCompeDisponibles.length > 0) fases.push('resultadosCompe')
       const i = fases.indexOf(v)
       return fases[(i + 1) % fases.length] ?? 'cuenta'
     })
   }
+  const onVueltaResultadosCompe = () => {
+    setResultadosIdx(i => (resultadosCompeDisponibles.length ? (i + 1) % resultadosCompeDisponibles.length : 0))
+    avanzarFase(true)
+  }
   useEffect(() => {
-    const id = setInterval(avanzarFase, ROTACION_MS)
+    const id = setInterval(() => avanzarFase(), ROTACION_MS)
     return () => clearInterval(id)
-  }, [slides.length, ligaSemana.length, temporadaCatsConGente.length])
+  }, [slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length])
 
   useEffect(() => {
     let activo = true
@@ -286,13 +325,13 @@ export default function CompeDirectoPage() {
     return () => { activo = false; clearInterval(id) }
   }, [])
 
-  const avanzarSlide = () => setSlideIndex(i => (slides.length ? (i + 1) % slides.length : 0))
+  const avanzarSlide = () => setSlideIndex(i => (slidesNormales.length ? (i + 1) % slidesNormales.length : 0))
   useEffect(() => {
-    if (slides.length < 2) return
-    const dur = (slides[slideIndex]?.duracionSeg || 12) * 1000
+    if (slidesNormales.length < 2) return
+    const dur = (slidesNormales[slideIndex]?.duracionSeg || 12) * 1000
     const id = setTimeout(avanzarSlide, dur)
     return () => clearTimeout(id)
-  }, [slides, slideIndex])
+  }, [slidesNormales, slideIndex])
 
   // Si "han subido" no cabe entera (más de LIGA_POR_PAGINA), se reparte en varias páginas que
   // van rotando solas mientras la fase "liga" esté en pantalla — nunca se corta por abajo.
@@ -372,12 +411,13 @@ export default function CompeDirectoPage() {
     const cuentaProxima = proxima ? cuentaAtras(proxima.compDate, proxima.compEndDate) : null
     const bloquesColocados = (proxima?.bloques || []).filter(b => b.xPct != null)
     const mostrarMapa = vistaPrecompe === 'mapa' && bloquesColocados.length > 0
-    const mostrarSlide = vistaPrecompe === 'slide' && slides.length > 0
-    const slideActual = slides[slideIndex] || null
+    const mostrarSlide = vistaPrecompe === 'slide' && slidesNormales.length > 0
+    const slideActual = slidesNormales[slideIndex] || null
     const mostrarLiga = vistaPrecompe === 'liga' && ligaSemana.length > 0
     const ligaPaginaActual = ligaPaginas[ligaPageIdx % ligaPaginas.length] || []
     const mostrarTemporada = vistaPrecompe === 'temporada' && temporadaCatsConGente.length > 0
     const temporadaCatActual = temporadaCatsConGente[temporadaCatIdx % temporadaCatsConGente.length] || null
+    const mostrarResultadosCompe = vistaPrecompe === 'resultadosCompe' && resultadosActual && datosResultadosActual
 
     if (err && !proxima) {
       return (
@@ -392,11 +432,40 @@ export default function CompeDirectoPage() {
         </div>
       )
     }
+    // 5/12 (Ramiro): "Resultados <compe>" — se pinta igual haya o no una próxima compe
+    // programada, así que va ANTES de la bifurcación proxima/!proxima de abajo. Mismo
+    // esqueleto (header + CompeClasificacionLive) que la compe en directo, pero con
+    // "Clasificación final" en vez de la cuenta atrás — misma duración por página (PAGE_MS en
+    // CompeClasificacionLive) y mismas medidas fluidas, incluida 960×540.
+    if (mostrarResultadosCompe) {
+      return (
+        <div className="td-page" style={pageStyle}>
+          <BotonPantallaCompleta />
+          <header className="td-live-header">
+            <div className="td-live-header-left">
+              <Logo className="td-logo" />
+              <h1 className="td-live-title">{resultadosActual.titulo}</h1>
+            </div>
+            <div className="td-live-header-right">
+              <div className="td-muted">Clasificación final</div>
+            </div>
+          </header>
+          <div className="td-live-body-wrap">
+            <CompeClasificacionLive
+              clasif={datosResultadosActual}
+              totalBloques={(datosResultadosActual.bloques || []).length}
+              bloques={datosResultadosActual.bloques}
+              onVueltaCompleta={onVueltaResultadosCompe}
+            />
+          </div>
+        </div>
+      )
+    }
     if (!proxima) {
       // Tele del Roco: sin compe en marcha ni programada, rota las diapositivas de
       // Superadmin → Tele (cartel, promociones, Instala Blokes...) en vez de quedarse en un
       // mensaje muerto.
-      const slide = slides[slideIndex] || null
+      const slide = slidesNormales[slideIndex] || null
       return (
         <div className="td-page" style={pageStyle}>
           <BotonPantallaCompleta />

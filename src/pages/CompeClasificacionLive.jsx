@@ -126,7 +126,11 @@ function filasVisibles(orden, filasPorPagina, pagina) {
 // 23/11 06:50: el puesto ya viene del backend en cada fila (`p.puesto`) — con empates que
 // comparten puesto, la posición en el array (i) ya no es lo mismo que el puesto real.
 
-export default function CompeClasificacionLive({ clasif, totalBloques, bloques }) {
+// 5/12 (Ramiro): "Resultados <compe>" en el carrusel de la tele — este mismo componente, pero
+// para una compe ya cerrada, dentro del bloque de anuncios. `onVueltaCompleta` (opcional, nunca
+// se pasa en directo — nada cambia ahí) avisa cuando se ha dado una vuelta completa a todas las
+// categorías + el Mapa, para que quien lo use pueda pasar al siguiente anuncio del carrusel.
+export default function CompeClasificacionLive({ clasif, totalBloques, bloques, onVueltaCompleta }) {
   const stageRef = useRef(null)
   const listRef = useRef(null)
   const tabsRef = useRef(null)
@@ -204,6 +208,8 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques }
         const sigCat = st.cats[sigIdx]
         if (sigCat) st.pagina[sigCat.id] = 1
         showCat(sigIdx, true)
+        // 5/12: vuelta completa — de la última categoría (o del Mapa) de vuelta a la primera.
+        if (sigIdx === 0 && onVueltaCompleta) onVueltaCompleta()
       }
       startRot()
     }, PAGE_MS)

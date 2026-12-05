@@ -158,8 +158,14 @@ export default function TeleSection() {
       {slides?.map(s => (
         <div key={s.id} className={`tele-row-item${!s.activo ? ' tele-row-item--inactiva' : ''}`}>
           <div className="tele-row-item__info">
+            {/* 5/12 (Ramiro): al apagar una compe, su "Resultados" entra solo aquí (auto) — se
+                gestiona como cualquier otra (activo/orden/fecha fin), solo se distingue con esta
+                etiqueta para que se sepa de dónde salió. */}
+            {s.tipo === 'resultados_compe' && <span className="tele-muted">🏆 </span>}
             <strong>{s.titulo}</strong>{!s.activo && <span className="tele-muted"> (desactivada)</span>}
-            <span className="tele-muted"> · {s.duracionSeg}s · orden {s.orden}</span>
+            {s.auto && <span className="tele-muted"> (auto)</span>}
+            {s.tipo !== 'resultados_compe' && <span className="tele-muted"> · {s.duracionSeg}s</span>}
+            <span className="tele-muted"> · orden {s.orden}</span>
             {(s.fechaInicio || s.fechaFin) && (
               <span className="tele-muted"> · {s.fechaInicio || '—'} a {s.fechaFin || 'sin fin'}</span>
             )}
