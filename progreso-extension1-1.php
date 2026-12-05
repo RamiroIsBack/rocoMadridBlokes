@@ -1771,6 +1771,13 @@ add_action('rest_api_init', function() {
     // de un tirón resultados/categorías/rápidos de UNA compe, sin tocar los bloques/mapa/fotos.
     // Mismo nivel de permiso que encender/apagar el modo compe (solo un socio, acción que no se
     // puede deshacer).
+    // 5/12 (Ramiro): cierre RETROACTIVO de las tareas de equipación de una compe que ya se apagó
+    // ANTES de este arreglo (p. ej. la compe 7) — a partir de ahora apagar el modo compe ya lo
+    // hace solo (progreso_equip_cerrar_tareas_de_competicion), esto es solo para ponerse al día
+    // con lo que quedó colgando de antes.
+    register_rest_route('progreso/v1', '/equipacion/competitions/(?P<id>\d+)/cerrar-tareas', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_cerrar_tareas_de_competicion_endpoint', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('progreso/v1', '/equipacion/competitions/(?P<id>\d+)/participantes', array(
         'methods' => 'DELETE', 'callback' => 'progreso_equip_competition_vaciar_participantes', 'permission_callback' => function() { return blokes_es_socio(); },
     ));
@@ -20918,6 +20925,9 @@ function progreso_equip_task_type_fila($r) {
         'preferredDay' => $r['preferred_day'] ?: null,
         'subzone' => $r['subzone'] !== null ? intval($r['subzone']) : null,
         'durationMin' => $r['duration_min'] !== null ? intval($r['duration_min']) : null,
+        // 5/12 (Ramiro): zona de la rotación semanal a la que está atado este tipo (null =
+        // cualquiera) — distinto de subzone (1-8 dentro de una semana ya asignada).
+        'zonaId' => isset($r['zona_id']) && $r['zona_id'] !== null ? intval($r['zona_id']) : null,
         'recurring' => (bool) $r['recurring'],
         'active' => (bool) ($r['active'] ?? 1),
         // Pauta de quién suele hacer esta tarea, en orden de preferencia (ids de trabajador) —
@@ -20948,6 +20958,7 @@ function progreso_equip_create_task_type($request) {
     $max_sort = (int) $wpdb->get_var("SELECT MAX(sort_order) FROM {$table}");
     $subzone = $request->get_param('subzone');
     $duration = $request->get_param('durationMin');
+    $zona_id = $request->get_param('zonaId');
     $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
@@ -20956,8 +20967,9 @@ function progreso_equip_create_task_type($request) {
         'preferred_day' => sanitize_text_field((string) $request->get_param('preferredDay')),
         'subzone' => ($subzone !== null && $subzone !== '') ? intval($subzone) : null,
         'duration_min' => ($duration !== null && $duration !== '') ? intval($duration) : null,
+        'zona_id' => ($zona_id !== null && $zona_id !== '') ? intval($zona_id) : null,
         'recurring' => 1, 'active' => 1, 'sort_order' => $max_sort + 1,
-    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d'));
+    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d'));
     return rest_ensure_response(array('success' => true, 'id' => $id));
 }
 
@@ -20979,6 +20991,10 @@ function progreso_equip_update_task_type($request) {
     if ($request->get_param('durationMin') !== null) {
         $dm = $request->get_param('durationMin');
         $upd['duration_min'] = ($dm === '' ? null : intval($dm)); $fmt[] = '%d';
+    }
+    if ($request->get_param('zonaId') !== null) {
+        $zi = $request->get_param('zonaId');
+        $upd['zona_id'] = ($zi === '' ? null : intval($zi)); $fmt[] = '%d';
     }
     if ($request->get_param('leadOnly') !== null) { $upd['lead_only'] = $request->get_param('leadOnly') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('preferredWorkers') !== null) {
@@ -21292,7 +21308,12 @@ function progreso_equip_ensure_tables() {
     // el resultado como dentro de ventana para la clasificación, aunque no lo esté de verdad.
     // Solo un socio puede ponerla (progreso_compe_forzar_dentro_tiempo), y queda en el historial
     // de cambios (comp_resultado_log) como cualquier otro cambio.
-    $version = '23';
+    // v24 (5/12, Ramiro): task_types.zona_id — atar un tipo de tarea a una zona de la rotación
+    // semanal (p. ej. "Revisar arañas" solo en la semana de la Cueva), distinto de `subzone`
+    // (1-8, dentro de una semana ya asignada). progreso_equip_create_week() (paso 3) solo
+    // propone el tipo solo cuando la zona de esa semana coincide; null = como hasta ahora, en
+    // cualquier zona.
+    $version = '24';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -21545,6 +21566,7 @@ function progreso_equip_ensure_tables() {
         active            tinyint(1)   NOT NULL DEFAULT 1,
         sort_order        tinyint(3)   NOT NULL DEFAULT 0,
         preferred_workers varchar(100) NOT NULL DEFAULT '',
+        zona_id           tinyint(3)   NULL,
         PRIMARY KEY (id)
     ) {$charset};");
 
@@ -22681,6 +22703,11 @@ function progreso_equip_create_week($request) {
     $due_types = array();
     foreach ($task_types as $type) {
         if (empty($type['recurring'])) continue; // tarea de proyecto puntual (compe): nunca se propone sola
+        // 5/12 (Ramiro): tarea atada a una zona de la rotación (p. ej. "Revisar arañas" solo en
+        // la semana de la Cueva) — si el tipo tiene zonaId puesto, solo se propone sola cuando
+        // la zona de ESTA semana ($zona_sugerida_id, calculada más arriba) es esa misma; nunca
+        // afecta a lo que ya viene arrastrado (eso sigue cubriendo su semana da igual la zona).
+        if ($type['zonaId'] !== null && $type['zonaId'] !== $zona_sugerida_id) continue;
         if (isset($rolled_type_ids[$type['id']])) continue;
         $weeks_n = max(1, intval($type['periodicityWeeks']));
         if ($weeks_n <= 1) { $due_types[] = $type; continue; }
@@ -24308,6 +24335,47 @@ function progreso_equip_competition_vaciar_participantes($request) {
     )));
 }
 
+// 5/12 (Ramiro): al apagar una compe (a mano o sola al pasar compEndDate), sus tareas de
+// equipación (tasks.competition_id = X, las que generó progreso_equip_competition_generate_plan,
+// recurring=0) que todavía no se hicieron dejan de tener sentido — la compe ya terminó, nadie va
+// a "tocar bloques de la compe" la semana que viene. Sin esto, progreso_equip_create_week()
+// (paso 2, arrastre) y progreso_equip_sweep_overdue_into_current_week() las siguen recogiendo
+// semana tras semana para siempre, coladas junto con las tareas normales — mismo patrón que
+// progreso_equip_cerrar_arrastradas(): nunca se borran, se marcan 'descartada' siguiendo toda la
+// cadena de moved_to_task_id (puede haber ya varias generaciones de arrastre).
+function progreso_equip_cerrar_tareas_de_competicion($competition_id) {
+    global $wpdb;
+    $tasks_table = progreso_equip_table('tasks');
+    $raices = $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM {$tasks_table} WHERE competition_id = %d AND done = 0 AND status != 'descartada'", $competition_id
+    ));
+    if (!$raices) return 0;
+    $vistos = array();
+    $pendientes = $raices;
+    while ($pendientes) {
+        $id = intval(array_shift($pendientes));
+        if (isset($vistos[$id])) continue;
+        $vistos[$id] = true;
+        $siguiente = $wpdb->get_var($wpdb->prepare("SELECT moved_to_task_id FROM {$tasks_table} WHERE id = %d", $id));
+        if ($siguiente) $pendientes[] = intval($siguiente);
+    }
+    $ids = array_keys($vistos);
+    $ph = implode(',', array_fill(0, count($ids), '%d'));
+    $wpdb->query($wpdb->prepare("UPDATE {$tasks_table} SET status = 'descartada' WHERE id IN ($ph)", ...$ids));
+    return count($ids);
+}
+
+// POST /equipacion/competitions/{id}/cerrar-tareas — mismo cierre de arriba, pero llamable a
+// mano para una compe que ya se apagó ANTES de que apagar lo hiciera solo (p. ej. la compe 7).
+function progreso_equip_cerrar_tareas_de_competicion_endpoint($request) {
+    $id = intval($request['id']);
+    global $wpdb;
+    $comp = $wpdb->get_var($wpdb->prepare("SELECT id FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id));
+    if (!$comp) return new WP_Error('not_found', 'Competición no encontrada.', array('status' => 404));
+    $cerradas = progreso_equip_cerrar_tareas_de_competicion($id);
+    return rest_ensure_response(array('success' => true, 'data' => array('competitionId' => $id, 'tareasCerradas' => $cerradas)));
+}
+
 function progreso_equip_set_modo_compe($request) {
     if (!blokes_es_socio()) return new WP_Error('forbidden', 'Solo un socio puede encender o apagar el modo compe.', array('status' => 403));
     global $wpdb;
@@ -24450,6 +24518,9 @@ function progreso_equip_set_modo_compe($request) {
             }
         }
         if ($es_multisite) restore_current_blog();
+        // 5/12 (Ramiro): tareas de equipación de esta compe, sin hacer, dejan de arrastrarse
+        // semana tras semana — ver progreso_equip_cerrar_tareas_de_competicion().
+        progreso_equip_cerrar_tareas_de_competicion($id);
     }
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => $activo ? 1 : 0), array('id' => $id), array('%d'), array('%d'));
@@ -24503,6 +24574,8 @@ function progreso_equip_apagar_compe_auto($comp) {
         }
     }
     if ($es_multisite) restore_current_blog();
+    // 5/12 (Ramiro): mismo cierre de tareas de equipación que la rama manual de arriba.
+    progreso_equip_cerrar_tareas_de_competicion($id);
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
 

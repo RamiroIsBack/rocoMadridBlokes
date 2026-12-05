@@ -2154,6 +2154,10 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
   const [editing, setEditing] = useState(null) // id del tipo que se está editando entero
   const [editForm, setEditForm] = useState(null)
   const [showCreate, setShowCreate] = useState(false)
+  // 5/12 (Ramiro): atar un tipo de tarea a una zona de la rotación semanal (p. ej. "Revisar
+  // arañas" solo en la semana de la Cueva) — lista propia, el resto de Normas no la necesitaba.
+  const [zonas, setZonas] = useState([])
+  useEffect(() => { api('GET', '/equipacion/zonas').then(r => setZonas(r.data?.zonas || [])).catch(() => {}) }, [])
 
   const reloadAll = useCallback(() => {
     if (!canManage) return
@@ -2168,7 +2172,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
     setEditForm({
       name: t.name, description: t.description || '', periodicityWeeks: t.periodicityWeeks ?? 1,
       preferredDay: t.preferredDay || '', subzone: t.subzone ?? '', durationMin: t.durationMin ?? '',
-      leadOnly: !!t.leadOnly, preferredWorkers: t.preferredWorkers || [],
+      leadOnly: !!t.leadOnly, preferredWorkers: t.preferredWorkers || [], zonaId: t.zonaId ?? '',
     })
   }
   const save = async id => {
@@ -2203,12 +2207,12 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           {types.filter(t => t.active !== false).map(t => (
             <li key={t.id} className="org__task">
               {editing === t.id ? (
-                <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
+                <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} zonas={zonas} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
               ) : (
                 <>
                   <span className="org__task-name">{t.name}</span>
                   {t.description && <span className="org__task-params">{t.description}</span>}
-                  <span className="org__task-params">cada {t.periodicityWeeks ?? 1} semana(s){t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}{t.durationMin ? ` · ${t.durationMin} min` : ''}{t.leadOnly ? ' · siempre al responsable' : ''}</span>
+                  <span className="org__task-params">cada {t.periodicityWeeks ?? 1} semana(s){t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}{t.durationMin ? ` · ${t.durationMin} min` : ''}{t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}</span>
                   {t.preferredWorkers?.length > 0 && (
                     <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
                   )}
@@ -2244,7 +2248,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
         )}
         {canManage && !showCreate && <button className="org__add-btn" onClick={() => setShowCreate(true)}>+ Nueva tarea</button>}
         {canManage && showCreate && (
-          <CreateTaskTypeForm config={config} onDone={() => { setShowCreate(false); onConfigChanged(); reloadAll() }} onCancel={() => setShowCreate(false)} />
+          <CreateTaskTypeForm config={config} zonas={zonas} onDone={() => { setShowCreate(false); onConfigChanged(); reloadAll() }} onCancel={() => setShowCreate(false)} />
         )}
       </section>
       <section className="org__section">
@@ -2274,7 +2278,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
   )
 }
 
-function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) {
+function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCancel }) {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
   const toggleWorker = id => set('preferredWorkers', (form.preferredWorkers || []).includes(id)
     ? form.preferredWorkers.filter(x => x !== id) : [...(form.preferredWorkers || []), id])
@@ -2295,6 +2299,15 @@ function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) 
         <select value={form.subzone} onChange={e => set('subzone', e.target.value)}>
           <option value="">Sin asignar</option>
           {config.subzones.map(s => <option key={s} value={s}>#{s}</option>)}
+        </select>
+      </div>
+      {/* 5/12 (Ramiro): zona de la ROTACIÓN semanal (Pasillo/Salón izq./Salón der./Cueva) —
+          distinta de la subzona de arriba. Con esto puesto, la tarea solo se propone sola en la
+          semana cuya zona coincida; "Cualquiera" = como hasta ahora. */}
+      <div className="org__add-row"><label>Solo en la semana de esta zona (opcional)</label>
+        <select value={form.zonaId} onChange={e => set('zonaId', e.target.value)}>
+          <option value="">Cualquiera</option>
+          {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
         </select>
       </div>
       <div className="org__add-row"><label>Duración estimada (min)</label><input type="number" min="0" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} /></div>
@@ -2324,8 +2337,8 @@ function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) 
   )
 }
 
-function CreateTaskTypeForm({ config, onDone, onCancel }) {
-  const [form, setForm] = useState({ name: '', description: '', periodicityWeeks: 1, preferredDay: '', subzone: '', durationMin: '', leadOnly: false })
+function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
+  const [form, setForm] = useState({ name: '', description: '', periodicityWeeks: 1, preferredDay: '', subzone: '', durationMin: '', leadOnly: false, zonaId: '' })
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
@@ -2354,6 +2367,12 @@ function CreateTaskTypeForm({ config, onDone, onCancel }) {
         <select value={form.subzone} onChange={e => set('subzone', e.target.value)}>
           <option value="">Sin asignar</option>
           {config.subzones.map(s => <option key={s} value={s}>#{s}</option>)}
+        </select>
+      </div>
+      <div className="org__add-row"><label>Solo en la semana de esta zona (opcional)</label>
+        <select value={form.zonaId} onChange={e => set('zonaId', e.target.value)}>
+          <option value="">Cualquiera</option>
+          {(zonas || []).map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
         </select>
       </div>
       <div className="org__add-row"><label>Duración estimada (min)</label><input type="number" min="0" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} /></div>
