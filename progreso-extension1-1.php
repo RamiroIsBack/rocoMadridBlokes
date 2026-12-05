@@ -4126,9 +4126,13 @@ function blokes_tele_ensure_table() {
 // Masculina, Femenina, Infantil y Mapa, igual que en directo, con "Clasificación final" en vez
 // de la cuenta atrás). fecha_fin por defecto 31/12/2026 (decisión de Ramiro, 5/12) — Eva puede
 // cambiarla, desactivarla o borrarla desde Supervisión → Tele como cualquier otra diapositiva.
+// OJO: nunca llama a blokes_tele_ensure_table() aquí dentro — esta función se llama DESDE
+// blokes_tele_ensure_table() (el alta retroactiva de la compe 7), así que eso sería recursión
+// infinita (bug real, probado en vivo: /tele/diapositivas se quedaba colgada). Los otros dos
+// sitios que llaman a esta función (progreso_equip_set_modo_compe/apagar_compe_auto) se aseguran
+// la tabla ellos mismos, justo antes de llamar.
 function blokes_tele_crear_slide_resultados_compe($competition_id) {
     global $wpdb;
-    blokes_tele_ensure_table();
     $competition_id = intval($competition_id);
     if (!$competition_id) return;
     $ya = $wpdb->get_var($wpdb->prepare(
@@ -24604,6 +24608,7 @@ function progreso_equip_set_modo_compe($request) {
         // 5/12 (Ramiro): "al apagar una compe, su bloque Resultados entra solo en la tele" —
         // misma idea que la de arriba, otro helper llamado desde los dos sitios donde se apaga
         // una compe (aquí y progreso_equip_apagar_compe_auto()).
+        blokes_tele_ensure_table();
         blokes_tele_crear_slide_resultados_compe($id);
     }
 
@@ -24662,6 +24667,7 @@ function progreso_equip_apagar_compe_auto($comp) {
     progreso_equip_cerrar_tareas_de_competicion($id);
     // 5/12 (Ramiro): mismo bloque "Resultados" en la tele que la rama manual de arriba — este
     // es el camino que de verdad corrió para la compe 7 (apagado automático a las 23:59).
+    blokes_tele_ensure_table();
     blokes_tele_crear_slide_resultados_compe($id);
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
