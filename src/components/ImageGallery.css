@@ -79,20 +79,24 @@
     pointer-events: none;
 }
 
-/* Zoom hint overlay */
+/* Zoom hint — 6/12 (Ramiro, captura real): antes era una capa oscura CUBRIENDO toda la imagen/
+   vídeo (inset:0 + fondo negro al 50%), que en vídeo se veía como si bloqueara el hover y lo
+   oscureciera entero. Ahora es solo una etiqueta pequeña en la esquina superior (misma altura
+   que el badge "NUEVO", lado contrario) — nunca tapa ni oscurece la imagen/vídeo de debajo.
+   pointer-events: none (ya estaba) para que nunca corte el hover de la tarjeta. */
 .gallery__zoom-hint {
     position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    top: 8px;
+    right: 8px;
+    left: auto;
+    bottom: auto;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(0, 0, 0, 0.5);
     opacity: 0;
     transition: opacity 0.3s ease;
     pointer-events: none;
+    z-index: 5;
 }
 
 .gallery__image-container:hover .gallery__zoom-hint,
@@ -101,11 +105,12 @@
 }
 
 .gallery__zoom-hint span {
-    background: rgba(0, 0, 0, 0.7);
-    padding: 8px 16px;
-    border-radius: 20px;
+    background: rgba(0, 0, 0, 0.65);
+    padding: 3px 9px;
+    border-radius: 12px;
     color: white;
-    font-size: 14px;
+    font-size: 11px;
+    white-space: nowrap;
 }
 
 /* Carousel controls */
