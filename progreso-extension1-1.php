@@ -319,10 +319,36 @@ add_action('template_redirect', function() {
     $app_dir = trailingslashit(ABSPATH) . $slug . '/';
     $app_url = trailingslashit(home_url($slug));
 
-    $css_files = glob($app_dir . 'assets/*.css');
-    $js_files  = glob($app_dir . 'assets/*.js');
-    $css_url   = $css_files ? $app_url . 'assets/' . basename($css_files[0]) : '';
-    $js_url    = $js_files  ? $app_url . 'assets/' . basename($js_files[0])  : '';
+    // 6/12 (URGENTE, caída en producción): antes se cogía "el primer .js/.css que encuentre
+    // glob() en assets/" — con varios chunks sueltos en la carpeta (ffmpeg-core, mp4-muxer...)
+    // el orden de glob() no es fiable y podía servir un chunk que NO es la entrada real de la
+    // app. Ahora se lee el propio dist/index.html (lo que Vite marcó como entrada real al
+    // compilar) y se usa ESE nombre de archivo. Solo si index.html faltara o no se pudiera leer,
+    // se cae al glob() de antes pero ordenado por fecha de modificación (el más reciente), como
+    // red de seguridad, nunca como camino principal.
+    $css_url = '';
+    $js_url  = '';
+    $index_html = @file_get_contents($app_dir . 'index.html');
+    if ($index_html && preg_match('/<script[^>]+type=["\']module["\'][^>]*\ssrc=["\']([^"\']+)["\']/i', $index_html, $m)) {
+        $js_url = $app_url . 'assets/' . basename($m[1]);
+    }
+    if ($index_html && preg_match('/<link[^>]+rel=["\']stylesheet["\'][^>]+href=["\']([^"\']+\.css)["\']/i', $index_html, $m)) {
+        $css_url = $app_url . 'assets/' . basename($m[1]);
+    }
+    if (!$js_url) {
+        $js_files = glob($app_dir . 'assets/*.js');
+        if ($js_files) {
+            usort($js_files, function($a, $b) { return filemtime($b) - filemtime($a); });
+            $js_url = $app_url . 'assets/' . basename($js_files[0]);
+        }
+    }
+    if (!$css_url) {
+        $css_files = glob($app_dir . 'assets/*.css');
+        if ($css_files) {
+            usort($css_files, function($a, $b) { return filemtime($b) - filemtime($a); });
+            $css_url = $app_url . 'assets/' . basename($css_files[0]);
+        }
+    }
 
     header('Content-Type: text/html; charset=UTF-8');
     ?><!DOCTYPE html>
