@@ -158,15 +158,18 @@
 .event-card__fa-popover {
     position: fixed;
     z-index: 9999;
-    max-width: 190px;
+    max-width: calc(100vw - 16px);
     background: #0f1a0f;
     color: #86efac;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.02em;
-    padding: 6px 10px;
+    padding: 5px 9px;
     border-radius: 4px;
     text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     box-shadow: 0 0 6px rgba(134, 239, 172, 0.5), 0 0 14px rgba(134, 239, 172, 0.2);
     pointer-events: none;
     user-select: none;
