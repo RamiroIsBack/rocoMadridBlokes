@@ -140,6 +140,14 @@
    que nunca se desincroniza del dibujo (ver comentario largo en CompeMapaFinal, CompePage.jsx) —
    funciona igual en móvil vertical/horizontal, tablet y ordenador sin media queries. */
 .compe-mapa-final { display: flex; flex-direction: column; gap: 20px; align-items: center; }
+.compe-mapa-final__selector {
+  display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.9rem;
+  color: var(--color-text-secondary);
+}
+.compe-mapa-final__selector select {
+  padding: 6px 10px; border-radius: 6px; border: 1px solid var(--color-border);
+  background: var(--color-surface); color: var(--color-text-primary); font-weight: 600;
+}
 .compe-mapa-final__frame { position: relative; width: min(600px, 100%); margin: 0 auto; }
 .compe-mapa-final__img { display: block; width: 100%; height: auto; border-radius: 8px; }
 .compe-mapa-final__bloque {

@@ -48,6 +48,12 @@ function fechaRangoCompe(compDate, compEndDate) {
   const fin = new Date(`${compEndDate}T00:00:00`).toLocaleDateString('es-ES', opts)
   return `${ini} – ${fin}`
 }
+// 6/12: fecha corta para el selector de compes del Mapa final — "7 dic." en vez de la fecha
+// larga que ya usa fechaRangoCompe (pensada para un rango, no para una sola fecha en un <option>).
+function fechaCortaCompe(fecha) {
+  if (!fecha) return ''
+  return new Date(`${fecha}T00:00:00`).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })
+}
 function cuentaAtrasCompe(compDate, compEndDate) {
   const ahora = new Date()
   const inicio = new Date(`${compDate}T00:00:00`)
@@ -128,7 +134,11 @@ const CATEGORIA_TABS_FINAL = [
 // pestañas como las de la tele (Masculina/Femenina/Infantil/Mapa) pero que NO rotan solas: cada
 // uno se queda en la que toque. Mismo endpoint público que ya usa la tele (/compe/clasificacion),
 // nunca depende de sesión.
-function CompeTerminadaView({ estado, onVolverTemporada }) {
+// 6/12 (Ramiro): el botón "Clasificación de temporada" se quita de aquí — con esta vista ya se
+// ve la clasificación final con pestañas, el botón (que llevaba a OTRA vista entera,
+// CompeTemporadaView) solo confundía. Sigue existiendo en los otros 3 sitios donde SÍ hace
+// falta (compe activa / próxima / sin sesión — ninguno tiene ya una vista final que lo sustituya).
+function CompeTerminadaView({ estado }) {
   const [tab, setTab] = useState('masculina')
   const [clasif, setClasif] = useState(null)
   const [error, setError] = useState(null)
@@ -138,13 +148,28 @@ function CompeTerminadaView({ estado, onVolverTemporada }) {
       .catch(e => setError(e.message))
   }, [estado.competitionId])
 
+  // 6/12 (Ramiro, "preparar para cuando haya varias compes"): columna "Acumulado" — suma de
+  // puntos de TODAS las compes de la temporada, mismo dato (y mismo endpoint) que ya usa
+  // CompeTemporadaView/la tele (/compe/clasificacion-temporada) — se pide aparte, en paralelo,
+  // nunca bloquea la tabla de ESTA compe si tarda o falla. "pruebas" (nombre+fecha de cada
+  // compe real) se reutiliza también para el selector de la pestaña Mapa, de aquí abajo.
+  const [temporada, setTemporada] = useState(null)
+  useEffect(() => {
+    api('GET', '/compe/clasificacion-temporada')
+      .then(r => setTemporada(r.data))
+      .catch(() => {}) // la columna/selector simplemente no aparecen si esto falla
+  }, [])
+  const acumuladoPorClave = {}
+  ;(temporada?.categorias || []).forEach(cat => {
+    (cat.clasificacion || []).forEach(f => { acumuladoPorClave[f.clave] = f.total })
+  })
+
   const catActual = clasif?.categorias?.find(c => c.id === tab)
 
   return (
     <div className="compe-page">
       <h1>{estado.nombre}</h1>
       <p className="compe-page__muted">Clasificación final — la compe ya ha terminado.</p>
-      <button type="button" className="compe-page__tele-link" onClick={onVolverTemporada}>🏅 Clasificación de temporada</button>
       <div className="compe-tabs">
         {CATEGORIA_TABS_FINAL.map(t => (
           <button key={t.id} className={`compe-tab${tab === t.id ? ' compe-tab--activo' : ''}`} onClick={() => setTab(t.id)}>{t.label}</button>
@@ -156,11 +181,12 @@ function CompeTerminadaView({ estado, onVolverTemporada }) {
         catActual && catActual.clasificacion.length > 0 ? (
           <div className="compe-temporada-scroll">
             <table className="compe-temporada-tabla">
-              <thead><tr><th>#</th><th>Nombre</th><th>Puntos</th></tr></thead>
+              <thead><tr><th>#</th><th>Nombre</th><th>Puntos</th><th>Acumulado</th></tr></thead>
               <tbody>
                 {catActual.clasificacion.map(f => (
                   <tr key={f.clave}>
                     <td>{f.puesto}</td><td>{f.nombreMostrar}</td><td><strong>{f.puntos}</strong></td>
+                    <td>{acumuladoPorClave[f.clave] ?? f.puntos}</td>
                   </tr>
                 ))}
               </tbody>
@@ -170,7 +196,7 @@ function CompeTerminadaView({ estado, onVolverTemporada }) {
           <p className="compe-page__muted">Nadie en esta categoría.</p>
         )
       )}
-      {tab === 'mapa' && <CompeMapaFinal bloques={estado.bloques || []} />}
+      {tab === 'mapa' && <CompeMapaFinal pruebas={temporada?.pruebas || []} competitionIdInicial={estado.competitionId} />}
     </div>
   )
 }
@@ -181,11 +207,45 @@ function CompeTerminadaView({ estado, onVolverTemporada }) {
 // fijo) el envoltorio es sencillamente del ancho real de la imagen (`width: min(600px, 100%)`,
 // la imagen al 100% de ESE envoltorio) y las burbujas se colocan en % sobre él — nunca se puede
 // desincronizar del dibujo porque es literalmente su caja, en cualquier ancho de pantalla.
-function CompeMapaFinal({ bloques }) {
-  const totalBloques = bloques.length
-  const conPosicion = bloques.filter(b => b.xPct != null && b.yPct != null)
+// 6/12 (Ramiro, "preparar para cuando haya varias compes"): ya no recibe los bloques listos
+// (antes venían de estado.bloques, que /compe/estado solo da de LA MÁS RECIENTE) — ahora pide
+// los suyos por competitionId, como cualquier otra pieza de esta ronda que ya trabaja "self-
+// contained" (ver /compe/clasificacion, que ya los da por competitionId desde el 5/12). El
+// selector usa "pruebas" (nombre+fecha de cada compe real, mismo dato que ya pedía la tabla de
+// puntos de aquí arriba) — con la más reciente preseleccionada (estado.competitionId, que
+// /compe/estado ya resuelve así).
+function CompeMapaFinal({ pruebas, competitionIdInicial }) {
+  const [competitionId, setCompetitionId] = useState(competitionIdInicial)
+  const [bloques, setBloques] = useState(null)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    if (!competitionId) return
+    setBloques(null)
+    api('GET', `/compe/clasificacion?competitionId=${competitionId}`)
+      .then(r => setBloques(r.data?.bloques || []))
+      .catch(e => setError(e.message))
+  }, [competitionId])
+
+  const totalBloques = (bloques || []).length
+  const conPosicion = (bloques || []).filter(b => b.xPct != null && b.yPct != null)
+  // Preseleccionada la más reciente = la última de "pruebas" (viene ordenado por fecha ASC
+  // desde el backend) — el desplegable solo aparece si hubo más de una compe real.
+  const opciones = (pruebas || []).slice().reverse()
+
   return (
     <div className="compe-mapa-final">
+      {opciones.length > 1 && (
+        <label className="compe-mapa-final__selector">
+          Compe
+          <select value={competitionId || ''} onChange={e => setCompetitionId(Number(e.target.value))}>
+            {opciones.map(p => (
+              <option key={p.id} value={p.id}>{p.nombre} — {fechaCortaCompe(p.fecha)}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {error && <p className="compe-page__error">{error}</p>}
+      {!bloques && !error && <p className="compe-page__muted">Cargando…</p>}
       {conPosicion.length > 0 && (
         <div className="compe-mapa-final__frame">
           <img src={mapaEquipacion} alt="Mapa del rocódromo" className="compe-mapa-final__img" />
@@ -203,7 +263,7 @@ function CompeMapaFinal({ bloques }) {
         </div>
       )}
       <div className="compe-mapa-final__fichas">
-        {bloques.map(b => {
+        {(bloques || []).map(b => {
           const color = colorPorNumeroBloque(b.numero, totalBloques)
           return (
             <div key={b.compBlockId} className="compe-mapa-final__ficha">
@@ -337,7 +397,7 @@ export default function CompePage() {
     // atrás de la "próxima"), si el servidor dice que fue una compe de verdad ya terminada
     // (estado.terminada), se ve su clasificación final de entrada, sin tocar ningún botón.
     if (estado?.terminada) {
-      return <CompeTerminadaView estado={estado} onVolverTemporada={() => setMostrarTemporada(true)} />
+      return <CompeTerminadaView estado={estado} />
     }
     return (
       <div className="compe-page">

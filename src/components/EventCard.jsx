@@ -75,6 +75,11 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
   const [faPopoverPos, setFaPopoverPos] = useState(null)
   const faBadgeRef = useRef(null)
 
+  // 6/12 (Ramiro): preview de vídeo al pasar el ratón por CUALQUIER parte de la tarjeta, no
+  // solo por encima de la imagen — el hover vive aquí (la tarjeta entera) y baja como prop
+  // hasta CardVideo dentro de ImageGallery.jsx.
+  const [cardHover, setCardHover] = useState(false)
+
   const loadCompleters = () => {
     if (fetchedRef.current || loadingCompleters) return
     fetchedRef.current = true
@@ -149,8 +154,8 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
   const starActive = myRating === 'star_1' || myRating === 'star_2' || myRating === 'star_3' || myRating === 'skull'
 
   return (
-    <article className="event-card">
-      <ImageGallery images={images} title={title} />
+    <article className="event-card" onMouseEnter={() => setCardHover(true)} onMouseLeave={() => setCardHover(false)}>
+      <ImageGallery images={images} title={title} cardHover={cardHover} />
       <div className="event-card__done-anchor">
         <div className="event-card__rating-wrap">
           {RATING_ICONS.map(icon => {

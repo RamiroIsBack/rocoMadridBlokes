@@ -31,7 +31,7 @@ function esDispositivoTactil() {
 // durante el scroll (móvil/tablet, umbral 0,6). Nunca se reproduce solo con "reducir
 // movimiento" o ahorro de datos — en reposo. Tocar/hacer clic sigue abriendo el lightbox de
 // siempre con sonido; esto es solo el preview silencioso de la propia tarjeta.
-function CardVideo({ src, className, alt }) {
+function CardVideo({ src, className, alt, cardHover }) {
   const videoRef = useRef(null)
   const wrapRef = useRef(null)
   const [centrada, setCentrada] = useState(false)
@@ -48,6 +48,8 @@ function CardVideo({ src, className, alt }) {
     return () => obs.disconnect()
   }, [])
 
+  // Móvil/tablet: autoplay automático al centrarse en el scroll — esto SÍ lo frena "reducir
+  // movimiento"/ahorro de datos, tal cual estaba.
   useEffect(() => {
     const v = videoRef.current
     if (!v || !centrada || prefiereSinReproduccionAuto()) return
@@ -56,27 +58,31 @@ function CardVideo({ src, className, alt }) {
     return () => { if (v) { v.pause(); v.currentTime = 0 } }
   }, [centrada])
 
+  // 6/12 (Ramiro): hover de ordenador en CUALQUIER parte de la tarjeta (prop `cardHover`, la
+  // pone EventCard al pasar el ratón por toda la tarjeta, no solo por encima de la imagen) — es
+  // una acción explícita del usuario, así que "reducir movimiento" NO la frena (esa preferencia
+  // solo frena el autoplay automático del móvil, arriba). Sigue sin reaccionar en táctil (ahí
+  // ya manda el centrado por scroll).
+  useEffect(() => {
+    if (esDispositivoTactil()) return
+    const v = videoRef.current
+    if (!v) return
+    if (cardHover) {
+      pararOtrosVideos(v)
+      v.play().catch(() => { /* noop */ })
+    } else {
+      v.pause()
+      v.currentTime = 0
+    }
+  }, [cardHover])
+
   const onTimeUpdate = () => {
     const v = videoRef.current
     if (v && v.currentTime >= 10) v.currentTime = 0
   }
-  const onMouseEnter = () => {
-    if (esDispositivoTactil() || prefiereSinReproduccionAuto()) return
-    const v = videoRef.current
-    if (!v) return
-    pararOtrosVideos(v)
-    v.play().catch(() => { /* noop */ })
-  }
-  const onMouseLeave = () => {
-    if (esDispositivoTactil()) return
-    const v = videoRef.current
-    if (!v) return
-    v.pause()
-    v.currentTime = 0
-  }
 
   return (
-    <div ref={wrapRef} className="gallery__video-wrap" onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave}>
+    <div ref={wrapRef} className="gallery__video-wrap">
       <video
         ref={videoRef}
         src={`${src}#t=0.1`}
@@ -98,9 +104,9 @@ function CardVideo({ src, className, alt }) {
  * Clicking opens a lightbox with larger image and navigation.
  * Supports touch swipe for navigation on mobile.
  *
- * @param {{ images: Array<{url: string, isVideo?: boolean} | string>, title: string }} props
+ * @param {{ images: Array<{url: string, isVideo?: boolean} | string>, title: string, cardHover?: boolean }} props
  */
-export default function ImageGallery({ images, title }) {
+export default function ImageGallery({ images, title, cardHover }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isHovering, setIsHovering] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
@@ -221,7 +227,7 @@ export default function ImageGallery({ images, title }) {
           onMouseLeave={() => setIsHovering(false)}
         >
           {isVideo ? (
-            <CardVideo src={singleMedia.url} className="gallery__image" alt={`Vídeo del problema: ${title}`} />
+            <CardVideo src={singleMedia.url} className="gallery__image" alt={`Vídeo del problema: ${title}`} cardHover={cardHover} />
           ) : (
             <img
               src={singleMedia.url}
@@ -290,7 +296,7 @@ export default function ImageGallery({ images, title }) {
           onClick={() => { if (!didSwipe.current) openLightbox() }}
         >
           {isCurrentVideo ? (
-            <CardVideo src={currentMedia.url} className="gallery__image" alt={`Vídeo ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`} />
+            <CardVideo src={currentMedia.url} className="gallery__image" alt={`Vídeo ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`} cardHover={cardHover} />
           ) : (
             <img
               src={currentMedia.url}
