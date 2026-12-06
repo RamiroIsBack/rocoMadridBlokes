@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation } from 'react-router-dom'
 import MainPage from './pages/MainPage'
-import AdminApp from './admin/AdminApp'
+import BlokeManagerPage from './admin/BlokeManagerPage'
 import StatsPage from './pages/StatsPage'
 import TareasIndexPage from './pages/TareasIndexPage'
 import OrganizacionPage from './pages/OrganizacionPage'
@@ -534,7 +534,7 @@ export default function App() {
             </Route>
             <Route path="/mis-blokes" element={<Navigate to="/progreso/yo" replace />} />
             <Route path="/tareas" element={<TareasIndexPage />}>
-              <Route path="crear-bloke" element={<AdminApp />} />
+              <Route path="crear-bloke" element={<BlokeManagerPage />} />
               <Route path="organizacion" element={<OrganizacionPage />} />
               <Route path="estadisticas" element={<StatsPage />} />
             </Route>

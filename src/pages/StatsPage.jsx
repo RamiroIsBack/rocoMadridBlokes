@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect } from 'react'
-import { useWordPressPosts, deleteBloke, getAuthHeader, getAdminHeaders } from '../hooks/useWordPressPosts'
+import { Link } from 'react-router-dom'
+import { useWordPressPosts, deleteBloke, getAdminHeaders } from '../hooks/useWordPressPosts'
 import AdminLogin from '../admin/AdminLogin'
-import ImageUploader from '../admin/ImageUploader'
 import EventCard from '../components/EventCard'
 import './StatsPage.css'
 
@@ -43,7 +43,6 @@ export default function StatsPage() {
     sortOrder: 'desc'
   })
   const [deleteConfirm, setDeleteConfirm] = useState(null)
-  const [editingBloke, setEditingBloke] = useState(null)
   const [previewBloke, setPreviewBloke] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
   const [showMoreFilters, setShowMoreFilters] = useState(false)
@@ -340,86 +339,6 @@ export default function StatsPage() {
     setDeleteConfirm(null)
   }
 
-  // Handle edit button click
-  const handleEditClick = (card) => {
-    setEditingBloke({
-      postId: card.postId,
-      title: card.title,
-      description: card.description,
-      color: card.color,
-      sala: card.sala,
-      subsala: card.subsala,
-      tipo: card.tipo,
-      grado: card.grado,
-      category: card.category,
-      colorPresa: card.colorPresa || '',
-      equipador: card.equipador || 'alvaro',
-      images: card.images || []
-    })
-  }
-
-  const removeEditImage = (idx) => {
-    setEditingBloke(prev => ({
-      ...prev,
-      images: prev.images.filter((_, i) => i !== idx)
-    }))
-  }
-
-  const handleEditCancel = () => {
-    setEditingBloke(null)
-  }
-
-  const handleEditSave = async () => {
-    if (!editingBloke) return
-
-    setIsDeleting(true) // Reuse loading state
-    try {
-      // Use custom endpoint for update to handle ACF fields properly
-      // Bug (2/12, mismo arreglo que BlokeForm.jsx al crear): featured = la primera IMAGEN de
-      // la lista, nunca el primer archivo — si el primero era un vídeo, WordPress lo rechazaba
-      // como imagen destacada en silencio y se quedaba huérfano, fuera de la galería.
-      const imgs = editingBloke.images || []
-      const primeraImagen = imgs.find(img => !img.isVideo)
-      const featuredId = primeraImagen ? primeraImagen.id : null
-      const galleryIds = imgs.filter(img => img.id !== featuredId).map(img => img.id).filter(Boolean)
-      const response = await fetch(`${import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'}/wp-json/blokes/v1/update-acf/${editingBloke.postId}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAdminHeaders()
-        },
-        body: JSON.stringify({
-          title: editingBloke.title,
-          content: editingBloke.description,
-          featured_media: featuredId,
-          acf: {
-            bloke_color: editingBloke.color,
-            bloke_sala: editingBloke.sala,
-            bloke_subsala: editingBloke.subsala,
-            bloke_tipo: editingBloke.tipo,
-            bloke_grado: editingBloke.grado,
-            bloke_colorPresa: editingBloke.colorPresa,
-            bloke_category: editingBloke.category,
-            bloke_equipador: editingBloke.equipador,
-            bloke_gallery: galleryIds
-          }
-        })
-      })
-      
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.message || 'Error al actualizar el bloke')
-      }
-      
-      setEditingBloke(null)
-      if (refresh) refresh()
-    } catch (err) {
-      alert('Error al actualizar el bloke: ' + err.message)
-    } finally {
-      setIsDeleting(false)
-    }
-  }
-  
   return (
     <div className="stats-page">
       <div className="stats-page__header">
@@ -671,6 +590,9 @@ export default function StatsPage() {
         <div className="stats-page__table">
           <div className="stats-table__header">
             <h2>Blokes ({filteredBlokes.length})</h2>
+            {/* 6/12 (Ramiro): editar un bloke se movió a Crear/Editar Bloke (pestaña Editar) —
+                aquí solo queda retirar y previsualizar. */}
+            <Link to="/tareas/crear-bloke" className="stats-filters__toggle">✏️ Editar un bloke →</Link>
             <button className="stats-filters__toggle" onClick={() => setShowMoreColumns(v => !v)}>
               {showMoreColumns ? 'Ver menos columnas ▲' : 'Ver más columnas ▼'}
             </button>
@@ -707,13 +629,6 @@ export default function StatsPage() {
                   return (
                   <tr key={card.id} className={isOld ? 'stats-table__row--old' : ''}>
                     <td>
-                      <button
-                        className="stats-table__edit-btn"
-                        onClick={() => handleEditClick(card)}
-                        title="Editar bloke"
-                      >
-                        ✏️
-                      </button>
                       <button
                         className="stats-table__delete-btn"
                         onClick={() => handleDeleteClick(card)}
@@ -924,187 +839,6 @@ export default function StatsPage() {
         </div>
       )}
 
-      {/* Edit Bloke Modal */}
-      {editingBloke && (
-        <div className="stats-modal-overlay" onClick={handleEditCancel}>
-          <div className="stats-modal stats-modal--edit" onClick={(e) => e.stopPropagation()}>
-            <h3>Editar bloke</h3>
-            <div className="stats-edit-form">
-              <div className="stats-edit-field">
-                <label>Título</label>
-                <input 
-                  type="text" 
-                  value={editingBloke.title} 
-                  onChange={(e) => setEditingBloke({...editingBloke, title: e.target.value})}
-                  maxLength={40}
-                />
-              </div>
-              <div className="stats-edit-field">
-                <label>Descripción</label>
-                <textarea 
-                  value={editingBloke.description || ''} 
-                  onChange={(e) => setEditingBloke({...editingBloke, description: e.target.value})}
-                  maxLength={300}
-                />
-              </div>
-              <div className="stats-edit-row">
-                <div className="stats-edit-field">
-                  <label>Sala</label>
-                  <select 
-                    value={editingBloke.sala} 
-                    onChange={(e) => setEditingBloke({...editingBloke, sala: e.target.value})}
-                  >
-                    <option value="entrada">Entrada</option>
-                    <option value="sala_grande">Sala Grande</option>
-                    <option value="cueva">Cueva</option>
-                  </select>
-                </div>
-                <div className="stats-edit-field">
-                  <label>Subsala</label>
-                  <input 
-                    type="text" 
-                    value={editingBloke.subsala} 
-                    onChange={(e) => setEditingBloke({...editingBloke, subsala: e.target.value})}
-                  />
-                </div>
-              </div>
-              <div className="stats-edit-row">
-                <div className="stats-edit-field">
-                  <label>Tipo</label>
-                  <select 
-                    value={editingBloke.tipo} 
-                    onChange={(e) => setEditingBloke({...editingBloke, tipo: e.target.value})}
-                  >
-                    <option value="intro">INTRO</option>
-                    <option value="trave">TRAVE</option>
-                    <option value="bloke">BLOKE</option>
-                  </select>
-                </div>
-                <div className="stats-edit-field">
-                  <label>Grado</label>
-                  <select 
-                    value={editingBloke.grado} 
-                    onChange={(e) => setEditingBloke({...editingBloke, grado: e.target.value})}
-                  >
-                    <option value="suave">Suave</option>
-                    <option value="medio">Medio</option>
-                    <option value="duro">Duro</option>
-                  </select>
-                </div>
-              </div>
-              <div className="stats-edit-field">
-                <label>Categoría</label>
-                <select
-                  value={editingBloke.category || ''}
-                  onChange={(e) => setEditingBloke({...editingBloke, category: e.target.value})}
-                >
-                  <option value="FUERZA">Fuerza</option>
-                  <option value="TECNICA">Técnica</option>
-                  <option value="DINAMICO">Dinámico</option>
-                </select>
-              </div>
-              <div className="stats-edit-field">
-                <label>Equipador</label>
-                <select
-                  value={editingBloke.equipador || 'alvaro'}
-                  onChange={(e) => setEditingBloke({...editingBloke, equipador: e.target.value})}
-                >
-                  <option value="alvaro">Alvaro</option>
-                  <option value="sigurd">Sigurd</option>
-                  <option value="sara">Sara</option>
-                  <option value="lucia">Lucia</option>
-                  <option value="ana">Ana</option>
-                  <option value="javi">Javi</option>
-                  <option value="ramiro">Ramiro</option>
-                  <option value="edu">Edu</option>
-                  <option value="invitado">Invitado</option>
-                </select>
-              </div>
-              <div className="stats-edit-field">
-                <label>Color</label>
-                <select
-                  value={editingBloke.color}
-                  onChange={(e) => setEditingBloke({...editingBloke, color: e.target.value})}
-                >
-                  <option value="green">Verde</option>
-                  <option value="blue">Azul</option>
-                  <option value="yellow">Amarillo</option>
-                  <option value="red">Rojo</option>
-                  <option value="black">Negro</option>
-                  <option value="blanco">Trave</option>
-                </select>
-              </div>
-              <div className="stats-edit-field">
-                <label>Imágenes ({(editingBloke.images || []).length}/3)</label>
-                <div className="stats-edit-images">
-                  {(editingBloke.images || []).map((img, idx) => (
-                    <div key={idx} className="stats-edit-image-item">
-                      <img src={img.url} alt={`Imagen ${idx + 1}`} />
-                      {idx === 0 && <span className="stats-edit-image-badge">Destacada</span>}
-                      <button
-                        type="button"
-                        className="stats-edit-image-remove"
-                        onClick={() => removeEditImage(idx)}
-                        title="Eliminar imagen"
-                      >×</button>
-                    </div>
-                  ))}
-                </div>
-                {(editingBloke.images || []).length < 3 && (
-                  <ImageUploader
-                    onImagesUploaded={(newImgs) => {
-                      setEditingBloke(prev => ({
-                        ...prev,
-                        images: [...(prev.images || []), ...newImgs].slice(0, 3)
-                      }))
-                    }}
-                    maxImages={3 - (editingBloke.images || []).length}
-                  />
-                )}
-              </div>
-
-              <div className="stats-edit-field">
-                <label>Color de Presas</label>
-                <select 
-                  value={editingBloke.colorPresa || ''} 
-                  onChange={(e) => setEditingBloke({...editingBloke, colorPresa: e.target.value})}
-                >
-                  <option value="">Selecciona un color</option>
-                  <option value="presas_azules">Presas Azules</option>
-                  <option value="presas_blancas">Presas Blancas</option>
-                  <option value="presas_negras">Presas Negras</option>
-                  <option value="presas_rojas">Presas Rojas</option>
-                  <option value="presas_amarillas">Presas Amarillas</option>
-                  <option value="presas_verdes">Presas Verdes</option>
-                  <option value="presas_moradas">Presas Moradas</option>
-                  <option value="presas_rosas">Presas Rosas</option>
-                  <option value="presas_grises">Presas Grises</option>
-                  <option value="presas_turquesa">Presas Turquesa</option>
-                  <option value="presas_amarillo_fluor">Presas Amarillo Fluor</option>
-                  <option value="presas_naranja">Presas Naranja</option>
-                  <option value="presas_color_raro">Presas Color Raro</option>
-                </select>
-              </div>
-            </div>
-            <div className="stats-modal__actions">
-              <button 
-                className="stats-modal__cancel"
-                onClick={handleEditCancel}
-                disabled={isDeleting}
-              >
-                Cancelar
-              </button>
-              <button 
-                className="stats-modal__confirm"
-                onClick={handleEditSave}
-                disabled={isDeleting}
-              >
-                {isDeleting ? 'Guardando...' : 'Guardar cambios'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

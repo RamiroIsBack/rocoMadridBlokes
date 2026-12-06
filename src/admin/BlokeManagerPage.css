@@ -1,0 +1,150 @@
+.bloke-manager {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 20px;
+}
+
+.bloke-manager__tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.bloke-manager__tab {
+    padding: 10px 18px;
+    border: none;
+    background: none;
+    color: var(--color-text-secondary);
+    font-weight: 700;
+    font-size: 1rem;
+    cursor: pointer;
+    border-bottom: 3px solid transparent;
+}
+
+.bloke-manager__tab--activo {
+    color: var(--color-text-primary);
+    border-bottom-color: #667eea;
+}
+
+.bloke-manager__recien-creado {
+    margin-top: 16px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--state-ok) 16%, transparent);
+    color: var(--state-ok);
+}
+
+.bloke-manager__abrir-editar {
+    border: none;
+    background: none;
+    color: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 0;
+}
+
+.bloke-manager__editar {
+    display: grid;
+    grid-template-columns: minmax(240px, 320px) 1fr;
+    gap: 24px;
+}
+
+@media (max-width: 760px) {
+    .bloke-manager__editar {
+        grid-template-columns: 1fr;
+    }
+}
+
+.bloke-manager__picker {
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    padding: 14px;
+    max-height: 80vh;
+    overflow-y: auto;
+}
+
+.bloke-manager__filtros {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.bloke-manager__filtros label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+}
+
+.bloke-manager__filtros select {
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+}
+
+.bloke-manager__reset {
+    align-self: flex-start;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    cursor: pointer;
+    font-size: 0.8rem;
+}
+
+.bloke-manager__hint {
+    color: var(--color-text-secondary);
+    font-size: 0.9rem;
+}
+
+.bloke-manager__lista {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.bloke-manager__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: none;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    text-align: left;
+}
+
+.bloke-manager__item:hover {
+    background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+}
+
+.bloke-manager__item--activo {
+    border-color: #667eea;
+    background: color-mix(in srgb, #667eea 14%, transparent);
+}
+
+.bloke-manager__item-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bloke-manager__item-sala {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary);
+}

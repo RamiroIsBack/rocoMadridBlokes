@@ -380,6 +380,12 @@ add_action('template_redirect', function() {
 add_filter('rest_prepare_blokes', function($response, $post, $request) {
     $data = $response->get_data();
     $data['bloke_colorPresa']       = get_post_meta($post->ID, 'bloke_colorPresa', true);
+    // 6/12 (Ramiro, "elegir destacado, incluso si es vídeo"): WordPress solo recuerda el
+    // featured_media nativo si es una IMAGEN (set_post_thumbnail descarta un vídeo en
+    // silencio) — este post meta guarda la portada elegida a mano SEA LO QUE SEA, para que el
+    // frontend (useWordPressPosts.js) sepa qué archivo de la galería poner primero aunque sea
+    // un vídeo. Ver blokes_create_with_acf/blokes_update_acf más abajo.
+    $data['bloke_featured_id']      = (int) get_post_meta($post->ID, 'bloke_featured_id', true) ?: null;
     $data['bloke_completion_count'] = (int) get_post_meta($post->ID, '_bloke_completion_count', true);
     $fa = get_post_meta($post->ID, '_bloke_first_ascent', true);
     $data['bloke_first_ascent']     = is_array($fa) ? $fa : null;
@@ -3626,9 +3632,11 @@ function blokes_create_with_acf($request) {
 
     // 2/12 (bug "vídeo huérfano" — un bloke con solo vídeo salía "Sin imagen" en Colección):
     // set_post_thumbnail descarta en silencio un adjunto que no sea imagen (un vídeo no puede
-    // ser la imagen destacada de WordPress, y no avisa de nada) — el frontend ya elige la
-    // primera IMAGEN de la lista como featured, pero por si llega algo que no sea imagen de
-    // todas formas, aquí se mete en bloke_gallery en vez de perderse.
+    // ser la imagen destacada de WordPress, y no avisa de nada) — si no es imagen, se mete en
+    // bloke_gallery en vez de perderse. 6/12 (Ramiro, "elegir destacado incluso si es vídeo"):
+    // bloke_featured_id (post meta, no ACF — mismo patrón que bloke_colorPresa más abajo) guarda
+    // SIEMPRE la portada elegida a mano, sea imagen o vídeo — es lo que lee el frontend
+    // (useWordPressPosts.js) para saber qué archivo poner primero cuando WordPress no puede.
     if ($featured_media) {
         if (wp_attachment_is_image($featured_media)) {
             set_post_thumbnail($post_id, $featured_media);
@@ -3636,6 +3644,7 @@ function blokes_create_with_acf($request) {
             $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
             $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($featured_media), $galeria_previa)));
         }
+        update_post_meta($post_id, 'bloke_featured_id', $featured_media);
     }
 
     if (is_array($acf_fields)) {
@@ -3667,18 +3676,26 @@ function blokes_update_acf($request) {
 
     // 2/12 (mismo arreglo que blokes_create_with_acf): un vídeo no puede ser la imagen
     // destacada — set_post_thumbnail lo descarta en silencio, así que si no es una imagen de
-    // verdad se mete en bloke_gallery en vez de perderse.
+    // verdad se mete en bloke_gallery en vez de perderse. 6/12: bloke_featured_id (post meta)
+    // guarda la portada elegida de verdad, sea imagen o vídeo — arregla que update-acf
+    // ignorase un vídeo elegido a mano como destacado (antes esto solo tocaba el
+    // featured_media NATIVO de WordPress, que nunca puede ser un vídeo).
     if ($featured_media !== null) {
         $media_id = intval($featured_media);
         if ($media_id > 0) {
             if (wp_attachment_is_image($media_id)) {
                 set_post_thumbnail($post_id, $media_id);
-            } elseif (is_array($acf_fields)) {
-                $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
-                $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($media_id), $galeria_previa)));
+            } else {
+                delete_post_thumbnail($post_id);
+                if (is_array($acf_fields)) {
+                    $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
+                    $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($media_id), $galeria_previa)));
+                }
             }
+            update_post_meta($post_id, 'bloke_featured_id', $media_id);
         } else {
             delete_post_thumbnail($post_id);
+            delete_post_meta($post_id, 'bloke_featured_id');
         }
     }
 
