@@ -53,6 +53,22 @@
     resize: vertical;
 }
 
+/* 6/12 punto 3: el campo que falta se marca en rojo con un texto corto debajo, en vez de un
+   aviso genérico arriba que no decía cuál era el problema. */
+.bloke-form__field input.bloke-form__input--error,
+.bloke-form__field textarea.bloke-form__input--error,
+.bloke-form__field select.bloke-form__input--error {
+    border-color: var(--state-bad);
+}
+
+.bloke-form__field-error {
+    display: block;
+    margin-top: 6px;
+    font-size: 0.85rem;
+    color: var(--state-bad);
+    font-weight: 600;
+}
+
 /* Color Toggle */
 .bloke-form__color-toggle {
     display: flex;
@@ -155,6 +171,66 @@
 
 .bloke-form__cancel:hover {
     background-color: var(--color-border);
+}
+
+/* 6/12: "Borrar" se mueve aquí desde StatsPage.jsx — solo aparece al Editar (ver BlokeEditor.jsx). */
+.bloke-form__delete {
+    flex: 1;
+    padding: 14px 20px;
+    border: none;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 1rem;
+    cursor: pointer;
+    background-color: #dc2626;
+    color: white;
+    transition: background-color 0.2s;
+}
+
+.bloke-form__delete:hover {
+    background-color: #b91c1c;
+}
+
+.bloke-form__delete:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* 6/12 punto 4: confirmar sin bloquear — "¿Guardar igualmente?" para foto/vídeo o categoría
+   que falten, en vez del bloqueo de antes. */
+.bloke-form__confirm-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1300;
+}
+
+.bloke-form__confirm {
+    background: var(--color-surface);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: 380px;
+    width: 90%;
+    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+}
+
+.bloke-form__confirm p {
+    margin: 0 0 16px;
+    color: var(--color-text-primary);
+    font-size: 1rem;
+}
+
+.bloke-form__confirm-actions {
+    display: flex;
+    gap: 12px;
+}
+
+.bloke-form__confirm-actions .bloke-form__reset,
+.bloke-form__confirm-actions .bloke-form__submit {
+    margin: 0;
 }
 
 /* "Limpiar formulario" — no tenía ninguna regla propia (fallback al botón nativo del

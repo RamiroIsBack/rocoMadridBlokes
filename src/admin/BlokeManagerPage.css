@@ -57,6 +57,160 @@
     }
 }
 
+/* 6/12 punto 2: la X de cerrar solo existe de verdad en móvil/tablet vertical — en escritorio
+   el envoltorio del diálogo es transparente (misma disposición de siempre, al lado del listado). */
+.bloke-manager__editor-close {
+    display: none;
+}
+
+/* Mismo corte que el resto de la app para "móvil y tablet" vs escritorio (ver App.css,
+   DashboardPage.css: @media max-width: 999px) — un tablet en vertical cae aquí, uno en
+   horizontal (>= 1000px de ancho) se queda con la disposición de escritorio. */
+@media (max-width: 999px) {
+    .bloke-manager__editor-dialog {
+        position: fixed;
+        inset: 0;
+        z-index: 1200;
+        background: var(--color-bg);
+        overflow-y: auto;
+        padding-top: 44px;
+    }
+
+    .bloke-manager__editor-close {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: fixed;
+        top: 8px;
+        right: 12px;
+        z-index: 1210;
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        border: none;
+        background: var(--color-surface);
+        color: var(--color-text-primary);
+        font-size: 1.4rem;
+        line-height: 1;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+
+    .bloke-manager__editor-dialog .bloke-form {
+        max-width: 100%;
+        margin: 0;
+        border-radius: 0;
+        box-shadow: none;
+        padding-bottom: 100px;
+    }
+
+    /* Guardar/Deshacer/Borrar fijos abajo, en vez de tener que bajar hasta el final del
+       formulario — Guardar ocupa toda la fila, Deshacer y Borrar se reparten la de abajo. */
+    .bloke-manager__editor-dialog .bloke-form__actions {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        margin: 0;
+        padding: 10px 16px;
+        background: var(--color-surface);
+        border-top: 1px solid var(--color-border);
+        box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.15);
+        z-index: 1205;
+        flex-wrap: wrap;
+    }
+
+    .bloke-manager__editor-dialog .bloke-form__submit {
+        flex: 1 1 100%;
+        order: 1;
+    }
+
+    .bloke-manager__editor-dialog .bloke-form__reset {
+        flex: 1;
+        order: 2;
+    }
+
+    .bloke-manager__editor-dialog .bloke-form__delete {
+        flex: 1;
+        order: 3;
+    }
+}
+
+/* Modal de confirmar retirada — mismo patrón visual que stats-modal (StatsPage.css), con
+   nombre propio para no acoplar los dos ficheros. */
+.bloke-manager__modal-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1300;
+}
+
+.bloke-manager__modal {
+    background: var(--color-surface);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: 400px;
+    width: 90%;
+    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+}
+
+.bloke-manager__modal h3 {
+    margin: 0 0 16px;
+    color: var(--color-text-primary);
+    font-size: 1.25rem;
+}
+
+.bloke-manager__modal p {
+    margin: 0 0 12px;
+    color: var(--color-text-secondary);
+}
+
+.bloke-manager__modal-warning {
+    color: var(--state-bad);
+    font-size: 0.875rem;
+    background-color: color-mix(in srgb, var(--state-bad) 16%, transparent);
+    padding: 8px 12px;
+    border-radius: 6px;
+    margin-bottom: 16px;
+}
+
+.bloke-manager__modal-actions {
+    display: flex;
+    gap: 12px;
+    justify-content: flex-end;
+    margin-top: 20px;
+}
+
+.bloke-manager__modal-cancel {
+    padding: 8px 16px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    color: var(--color-text-secondary);
+}
+
+.bloke-manager__modal-confirm {
+    padding: 8px 16px;
+    border: none;
+    background: #dc2626;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    color: white;
+    font-weight: 500;
+}
+
+.bloke-manager__modal-confirm:disabled,
+.bloke-manager__modal-cancel:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
 .bloke-manager__picker {
     border: 1px solid var(--color-border);
     border-radius: 10px;

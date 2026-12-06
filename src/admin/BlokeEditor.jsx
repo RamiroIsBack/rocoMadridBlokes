@@ -146,11 +146,16 @@ function camposDesde(bloke) {
 // iguales (BlokeForm.jsx solo creaba, StatsPage.jsx tenía su propio modal de edición). Un bloke
 // recién creado se puede abrir en Editar sin recargar: BlokeManagerPage.jsx guarda lo que
 // devuelve el backend al crear y lo pasa aquí mismo como `initial` al cambiar de pestaña.
-export default function BlokeEditor({ initial, onSaved }) {
+export default function BlokeEditor({ initial, onSaved, onDelete }) {
   const postId = initial?.postId || null
   const [campos, setCampos] = useState(() => camposDesde(initial))
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitStatus, setSubmitStatus] = useState({ type: '', message: '' })
+  // 6/12 punto 3: errores marcados en el campo que falta (rojo + texto corto debajo + scroll
+  // hasta él), ya no un aviso genérico arriba que no decía cuál era el problema.
+  const [fieldErrors, setFieldErrors] = useState({})
+  // 6/12 punto 4: falta de imagen/categoría ya no bloquea — se avisa y se deja decidir.
+  const [confirmDialog, setConfirmDialog] = useState(null)
 
   // Si `initial` cambia (p. ej. se elige otro bloke en la pestaña Editar, o se abre aquí el
   // recién creado), el formulario se repinta con sus datos — nunca se mezcla con lo que hubiera
@@ -158,6 +163,8 @@ export default function BlokeEditor({ initial, onSaved }) {
   useEffect(() => {
     setCampos(camposDesde(initial))
     setSubmitStatus({ type: '', message: '' })
+    setFieldErrors({})
+    setConfirmDialog(null)
   }, [initial?.postId])
 
   const { getAuthHeader } = useWordPressAuth()
@@ -217,20 +224,64 @@ export default function BlokeEditor({ initial, onSaved }) {
     setCampos(prev => ({ ...prev, images: prev.images.filter((_, i) => i !== idx) }))
   }
 
+  // 6/12 punto 3: en vez de un único aviso genérico, cada campo que falte se marca en rojo y
+  // la página se desplaza hasta el primero — el orden de este array es el orden en que aparecen
+  // en el formulario, para que "el primero" tenga sentido visualmente.
+  const ORDEN_CAMPOS = ['sala', 'subsala', 'colorPresa', 'title', 'description']
+  const MENSAJES_CAMPO = {
+    sala: 'Falta la sala',
+    subsala: 'Falta la subzona',
+    colorPresa: 'Elige el color de las presas',
+    title: 'Falta el título',
+    description: 'Falta la descripción',
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
+    setSubmitStatus({ type: '', message: '' })
 
-    if (!campos.title.trim()) { setSubmitStatus({ type: 'error', message: 'El título es obligatorio' }); return }
-    if (!campos.description.trim()) { setSubmitStatus({ type: 'error', message: 'La descripción es obligatoria' }); return }
-    // 6/12 punto 5: en Crear sigue siendo obligatoria, pero en Editar bloquea sin salida a
-    // blokes de la compe que se publicaron sin categoría — "Guardar cambios" no puede depender
-    // de rellenar algo que nunca se pidió al crearlos.
-    if (!postId && campos.selectedCategories.length === 0) { setSubmitStatus({ type: 'error', message: 'Selecciona al menos una categoría' }); return }
-    if (!campos.colorPresa) { setSubmitStatus({ type: 'error', message: 'Selecciona el color de las presas' }); return }
-    if (!campos.sala) { setSubmitStatus({ type: 'error', message: 'Selecciona una sala' }); return }
-    if (!campos.subsala) { setSubmitStatus({ type: 'error', message: 'Selecciona una subzona' }); return }
-    if (campos.images.length === 0) { setSubmitStatus({ type: 'error', message: 'Sube al menos una imagen o vídeo' }); return }
+    const errores = {}
+    if (!campos.sala) errores.sala = MENSAJES_CAMPO.sala
+    if (!campos.subsala) errores.subsala = MENSAJES_CAMPO.subsala
+    if (!campos.colorPresa) errores.colorPresa = MENSAJES_CAMPO.colorPresa
+    if (!campos.title.trim()) errores.title = MENSAJES_CAMPO.title
+    if (!campos.description.trim()) errores.description = MENSAJES_CAMPO.description
 
+    if (Object.keys(errores).length > 0) {
+      setFieldErrors(errores)
+      const primerCampo = ORDEN_CAMPOS.find(f => errores[f])
+      const el = document.getElementById(primerCampo)
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+    setFieldErrors({})
+
+    // 6/12 punto 4: ni la foto/vídeo ni la categoría bloquean ya el guardado — se avisa y se
+    // deja decidir, en vez del bloqueo de antes (que además solo avisaba de categoría en Crear).
+    if (campos.images.length === 0) {
+      setConfirmDialog({
+        mensaje: 'Este bloke no tiene foto ni vídeo. ¿Guardar igualmente?',
+        confirmarTexto: 'Guardar sin imagen',
+        onConfirmar: () => { setConfirmDialog(null); continuarTrasAvisos() },
+      })
+      return
+    }
+    continuarTrasAvisos()
+  }
+
+  const continuarTrasAvisos = () => {
+    if (campos.selectedCategories.length === 0) {
+      setConfirmDialog({
+        mensaje: 'Este bloke no tiene categoría. ¿Guardar igualmente?',
+        confirmarTexto: 'Guardar sin categoría',
+        onConfirmar: () => { setConfirmDialog(null); guardarDeVerdad() },
+      })
+      return
+    }
+    guardarDeVerdad()
+  }
+
+  const guardarDeVerdad = async () => {
     setIsSubmitting(true)
     setSubmitStatus({ type: '', message: '' })
 
@@ -341,16 +392,18 @@ export default function BlokeEditor({ initial, onSaved }) {
 
           <div className="bloke-form__field">
             <label htmlFor="sala">Sala</label>
-            <select id="sala" value={sala} onChange={(e) => handleSalaChange(e.target.value)} required disabled={isSubmitting}>
+            <select id="sala" value={sala} onChange={(e) => handleSalaChange(e.target.value)} className={fieldErrors.sala ? 'bloke-form__input--error' : ''} disabled={isSubmitting}>
               {SALAS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
             </select>
+            {fieldErrors.sala && <span className="bloke-form__field-error">{fieldErrors.sala}</span>}
           </div>
 
           <div className="bloke-form__field">
             <label htmlFor="subsala">Subzona</label>
-            <select id="subsala" value={subsala} onChange={(e) => set({ subsala: e.target.value })} required disabled={isSubmitting}>
+            <select id="subsala" value={subsala} onChange={(e) => set({ subsala: e.target.value })} className={fieldErrors.subsala ? 'bloke-form__input--error' : ''} disabled={isSubmitting}>
               {SUBSALAS[sala]?.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
             </select>
+            {fieldErrors.subsala && <span className="bloke-form__field-error">{fieldErrors.subsala}</span>}
           </div>
         </div>
 
@@ -377,10 +430,11 @@ export default function BlokeEditor({ initial, onSaved }) {
 
           <div className="bloke-form__field">
             <label htmlFor="colorPresa">Color de Presas</label>
-            <select id="colorPresa" value={colorPresa} onChange={(e) => set({ colorPresa: e.target.value })} required disabled={isSubmitting}>
+            <select id="colorPresa" value={colorPresa} onChange={(e) => set({ colorPresa: e.target.value })} className={fieldErrors.colorPresa ? 'bloke-form__input--error' : ''} disabled={isSubmitting}>
               <option value="">Selecciona un color</option>
               {COLOR_PRESAS.map(cp => <option key={cp.value} value={cp.value}>{cp.label}</option>)}
             </select>
+            {fieldErrors.colorPresa && <span className="bloke-form__field-error">{fieldErrors.colorPresa}</span>}
           </div>
         </div>
 
@@ -398,18 +452,22 @@ export default function BlokeEditor({ initial, onSaved }) {
             <label htmlFor="title">Título (máx. 35 caracteres)</label>
             <input
               id="title" type="text" value={title} onChange={(e) => set({ title: e.target.value })}
-              maxLength={35} placeholder="Ej: Salto dinámico" required disabled={isSubmitting}
+              maxLength={35} placeholder="Ej: Salto dinámico" disabled={isSubmitting}
+              className={fieldErrors.title ? 'bloke-form__input--error' : ''}
             />
             <div className="bloke-form__counter">{title.length}/35 caracteres</div>
+            {fieldErrors.title && <span className="bloke-form__field-error">{fieldErrors.title}</span>}
           </div>
 
           <div className="bloke-form__field">
             <label htmlFor="description">Descripción (máx. 300 caracteres)</label>
             <textarea
               id="description" value={description} onChange={(e) => set({ description: e.target.value })}
-              maxLength={300} rows={4} placeholder="Describe el problema o movimiento..." required disabled={isSubmitting}
+              maxLength={300} rows={4} placeholder="Describe el problema o movimiento..." disabled={isSubmitting}
+              className={fieldErrors.description ? 'bloke-form__input--error' : ''}
             />
             <div className="bloke-form__counter">{description.length}/300 caracteres</div>
+            {fieldErrors.description && <span className="bloke-form__field-error">{fieldErrors.description}</span>}
           </div>
 
           <div className="bloke-form__field">
@@ -425,8 +483,9 @@ export default function BlokeEditor({ initial, onSaved }) {
                 </label>
               ))}
             </div>
-            {!postId && selectedCategories.length === 0 && <span className="bloke-form__hint">Selecciona al menos una categoría</span>}
-            {postId && selectedCategories.length === 0 && <span className="bloke-form__hint">Sin categoría (bloke de compe) — puedes guardar así</span>}
+            {/* 6/12 punto 4: sin categoría ya no bloquea en ningún caso (Crear o Editar) — se
+                avisa al pulsar Guardar/Crear, no aquí con un tono de urgencia. */}
+            {selectedCategories.length === 0 && <span className="bloke-form__hint">Sin categoría — se puede guardar igual (se preguntará para confirmar)</span>}
           </div>
         </div>
 
@@ -478,7 +537,7 @@ export default function BlokeEditor({ initial, onSaved }) {
         )}
 
         <div className="bloke-form__actions">
-          <button type="submit" className="bloke-form__submit" disabled={isSubmitting || images.length === 0}>
+          <button type="submit" className="bloke-form__submit" disabled={isSubmitting}>
             {isSubmitting ? 'Guardando...' : postId ? 'Guardar cambios' : 'Crear Bloke'}
           </button>
 
@@ -489,8 +548,32 @@ export default function BlokeEditor({ initial, onSaved }) {
           >
             {postId ? 'Deshacer cambios' : 'Limpiar formulario'}
           </button>
+
+          {/* 6/12 punto 1 del mensaje de StatsPage: "Borrar" (en realidad retirar — ver
+              BlokeManagerPage.jsx) solo existe en Editar, nunca al Crear. */}
+          {postId && onDelete && (
+            <button type="button" className="bloke-form__delete" onClick={onDelete} disabled={isSubmitting}>
+              🗑️ Borrar
+            </button>
+          )}
         </div>
       </form>
+
+      {confirmDialog && (
+        <div className="bloke-form__confirm-overlay" onClick={() => setConfirmDialog(null)}>
+          <div className="bloke-form__confirm" onClick={(e) => e.stopPropagation()}>
+            <p>{confirmDialog.mensaje}</p>
+            <div className="bloke-form__confirm-actions">
+              <button type="button" className="bloke-form__reset" onClick={() => setConfirmDialog(null)}>
+                Volver
+              </button>
+              <button type="button" className="bloke-form__submit" onClick={confirmDialog.onConfirmar}>
+                {confirmDialog.confirmarTexto}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

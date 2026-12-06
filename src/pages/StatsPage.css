@@ -24,6 +24,17 @@
     font-size: 1rem;
 }
 
+/* 6/12 (Ramiro): único rastro de "gestión de blokes" que queda aquí — todo lo demás (lista,
+   filtros, editar, retirar) vive en Crear/Editar Bloke. */
+.stats-page__editar-link {
+    display: inline-block;
+    margin-top: 10px;
+    color: #667eea;
+    font-weight: 600;
+    text-decoration: underline;
+    font-size: 0.9rem;
+}
+
 /* Loading & Error States */
 .stats-page--loading,
 .stats-page--error {

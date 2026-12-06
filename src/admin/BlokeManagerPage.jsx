@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
 import AdminLogin from './AdminLogin'
 import BlokeEditor from './BlokeEditor'
-import { useWordPressPosts } from '../hooks/useWordPressPosts'
+import { useWordPressPosts, deleteBloke } from '../hooks/useWordPressPosts'
 import { compararPorDiaYNumero } from '../utils/ordenBlokes'
 import './BlokeManagerPage.css'
 
@@ -23,6 +23,8 @@ export default function BlokeManagerPage() {
   const [recienCreado, setRecienCreado] = useState(null)
   const [seleccionadoId, setSeleccionadoId] = useState(null)
   const [filtros, setFiltros] = useState(FILTROS_VACIOS)
+  const [deleteConfirm, setDeleteConfirm] = useState(null)
+  const [isDeleting, setIsDeleting] = useState(false)
   const { cards, loading, refresh } = useWordPressPosts()
 
   if (!puedeEntrar) return <AdminLogin mode="setter" />
@@ -57,6 +59,26 @@ export default function BlokeManagerPage() {
     if (!recienCreado) return
     setSeleccionadoId(recienCreado.postId)
     setTab('editar')
+  }
+
+  // 6/12: "Borrar" se mueve aquí desde StatsPage.jsx — mismo endpoint/flujo que ya había
+  // (blokes/v1/delete, en realidad un retiro: pasa el post a borrador y lo marca "retirado",
+  // conserva sus fotos/vídeos para el histórico; nunca fue un borrado duro que limpiara media).
+  const handleDeleteClick = (card) => setDeleteConfirm({ postId: card.postId, title: card.title })
+  const handleDeleteCancel = () => setDeleteConfirm(null)
+  const handleDeleteConfirm = async () => {
+    if (!deleteConfirm) return
+    setIsDeleting(true)
+    try {
+      await deleteBloke(deleteConfirm.postId)
+      setDeleteConfirm(null)
+      setSeleccionadoId(null)
+      if (refresh) refresh()
+    } catch (err) {
+      alert('Error al retirar el bloke: ' + err.message)
+    } finally {
+      setIsDeleting(false)
+    }
   }
 
   return (
@@ -195,10 +217,42 @@ export default function BlokeManagerPage() {
 
           <div className="bloke-manager__form">
             {editando ? (
-              <BlokeEditor initial={editando} onSaved={handleSaved} />
+              // 6/12 punto 2: en móvil/tablet vertical (≤999px, mismo corte que el resto de la
+              // app) este envoltorio se convierte en un diálogo a pantalla completa con Guardar/
+              // Deshacer/Borrar fijos abajo (ver BlokeManagerPage.css) — en escritorio es
+              // transparente, sigue igual que antes (al lado del listado).
+              <div className="bloke-manager__editor-dialog">
+                <button
+                  type="button"
+                  className="bloke-manager__editor-close"
+                  onClick={() => setSeleccionadoId(null)}
+                  aria-label="Cerrar"
+                >
+                  ×
+                </button>
+                <BlokeEditor initial={editando} onSaved={handleSaved} onDelete={() => handleDeleteClick(editando)} />
+              </div>
             ) : (
               <p className="bloke-manager__hint">Elige un bloke de la lista para editarlo.</p>
             )}
+          </div>
+        </div>
+      )}
+
+      {deleteConfirm && (
+        <div className="bloke-manager__modal-overlay" onClick={handleDeleteCancel}>
+          <div className="bloke-manager__modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Confirmar retirada</h3>
+            <p>¿Seguro que quieres retirar el bloke <strong>"{deleteConfirm.title}"</strong>?</p>
+            <p className="bloke-manager__modal-warning">Desaparecerá de la colección pública, pero queda guardado (con sus fotos/vídeos) para el histórico.</p>
+            <div className="bloke-manager__modal-actions">
+              <button type="button" className="bloke-manager__modal-cancel" onClick={handleDeleteCancel} disabled={isDeleting}>
+                Cancelar
+              </button>
+              <button type="button" className="bloke-manager__modal-confirm" onClick={handleDeleteConfirm} disabled={isDeleting}>
+                {isDeleting ? 'Retirando...' : 'Retirar'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import { Link } from 'react-router-dom'
-import { useWordPressPosts, deleteBloke, getAdminHeaders } from '../hooks/useWordPressPosts'
+import { useWordPressPosts, getAdminHeaders } from '../hooks/useWordPressPosts'
 import AdminLogin from '../admin/AdminLogin'
 import EventCard from '../components/EventCard'
 import './StatsPage.css'
@@ -9,44 +9,16 @@ import './StatsPage.css'
 const SESSION_KEY = 'blokes_auth'
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
-const COLOR_PRESA_LABELS = {
-  presas_azules:         'Azules',
-  presas_blancas:        'Blancas',
-  presas_negras:         'Negras',
-  presas_rojas:          'Rojas',
-  presas_amarillas:      'Amarillas',
-  presas_verdes:         'Verdes',
-  presas_moradas:        'Moradas',
-  presas_rosas:          'Rosas',
-  presas_grises:         'Grises',
-  presas_turquesa:       'Turquesa',
-  presas_amarillo_fluor: 'Amarillo Fluor',
-  presas_naranja:        'Naranja',
-  presas_color_raro:     'Color Raro',
-}
-
+// 6/12 (Ramiro): editar/retirar/la lista de blokes entera se movieron a Crear/Editar Bloke —
+// esta página vuelve a ser SOLO estadísticas (Hall of Fame, gráficos, rankings). `cards` sigue
+// haciendo falta para calcular los agregados de abajo (stats/monthlyStats/colorRating/HoF).
 export default function StatsPage() {
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
     const role = window.blokesSiteData?.userRole
     return ['profesor', 'gestion', 'socio'].includes(role) || !!localStorage.getItem(SESSION_KEY)
   })
-  const { cards, loading, error, refresh } = useWordPressPosts()
-  const [filters, setFilters] = useState({
-    category: '',
-    color: '',
-    sala: '',
-    tipo: '',
-    grado: '',
-    equipador: '',
-    colorPresa: '',
-    sortBy: 'timestamp',
-    sortOrder: 'desc'
-  })
-  const [deleteConfirm, setDeleteConfirm] = useState(null)
+  const { cards, loading, error } = useWordPressPosts()
   const [previewBloke, setPreviewBloke] = useState(null)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [showMoreFilters, setShowMoreFilters] = useState(false)
-  const [showMoreColumns, setShowMoreColumns] = useState(false)
   const [hallOfFame, setHallOfFame] = useState([])
   const [showHallOfFame, setShowHallOfFame] = useState(false)
   const [showMonthly, setShowMonthly] = useState(false)
@@ -173,65 +145,6 @@ export default function StatsPage() {
     }
   }, [cards])
   
-  // Filter and sort blokes
-  const filteredBlokes = useMemo(() => {
-    let result = [...cards]
-    
-    // Apply filters
-    if (filters.category) {
-      result = result.filter(card => card.category === filters.category)
-    }
-    if (filters.color) {
-      result = result.filter(card => card.color === filters.color)
-    }
-    if (filters.sala) {
-      result = result.filter(card => (card.sala || 'entrada') === filters.sala)
-    }
-    if (filters.tipo) {
-      result = result.filter(card => (card.tipo || 'bloke') === filters.tipo)
-    }
-    if (filters.grado) {
-      result = result.filter(card => (card.grado || 'medio') === filters.grado)
-    }
-    if (filters.equipador) {
-      result = result.filter(card => (card.equipador || 'alvaro') === filters.equipador)
-    }
-    if (filters.colorPresa) {
-      result = result.filter(card => (card.colorPresa || '') === filters.colorPresa)
-    }
-    
-    // Sort
-    result.sort((a, b) => {
-      let aVal, bVal
-      if (filters.sortBy === 'timestamp') {
-        aVal = new Date(a.timestamp || 0).getTime()
-        bVal = new Date(b.timestamp || 0).getTime()
-      } else if (filters.sortBy === 'totalInteractions') {
-        aVal = a.totalInteractions || 0
-        bVal = b.totalInteractions || 0
-      } else if (filters.sortBy === 'title') {
-        aVal = a.title || ''
-        bVal = b.title || ''
-        return filters.sortOrder === 'asc' 
-          ? aVal.localeCompare(bVal)
-          : bVal.localeCompare(aVal)
-      } else if (filters.sortBy === 'completionCount') {
-        aVal = a.completionCount || 0
-        bVal = b.completionCount || 0
-      } else if (filters.sortBy === 'star_1') {
-        aVal = (Number(a.interactions?.star_1) || 0) + (Number(a.interactions?.star_2) || 0) + (Number(a.interactions?.star_3) || 0) + (Number(a.interactions?.skull) || 0)
-        bVal = (Number(b.interactions?.star_1) || 0) + (Number(b.interactions?.star_2) || 0) + (Number(b.interactions?.star_3) || 0) + (Number(b.interactions?.skull) || 0)
-      }
-      
-      if (typeof aVal === 'number') {
-        return filters.sortOrder === 'asc' ? aVal - bVal : bVal - aVal
-      }
-      return 0
-    })
-    
-    return result
-  }, [cards, filters])
-
   // IDs de blokes activos que están en el HoF
   const hofPostIds = useMemo(() => new Set(hallOfFame.map(b => b.postId)), [hallOfFame])
 
@@ -296,49 +209,6 @@ export default function StatsPage() {
     />
   }
 
-  const handleFilterChange = (key, value) => {
-    setFilters(prev => ({ ...prev, [key]: value }))
-  }
-
-  const resetFilters = () => {
-    setFilters({
-      category: '',
-      color: '',
-      sala: '',
-      tipo: '',
-      grado: '',
-      equipador: '',
-      colorPresa: '',
-      sortBy: 'timestamp',
-      sortOrder: 'desc'
-    })
-  }
-
-  // Handle delete confirmation
-  const handleDeleteClick = (card) => {
-    setDeleteConfirm({ postId: card.postId, title: card.title })
-  }
-
-  const handleDeleteConfirm = async () => {
-    if (!deleteConfirm) return
-    
-    setIsDeleting(true)
-    try {
-      await deleteBloke(deleteConfirm.postId)
-      setDeleteConfirm(null)
-      // Refresh the list
-      if (refresh) refresh()
-    } catch (err) {
-      alert('Error al eliminar el bloke: ' + err.message)
-    } finally {
-      setIsDeleting(false)
-    }
-  }
-
-  const handleDeleteCancel = () => {
-    setDeleteConfirm(null)
-  }
-
   return (
     <div className="stats-page">
       <div className="stats-page__header">
@@ -346,8 +216,11 @@ export default function StatsPage() {
         <p className="stats-page__subtitle">
           {stats.totalBlokes} blokes · {stats.interactions.star_1 + stats.interactions.star_2 + stats.interactions.star_3 + stats.interactions.skull} interacciones
         </p>
+        {/* 6/12 (Ramiro): editar/retirar blokes vive ahora en Crear/Editar Bloke — aquí solo
+            queda un enlace pequeño, nada de la lista/filtros/tabla que había antes. */}
+        <Link to="/tareas/crear-bloke" className="stats-page__editar-link">Editar blokes → Crear/Editar Bloke</Link>
       </div>
-      
+
       <div className="stats-page__content">
         {/* Summary Cards */}
         <div className="stats-page__summary">
@@ -434,245 +307,6 @@ export default function StatsPage() {
           </div>
         </div>
         
-        {/* Filters */}
-        <div className="stats-page__filters">
-          <h2>Filtrar Blokes</h2>
-          <div className="stats-filters">
-            <div className="stats-filters__row">
-              <div className="stats-filters__field">
-                <label>Categoría</label>
-                <select 
-                  value={filters.category}
-                  onChange={(e) => handleFilterChange('category', e.target.value)}
-                >
-                  <option value="">Todas</option>
-                  <option value="FUERZA">Fuerza</option>
-                  <option value="TECNICA">Técnica</option>
-                  <option value="DINAMICO">Dinámico</option>
-                </select>
-              </div>
-              
-              <div className="stats-filters__field">
-                <label>Sala</label>
-                <select 
-                  value={filters.sala}
-                  onChange={(e) => handleFilterChange('sala', e.target.value)}
-                >
-                  <option value="">Todas</option>
-                  <option value="entrada">Entrada</option>
-                  <option value="sala_grande">Sala Grande</option>
-                  <option value="cueva">Cueva</option>
-                </select>
-              </div>
-              
-              <div className="stats-filters__field">
-                <label>Equipador</label>
-                <select 
-                  value={filters.equipador}
-                  onChange={(e) => handleFilterChange('equipador', e.target.value)}
-                >
-                  <option value="">Todos</option>
-                  <option value="alvaro">Alvaro</option>
-                  <option value="sigurd">Sigurd</option>
-                  <option value="sara">Sara</option>
-                  <option value="lucia">Lucia</option>
-                  <option value="ana">Ana</option>
-                  <option value="javi">Javi</option>
-                  <option value="ramiro">Ramiro</option>
-                  <option value="edu">Edu</option>
-                  <option value="invitado">Invitado</option>
-                </select>
-              </div>
-              
-              <div className="stats-filters__field">
-                <label>Color</label>
-                <select 
-                  value={filters.color}
-                  onChange={(e) => handleFilterChange('color', e.target.value)}
-                >
-                  <option value="">Todos</option>
-                  <option value="green">Verde</option>
-                  <option value="blue">Azul</option>
-                  <option value="yellow">Amarillo</option>
-                  <option value="red">Rojo</option>
-                  <option value="black">Negro</option>
-                  <option value="blanco">Trave</option>
-                </select>
-              </div>
-
-              <div className="stats-filters__field">
-                <label>Color Presas</label>
-                <select 
-                  value={filters.colorPresa || ''}
-                  onChange={(e) => handleFilterChange('colorPresa', e.target.value)}
-                >
-                  <option value="">Todos</option>
-                  <option value="presas_azules">Presas Azules</option>
-                  <option value="presas_blancas">Presas Blancas</option>
-                  <option value="presas_negras">Presas Negras</option>
-                  <option value="presas_rojas">Presas Rojas</option>
-                  <option value="presas_amarillas">Presas Amarillas</option>
-                  <option value="presas_verdes">Presas Verdes</option>
-                  <option value="presas_moradas">Presas Moradas</option>
-                  <option value="presas_rosas">Presas Rosas</option>
-                  <option value="presas_grises">Presas Grises</option>
-                  <option value="presas_turquesa">Presas Turquesa</option>
-                  <option value="presas_amarillo_fluor">Presas Amarillo Fluor</option>
-                  <option value="presas_naranja">Presas Naranja</option>
-                  <option value="presas_color_raro">Presas Color Raro</option>
-                </select>
-              </div>
-              
-              {showMoreFilters && (
-                <>
-                  <div className="stats-filters__field">
-                    <label>Tipo</label>
-                    <select
-                      value={filters.tipo}
-                      onChange={(e) => handleFilterChange('tipo', e.target.value)}
-                    >
-                      <option value="">Todos</option>
-                      <option value="intro">INTRO</option>
-                      <option value="trave">TRAVE</option>
-                      <option value="bloke">BLOKE</option>
-                    </select>
-                  </div>
-                  <div className="stats-filters__field">
-                    <label>Grado</label>
-                    <select
-                      value={filters.grado}
-                      onChange={(e) => handleFilterChange('grado', e.target.value)}
-                    >
-                      <option value="">Todos</option>
-                      <option value="suave">Suave</option>
-                      <option value="medio">Medio</option>
-                      <option value="duro">Duro</option>
-                    </select>
-                  </div>
-                  <div className="stats-filters__field">
-                    <label>Ordenar por</label>
-                    <select
-                      value={filters.sortBy}
-                      onChange={(e) => handleFilterChange('sortBy', e.target.value)}
-                    >
-                      <option value="totalInteractions">Total Interacciones</option>
-                      <option value="completionCount">✓ TOPs</option>
-                      <option value="star_1">⭐ Estrellas</option>
-                      <option value="title">Título</option>
-                    </select>
-                  </div>
-                  <div className="stats-filters__field">
-                    <label>Orden</label>
-                    <select
-                      value={filters.sortOrder}
-                      onChange={(e) => handleFilterChange('sortOrder', e.target.value)}
-                    >
-                      <option value="desc">Mayor a menor</option>
-                      <option value="asc">Menor a mayor</option>
-                    </select>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="stats-filters__actions">
-              <button className="stats-filters__toggle" onClick={() => setShowMoreFilters(v => !v)}>
-                {showMoreFilters ? 'Ver menos filtros ▲' : 'Ver más filtros ▼'}
-              </button>
-              <button className="stats-filters__reset" onClick={resetFilters}>
-                Restablecer filtros
-              </button>
-            </div>
-          </div>
-        </div>
-        
-        {/* Table */}
-        <div className="stats-page__table">
-          <div className="stats-table__header">
-            <h2>Blokes ({filteredBlokes.length})</h2>
-            {/* 6/12 (Ramiro): editar un bloke se movió a Crear/Editar Bloke (pestaña Editar) —
-                aquí solo queda retirar y previsualizar. */}
-            <Link to="/tareas/crear-bloke" className="stats-filters__toggle">✏️ Editar un bloke →</Link>
-            <button className="stats-filters__toggle" onClick={() => setShowMoreColumns(v => !v)}>
-              {showMoreColumns ? 'Ver menos columnas ▲' : 'Ver más columnas ▼'}
-            </button>
-          </div>
-          {filteredBlokes.length === 0 ? (
-            <p>No hay blokes que coincidan con los filtros.</p>
-          ) : (
-            <div className="stats-table__scroll">
-            <table className="stats-table">
-              <thead>
-                <tr>
-                  <th>Acciones</th>
-                  <th title="Nombre del bloke">Título</th>
-                  <th title="Equipador">Equipador</th>
-                  <th title="Sala">Sala</th>
-                  <th title="Subzona">Subsala</th>
-                  <th title="Tipo">Tipo</th>
-                  <th title="Color asignado">Color</th>
-                  <th title="Color de presas">Color Presas</th>
-                  {showMoreColumns && (
-                    <>
-                      <th title="Categoría del problema">Categoría</th>
-                      <th title="Grado">Grado</th>
-                      <th title="TOPs">✓</th>
-                      <th title="Estrellas">⭐</th>
-                      <th title="Total de interacciones">Total</th>
-                    </>
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredBlokes.map(card => {
-                  const isOld = card.timestamp && (Date.now() - new Date(card.timestamp).getTime()) > 90 * 24 * 60 * 60 * 1000
-                  return (
-                  <tr key={card.id} className={isOld ? 'stats-table__row--old' : ''}>
-                    <td>
-                      <button
-                        className="stats-table__delete-btn"
-                        onClick={() => handleDeleteClick(card)}
-                        title="Retirar bloke"
-                      >
-                        🗑️
-                      </button>
-                    </td>
-                    <td>
-                      <button className="stats-table__preview-btn" onClick={() => setPreviewBloke(card)}>
-                        {card.title}
-                      </button>
-                      {card.timestamp && (
-                        <div className="stats-table__date">
-                          {new Date(card.timestamp).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: '2-digit' })}
-                        </div>
-                      )}
-                    </td>
-                    <td>{card.equipador || 'alvaro'}</td>
-                    <td>{card.sala || 'entrada'}</td>
-                    <td>{card.subsala || '1'}</td>
-                    <td>{(card.tipo || 'bloke').toUpperCase()}</td>
-                    <td>
-                      <span className={`event-card__color event-card__color--${card.color}`}></span>
-                    </td>
-                    <td>{COLOR_PRESA_LABELS[card.colorPresa] || (card.colorPresa ? card.colorPresa : '-')}</td>
-                    {showMoreColumns && (
-                      <>
-                        <td>{card.category}</td>
-                        <td>{(card.grado || 'medio').charAt(0).toUpperCase() + (card.grado || 'medio').slice(1)}</td>
-                        <td>{card.completionCount || 0}</td>
-                        <td>{(Number(card.interactions?.star_1) || 0) + (Number(card.interactions?.star_2) || 0) + (Number(card.interactions?.star_3) || 0) + (Number(card.interactions?.skull) || 0)}</td>
-                        <td><strong>{Number(card.totalInteractions) || 0}</strong></td>
-                      </>
-                    )}
-                  </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-            </div>
-          )}
-        </div>
-
         {/* Hall of Fame */}
         <div className="stats-hof">
           <div className="stats-hof__header">
@@ -807,33 +441,6 @@ export default function StatsPage() {
             </div>
             <div className="stats-modal__preview-card">
               <EventCard card={previewBloke} />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {deleteConfirm && (
-        <div className="stats-modal-overlay" onClick={handleDeleteCancel}>
-          <div className="stats-modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Confirmar retirada</h3>
-            <p>¿Estás seguro de que quieres retirar el bloke <strong>"{deleteConfirm.title}"</strong>?</p>
-            <p className="stats-modal__warning">Desaparecerá de la colección pública, pero queda guardado (con sus imágenes) para el histórico.</p>
-            <div className="stats-modal__actions">
-              <button
-                className="stats-modal__cancel"
-                onClick={handleDeleteCancel}
-                disabled={isDeleting}
-              >
-                Cancelar
-              </button>
-              <button
-                className="stats-modal__confirm"
-                onClick={handleDeleteConfirm}
-                disabled={isDeleting}
-              >
-                {isDeleting ? 'Retirando...' : 'Retirar'}
-              </button>
             </div>
           </div>
         </div>
