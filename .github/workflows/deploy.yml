@@ -134,3 +134,45 @@ jobs:
             -Q "RNFR ${PLUGIN_PATH}${TMP_PHP}" \
             -Q "RNTO ${PLUGIN_PATH}progreso-extension1-1.php" \
             "ftp://$FTP_HOST:21/"
+
+      - name: Comprobar que la app arranca en vivo (si no, el deploy falla)
+        # 6/12: Blokes estuvo caído en producción ~6h sin que ningún deploy lo detectara —
+        # server-index.php servía un chunk JS que no es la entrada real de la app (ver commit
+        # de ese día) y nada en este workflow comprobaba que /blokes/ realmente arrancara.
+        # dist/assets/entry.json (lo genera vite.config.js, plugin emitEntryManifest) es la
+        # fuente de verdad de qué JS/CSS debería servir el <script>/<link> de la página en
+        # vivo; si no coincide, o si ese fichero no responde 200, el deploy se pone en rojo.
+        run: |
+          JS_ENTRY=$(jq -r '.js // empty' dist/assets/entry.json)
+          CSS_ENTRY=$(jq -r '.css // empty' dist/assets/entry.json)
+          if [ -z "$JS_ENTRY" ]; then
+            echo "::error::Smoke test: dist/assets/entry.json no tiene 'js' - no se puede comprobar nada"
+            exit 1
+          fi
+          URL="https://rocomadrid.com/${APP_SLUG}/"
+          SRC=""
+          for i in 1 2 3 4 5; do
+            HTML=$(curl -sk "${URL}?smoketest=${{ github.run_id }}-$i")
+            SRC=$(echo "$HTML" | grep -oE '<script[^>]*type="module"[^>]*src="[^"]*"' | grep -oE 'src="[^"]*"' | sed -E 's/^src="(.*)"$/\1/' | head -1)
+            if [ -n "$SRC" ] && [[ "$SRC" == *"$JS_ENTRY" ]]; then break; fi
+            echo "Intento $i: script servido ('$SRC') no coincide todavía con '$JS_ENTRY' — reintentando..."
+            sleep 4
+          done
+          if [ -z "$SRC" ] || [[ "$SRC" != *"$JS_ENTRY" ]]; then
+            echo "::error::Smoke test FALLÓ: $URL no sirve el bundle esperado ($JS_ENTRY). Último script encontrado: '$SRC'"
+            exit 1
+          fi
+          JS_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" "$SRC")
+          if [ "$JS_STATUS" != "200" ]; then
+            echo "::error::Smoke test FALLÓ: $SRC respondió $JS_STATUS (se esperaba 200)"
+            exit 1
+          fi
+          if [ -n "$CSS_ENTRY" ]; then
+            CSS_URL="${URL}assets/${CSS_ENTRY}"
+            CSS_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" "$CSS_URL")
+            if [ "$CSS_STATUS" != "200" ]; then
+              echo "::error::Smoke test FALLÓ: $CSS_URL respondió $CSS_STATUS (se esperaba 200)"
+              exit 1
+            fi
+          fi
+          echo "✅ Smoke test OK: $URL sirve $SRC (200)"
