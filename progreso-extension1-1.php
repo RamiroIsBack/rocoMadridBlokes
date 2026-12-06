@@ -320,20 +320,25 @@ add_action('template_redirect', function() {
     $app_url = trailingslashit(home_url($slug));
 
     // 6/12 (URGENTE, caída en producción): antes se cogía "el primer .js/.css que encuentre
-    // glob() en assets/" — con varios chunks sueltos en la carpeta (ffmpeg-core, mp4-muxer...)
-    // el orden de glob() no es fiable y podía servir un chunk que NO es la entrada real de la
-    // app. Ahora se lee el propio dist/index.html (lo que Vite marcó como entrada real al
-    // compilar) y se usa ESE nombre de archivo. Solo si index.html faltara o no se pudiera leer,
-    // se cae al glob() de antes pero ordenado por fecha de modificación (el más reciente), como
+    // glob() en assets/" — con varios chunks sueltos en la carpeta (ffmpeg-core, mp4-muxer, y
+    // hasta dos ficheros que empiezan por "index-") el orden de glob() no es fiable y podía
+    // servir un chunk que NO es la entrada real de la app. dist/index.html (la fuente de verdad
+    // de Vite) nunca llega al servidor — el propio workflow de despliegue lo borra a propósito,
+    // index.php hace esa función — así que no se puede leer ahí. En su lugar, vite.config.js
+    // genera dist/assets/entry.json en cada build (plugin emitEntryManifest) con los nombres
+    // reales {"js":"index-HASH.js","css":"index-HASH.css"}; ese fichero SÍ viaja al servidor
+    // porque es uno más de dist/assets/. Solo si entry.json faltara (build viejo sin ese
+    // plugin, o fallo de subida), se cae al glob() de antes por fecha de modificación, como
     // red de seguridad, nunca como camino principal.
     $css_url = '';
     $js_url  = '';
-    $index_html = @file_get_contents($app_dir . 'index.html');
-    if ($index_html && preg_match('/<script[^>]+type=["\']module["\'][^>]*\ssrc=["\']([^"\']+)["\']/i', $index_html, $m)) {
-        $js_url = $app_url . 'assets/' . basename($m[1]);
+    $entry_json = @file_get_contents($app_dir . 'assets/entry.json');
+    $entry = $entry_json ? json_decode($entry_json, true) : null;
+    if (!empty($entry['js'])) {
+        $js_url = $app_url . 'assets/' . basename($entry['js']);
     }
-    if ($index_html && preg_match('/<link[^>]+rel=["\']stylesheet["\'][^>]+href=["\']([^"\']+\.css)["\']/i', $index_html, $m)) {
-        $css_url = $app_url . 'assets/' . basename($m[1]);
+    if (!empty($entry['css'])) {
+        $css_url = $app_url . 'assets/' . basename($entry['css']);
     }
     if (!$js_url) {
         $js_files = glob($app_dir . 'assets/*.js');
