@@ -192,3 +192,65 @@
     margin-top: 8px;
     text-align: center;
 }
+
+/* 6/12: progreso de compresión/subida por archivo, dentro de cada .image-uploader__preview-item */
+.image-uploader__progress {
+    padding: 6px 8px;
+    background: var(--color-bg);
+    font-size: 0.75rem;
+}
+
+.image-uploader__progress-label {
+    color: var(--color-text-secondary);
+    margin-bottom: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.image-uploader__progress-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-border);
+    overflow: hidden;
+}
+
+.image-uploader__progress-fill {
+    height: 100%;
+    background: #667eea;
+    transition: width 0.2s ease;
+}
+
+/* Diálogo "vídeo largo, ¿recortar a 60s?" — mismo patrón visual que .lightbox (overlay oscuro
+   centrado), pero propio de ImageUploader para no acoplar a otro componente. */
+.image-uploader__dialog-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+    padding: 20px;
+}
+
+.image-uploader__dialog {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    padding: 20px;
+    max-width: 420px;
+    width: 100%;
+    color: var(--color-text-primary);
+}
+
+.image-uploader__dialog-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.image-uploader__dialog-actions .image-uploader__upload-btn,
+.image-uploader__dialog-actions .image-uploader__clear-btn {
+    flex: 1;
+}
