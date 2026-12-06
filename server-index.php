@@ -20,22 +20,38 @@ $slug   = !empty($_parts[0]) ? $_parts[0] : 'blokes';
 $app_dir = __DIR__ . '/';
 $app_url = trailingslashit(home_url($slug));
 
-// El despliegue sube los ficheros nuevos antes de borrar los viejos, pero durante esa
-// ventana puede haber momentáneamente DOS .js o .css en la carpeta (el viejo y el nuevo) —
-// glob() no garantiza ningún orden entre ellos. Coger siempre el más reciente por fecha de
-// modificación asegura que, aunque una petición caiga justo en ese instante, sirva el bundle
-// de verdad en vivo y no uno a medio borrar.
+// 6/12 (URGENTE, caída en producción): "el más reciente por fecha de modificación" entre
+// TODOS los .js de assets/ fallaba en cuanto aparecía algún chunk suelto que no es la entrada
+// real (ffmpeg-core, mp4-muxer...) con fecha de subida más nueva que el propio index-*.js —
+// cogía ESE chunk, que no arranca la app. La fuente de verdad es dist/assets/entry.json
+// (lo genera vite.config.js en cada build, plugin emitEntryManifest, leyendo el dist/index.html
+// real) con los nombres exactos {"js":"index-HASH.js","css":"index-HASH.css"}; viaja al
+// servidor como un fichero más de dist/assets/. Solo si entry.json faltara o no se pudiera
+// leer, se cae al glob() de antes pero restringido a "index-*" (nunca cualquier *.js/*.css) y
+// ordenado por fecha de modificación, como red de seguridad.
 $mas_reciente = function($archivos) {
     if (!$archivos) return '';
     usort($archivos, function($a, $b) { return filemtime($b) <=> filemtime($a); });
     return $archivos[0];
 };
-$css_files = glob($app_dir . 'assets/*.css') ?: [];
-$js_files  = glob($app_dir . 'assets/*.js')  ?: [];
-$css_file  = $mas_reciente($css_files);
-$js_file   = $mas_reciente($js_files);
-$css_url   = $css_file ? $app_url . 'assets/' . basename($css_file) : '';
-$js_url    = $js_file  ? $app_url . 'assets/' . basename($js_file)  : '';
+$css_url = '';
+$js_url  = '';
+$entry_json = @file_get_contents($app_dir . 'assets/entry.json');
+$entry = $entry_json ? json_decode($entry_json, true) : null;
+if (!empty($entry['js'])) {
+    $js_url = $app_url . 'assets/' . basename($entry['js']);
+}
+if (!empty($entry['css'])) {
+    $css_url = $app_url . 'assets/' . basename($entry['css']);
+}
+if (!$js_url) {
+    $js_file = $mas_reciente(glob($app_dir . 'assets/index-*.js') ?: []);
+    $js_url  = $js_file ? $app_url . 'assets/' . basename($js_file) : '';
+}
+if (!$css_url) {
+    $css_file = $mas_reciente(glob($app_dir . 'assets/index-*.css') ?: []);
+    $css_url  = $css_file ? $app_url . 'assets/' . basename($css_file) : '';
+}
 $spa_url   = home_url('/' . $slug . '/');
 
 // Subscription data (club WP, blog 3)
