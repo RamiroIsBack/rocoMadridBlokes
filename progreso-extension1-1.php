@@ -4060,7 +4060,19 @@ function blokes_upload_image($request) {
 
     if (is_wp_error($attachment_id)) return $attachment_id;
 
-    wp_update_attachment_metadata($attachment_id, wp_generate_attachment_metadata($attachment_id, $upload['file']));
+    // 6/12 (Ramiro, picos de CPU del plan de SiteGround — 1.647 s/h contra un límite de
+    // 1.000 s/h): wp_generate_attachment_metadata() en un vídeo dispara el lector getID3 de
+    // WordPress (PHP puro, sin aceleración por hardware) sobre el archivo ENTERO para sacar
+    // duración/dimensiones — con vídeos de ~64 MB subidos varias veces en poco tiempo esto es
+    // CPU real y medible. Esta app nunca usa esos metadatos para vídeo: el primer fotograma de
+    // reposo lo pinta el propio <video> en el navegador (CardVideo, ImageGallery.jsx, con
+    // #t=0.1 en el src), nunca una "size" generada por WordPress. Para fotos sigue generándose
+    // todo como siempre (las sizes de WP sí se usan).
+    if (strpos((string) $upload['type'], 'video/') === 0) {
+        update_post_meta($attachment_id, '_wp_attachment_metadata', array());
+    } else {
+        wp_update_attachment_metadata($attachment_id, wp_generate_attachment_metadata($attachment_id, $upload['file']));
+    }
 
     $thumb = wp_get_attachment_thumb_url($attachment_id) ?: wp_get_attachment_url($attachment_id);
 
