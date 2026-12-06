@@ -14,6 +14,7 @@ import PresupuestosSection from '../components/PresupuestosSection'
 import BudgetSection from '../components/BudgetSection'
 import ProjectsSection from '../components/ProjectsSection'
 import BlokesMapSection from '../components/BlokesMapSection'
+import BlokesEspacioSection from '../components/BlokesEspacioSection'
 import CompePuntosTablaSection from '../components/CompePuntosTablaSection'
 import PlaygroundPage from './PlaygroundPage'
 import CherifsDashboard from './CherifsPage'
@@ -1404,6 +1405,9 @@ const SA_GROUPS = [
   ] },
   { key: 'acceso', label: 'Acceso' },
   { key: 'mapa',   label: 'Mapa de Blokes' },
+  // 6/12 (Ramiro, "Vídeos y espacio en servidor"): toda la página de Cherifs ya exige
+  // role === 'socio' (más abajo), así que "botón para socios" ya está cumplido sin nada más.
+  { key: 'espacio', label: 'Espacio (Blokes)' },
   { key: 'horarios', label: 'Horarios Profes' },
 ]
 const SA_ALL_TABS = SA_GROUPS.flatMap(g => g.tabs ? g.tabs.map(t => t.key) : [g.key])
@@ -1480,6 +1484,7 @@ export default function SuperAdminPage() {
       {saTab === 'proyectos' && <ProjectsSection />}
       {saTab === 'compe-puntos' && <CompePuntosTablaSection />}
       {saTab === 'mapa'      && <BlokesMapSection />}
+      {saTab === 'espacio'   && <BlokesEspacioSection />}
       {saTab === 'dashboard' && <CherifsDashboard />}
       {saTab === 'tareas'    && <CherifsTareas />}
       {saTab === 'horarios'  && <PlaygroundPage />}

@@ -62,9 +62,15 @@ export default function BlokeManagerPage() {
   }
 
   // 6/12: "Borrar" se mueve aquí desde StatsPage.jsx — mismo endpoint/flujo que ya había
-  // (blokes/v1/delete, en realidad un retiro: pasa el post a borrador y lo marca "retirado",
-  // conserva sus fotos/vídeos para el histórico; nunca fue un borrado duro que limpiara media).
-  const handleDeleteClick = (card) => setDeleteConfirm({ postId: card.postId, title: card.title })
+  // (blokes/v1/delete). Hasta ahora era un retiro puro (pasaba a borrador, conservaba todo). A
+  // partir de ahora (espacio en servidor) también borra sus VÍDEOS y deja solo la portada en
+  // pequeño — salvo que el bloke esté en el Hall of Fame, que no se toca (lo decide el backend;
+  // aquí solo se avisa si el bloke tiene algún vídeo, para no asustar con un aviso que no aplica).
+  const handleDeleteClick = (card) => setDeleteConfirm({
+    postId: card.postId,
+    title: card.title,
+    tieneVideo: Array.isArray(card.images) && card.images.some(img => img.isVideo),
+  })
   const handleDeleteCancel = () => setDeleteConfirm(null)
   const handleDeleteConfirm = async () => {
     if (!deleteConfirm) return
@@ -244,7 +250,11 @@ export default function BlokeManagerPage() {
           <div className="bloke-manager__modal" onClick={(e) => e.stopPropagation()}>
             <h3>Confirmar retirada</h3>
             <p>¿Seguro que quieres retirar el bloke <strong>"{deleteConfirm.title}"</strong>?</p>
-            <p className="bloke-manager__modal-warning">Desaparecerá de la colección pública, pero queda guardado (con sus fotos/vídeos) para el histórico.</p>
+            {deleteConfirm.tieneVideo ? (
+              <p className="bloke-manager__modal-warning">Desaparecerá de la colección pública. Se borrarán sus vídeos; se guarda una foto para el histórico.</p>
+            ) : (
+              <p className="bloke-manager__modal-warning">Desaparecerá de la colección pública, pero queda guardado (con sus fotos) para el histórico.</p>
+            )}
             <div className="bloke-manager__modal-actions">
               <button type="button" className="bloke-manager__modal-cancel" onClick={handleDeleteCancel} disabled={isDeleting}>
                 Cancelar

@@ -1428,6 +1428,25 @@ add_action('rest_api_init', function() {
         'permission_callback' => function() { return blokes_can_supervise(); },
     ));
 
+    // 6/12 (Ramiro, espacio en servidor — SiteGround StartUp 10GB, 7,55GB usados): "botón para
+    // socios" → blokes_es_socio(), más estricto que blokes_can_supervise() (que también deja
+    // entrar a profesor/gestion/tablet). Ver blokes_liberar_medios_de_bloke() más abajo.
+    register_rest_route('blokes/v1', '/almacenamiento', array(
+        'methods'             => 'GET',
+        'callback'            => 'blokes_almacenamiento_resumen',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    register_rest_route('blokes/v1', '/retirados-espacio', array(
+        'methods'             => 'GET',
+        'callback'            => 'blokes_retirados_espacio_simular',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    register_rest_route('blokes/v1', '/retirados-liberar', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_retirados_espacio_liberar',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+
     // "Instala Blokes" (NOTAS_PARA_CODE_instalar_app.md) — para ver en Supervisión si el
     // gancho funciona. Público porque appinstalled puede dispararse sin sesión iniciada.
     register_rest_route('blokes/v1', '/install-event', array(
@@ -4022,14 +4041,232 @@ function blokes_delete_with_media($request) {
         return $updated;
     }
 
+    // 6/12 (Ramiro, espacio en servidor): al retirar, borra ya mismo sus vídeos y deja solo la
+    // portada en pequeño. Si está en el Hall of Fame, blokes_liberar_medios_de_bloke() no toca
+    // nada (lo informa con 'omitido' => true).
+    $medios = blokes_liberar_medios_de_bloke($post_id, false);
+
     return array(
-        'success'    => true,
-        'post_id'    => $post_id,
-        'retired'    => true,
-        'retired_at' => $retired_at,
-        'retired_by' => $retired_by,
-        'message'    => 'Bloke retirado (oculto de la colección, histórico conservado)',
+        'success'         => true,
+        'post_id'         => $post_id,
+        'retired'         => true,
+        'retired_at'      => $retired_at,
+        'retired_by'      => $retired_by,
+        'medios_borrados' => $medios,
+        'message'         => 'Bloke retirado (oculto de la colección, histórico conservado)',
     );
+}
+
+// 6/12 (Ramiro, "Vídeos y espacio en servidor" — SiteGround StartUp 10GB, 7,55GB usados, solo
+// 12 vídeos recientes ya suman 770MB): el vídeo es lo que más pesa con diferencia. Al retirar un
+// bloke (o al barrer los que ya estaban retirados, vía el botón de Superadmin) se borran del
+// servidor sus archivos de VÍDEO y se deja solo una foto de portada reducida a máx. 800px para
+// el histórico (subzona, color, fechas que usan Estadísticas y Hall of Fame). Si el bloke está
+// en el Hall of Fame no se toca NADA — se queda tal cual para siempre.
+// $dry_run=true no borra ni reduce nada, solo cuenta cuánto se liberaría (paso 1 del botón de
+// Superadmin: simular antes de borrar de verdad).
+// Nunca "inventa" una foto: si el bloke solo tenía vídeo (sin ninguna foto en su galería), tras
+// borrar el vídeo no queda nada que mostrar — se informa con 'con_foto_historico' => false.
+function blokes_liberar_medios_de_bloke($post_id, $dry_run = false) {
+    $hof = get_option('blokes_hall_of_fame', array());
+    foreach ((array) $hof as $entry) {
+        if (intval($entry['postId'] ?? 0) === intval($post_id)) {
+            return array('post_id' => $post_id, 'omitido' => true, 'motivo' => 'hall_of_fame', 'archivos' => 0, 'bytes' => 0);
+        }
+    }
+
+    $galeria = get_field('bloke_gallery', $post_id);
+    if (!is_array($galeria)) $galeria = array();
+
+    $videos = array();
+    $imagenes = array();
+    foreach ($galeria as $item) {
+        $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+        if (!$att_id) continue;
+        if (wp_attachment_is_image($att_id)) {
+            $imagenes[] = $att_id;
+        } else {
+            $videos[] = $att_id;
+        }
+    }
+
+    if (empty($videos)) {
+        return array('post_id' => $post_id, 'omitido' => false, 'archivos' => 0, 'bytes' => 0, 'con_foto_historico' => !empty($imagenes));
+    }
+
+    $bytes = 0;
+    foreach ($videos as $att_id) {
+        $path = get_attached_file($att_id);
+        if ($path && file_exists($path)) $bytes += filesize($path);
+    }
+
+    $featured_id = (int) get_post_meta($post_id, 'bloke_featured_id', true);
+    $cover_id = ($featured_id && in_array($featured_id, $imagenes, true)) ? $featured_id : (!empty($imagenes) ? $imagenes[0] : 0);
+
+    if ($dry_run) {
+        return array(
+            'post_id' => $post_id, 'omitido' => false,
+            'archivos' => count($videos), 'bytes' => $bytes,
+            'con_foto_historico' => (bool) $cover_id,
+        );
+    }
+
+    foreach ($videos as $att_id) {
+        wp_delete_attachment($att_id, true);
+    }
+
+    update_field('bloke_gallery', $imagenes, $post_id);
+
+    if ($featured_id && !in_array($featured_id, $imagenes, true)) {
+        if ($cover_id) {
+            update_post_meta($post_id, 'bloke_featured_id', $cover_id);
+        } else {
+            delete_post_meta($post_id, 'bloke_featured_id');
+        }
+    }
+
+    if ($cover_id) {
+        blokes_reducir_imagen_a_max($cover_id, 800);
+        set_post_thumbnail($post_id, $cover_id);
+    }
+
+    return array(
+        'post_id' => $post_id, 'omitido' => false,
+        'archivos' => count($videos), 'bytes' => $bytes,
+        'con_foto_historico' => (bool) $cover_id,
+    );
+}
+
+// Reduce la imagen ORIGINAL (mismo adjunto, misma URL — nada que ya la referencie se rompe) a
+// máx. $max_px de lado largo. Solo GD (SiteGround StartUp no tiene Imagick): wp_get_image_editor
+// elige GD en automático si es lo único disponible, igual que el resto de subidas de foto.
+function blokes_reducir_imagen_a_max($attachment_id, $max_px) {
+    $path = get_attached_file($attachment_id);
+    if (!$path || !file_exists($path)) return false;
+    $size = @getimagesize($path);
+    if (!$size || ($size[0] <= $max_px && $size[1] <= $max_px)) return false;
+
+    $editor = wp_get_image_editor($path);
+    if (is_wp_error($editor)) return false;
+    $editor->resize($max_px, $max_px, false);
+    $saved = $editor->save($path);
+    if (is_wp_error($saved)) return false;
+
+    wp_update_attachment_metadata($attachment_id, wp_generate_attachment_metadata($attachment_id, $path));
+    return true;
+}
+
+// Blokes retirados (post_status draft + bloke_retirado puesto) que todavía no han pasado por
+// blokes_liberar_medios_de_bloke() hoy — usado tanto para simular como para el borrado real del
+// botón de Superadmin "Liberar espacio de blokes retirados" (los 81 retirados de antes del 6/12,
+// que ya existían cuando se escribió esta función, nunca pasaron por aquí al retirarse).
+function blokes_obtener_blokes_retirados() {
+    $ids = get_posts(array(
+        'post_type'      => 'blokes',
+        'posts_per_page' => -1,
+        'post_status'    => 'draft',
+        'meta_key'       => 'bloke_retirado',
+        'fields'         => 'ids',
+    ));
+    return $ids;
+}
+
+function blokes_retirados_espacio_recorrer($dry_run) {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+
+    $ids = blokes_obtener_blokes_retirados();
+    $total_archivos = 0;
+    $total_bytes = 0;
+    $omitidos_hof = 0;
+    $blokes_afectados = 0;
+
+    foreach ($ids as $post_id) {
+        $r = blokes_liberar_medios_de_bloke($post_id, $dry_run);
+        if (!empty($r['omitido'])) {
+            $omitidos_hof++;
+            continue;
+        }
+        if ($r['archivos'] > 0) {
+            $total_archivos += $r['archivos'];
+            $total_bytes += $r['bytes'];
+            $blokes_afectados++;
+        }
+    }
+
+    if ($es_multisite) restore_current_blog();
+
+    return array(
+        'blokes_retirados'      => count($ids),
+        'blokes_afectados'      => $blokes_afectados,
+        'omitidos_hall_of_fame' => $omitidos_hof,
+        'archivos'              => $total_archivos,
+        'bytes'                 => $total_bytes,
+        'mb'                    => round($total_bytes / 1048576, 1),
+    );
+}
+
+function blokes_retirados_espacio_simular($request) {
+    return rest_ensure_response(blokes_retirados_espacio_recorrer(true));
+}
+
+function blokes_retirados_espacio_liberar($request) {
+    return rest_ensure_response(blokes_retirados_espacio_recorrer(false));
+}
+
+// Punto 7 (6/12): cuánto ocupan los medios de blokes en el servidor, para verlo en Superadmin
+// antes/después de usar el botón de arriba. Un escaneo manual a petición (botón), no un cron —
+// nada que se recalcule solo en bucle (punto C de la misma nota, picos de CPU del plan).
+function blokes_almacenamiento_resumen($request) {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+
+    $ids = get_posts(array(
+        'post_type'      => 'blokes',
+        'posts_per_page' => -1,
+        'post_status'    => array('publish', 'draft'),
+        'fields'         => 'ids',
+    ));
+
+    $fotos_bytes = 0; $fotos_n = 0;
+    $videos_bytes = 0; $videos_n = 0;
+    $retirados_n = 0; $retirados_fotos_bytes = 0; $retirados_videos_bytes = 0;
+
+    foreach ($ids as $post_id) {
+        $retirado = (bool) get_post_meta($post_id, 'bloke_retirado', true);
+        if ($retirado) $retirados_n++;
+
+        $galeria = get_field('bloke_gallery', $post_id);
+        if (!is_array($galeria)) continue;
+
+        foreach ($galeria as $item) {
+            $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+            if (!$att_id) continue;
+            $path = get_attached_file($att_id);
+            $bytes = ($path && file_exists($path)) ? filesize($path) : 0;
+
+            if (wp_attachment_is_image($att_id)) {
+                $fotos_bytes += $bytes; $fotos_n++;
+                if ($retirado) $retirados_fotos_bytes += $bytes;
+            } else {
+                $videos_bytes += $bytes; $videos_n++;
+                if ($retirado) $retirados_videos_bytes += $bytes;
+            }
+        }
+    }
+
+    if ($es_multisite) restore_current_blog();
+
+    return rest_ensure_response(array(
+        'fotos'     => array('n' => $fotos_n, 'mb' => round($fotos_bytes / 1048576, 1)),
+        'videos'    => array('n' => $videos_n, 'mb' => round($videos_bytes / 1048576, 1)),
+        'retirados' => array(
+            'n'         => $retirados_n,
+            'fotos_mb'  => round($retirados_fotos_bytes / 1048576, 1),
+            'videos_mb' => round($retirados_videos_bytes / 1048576, 1),
+        ),
+        'total_mb'  => round(($fotos_bytes + $videos_bytes) / 1048576, 1),
+    ));
 }
 
 function blokes_upload_image($request) {
