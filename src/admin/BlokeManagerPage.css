@@ -136,6 +136,23 @@
     background: color-mix(in srgb, #667eea 14%, transparent);
 }
 
+.bloke-manager__item-thumb {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: var(--color-bg);
+}
+
+.bloke-manager__item-thumb img,
+.bloke-manager__item-thumb video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
 .bloke-manager__item-title {
     flex: 1;
     min-width: 0;

@@ -305,3 +305,21 @@
     opacity: 0.4;
     cursor: default;
 }
+
+/* 6/12 punto 4: antes esta lista era solo texto ("Vídeo 1") — con 6 archivos no se sabía cuál
+   era cuál sin abrirlos uno a uno. */
+.bloke-form__media-thumb {
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: var(--color-bg);
+}
+.bloke-form__media-thumb img,
+.bloke-form__media-thumb video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}

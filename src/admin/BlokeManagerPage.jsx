@@ -2,9 +2,14 @@ import { useState, useMemo } from 'react'
 import AdminLogin from './AdminLogin'
 import BlokeEditor from './BlokeEditor'
 import { useWordPressPosts } from '../hooks/useWordPressPosts'
+import { compararPorDiaYNumero } from '../utils/ordenBlokes'
 import './BlokeManagerPage.css'
 
 const FILTROS_VACIOS = { category: '', sala: '', color: '', tipo: '', grado: '', equipador: '', colorPresa: '' }
+
+// 6/12 punto 2: mismo texto que EventCard.jsx (SALA_MAP) — la lista mostraba el slug crudo
+// ("sala_grande") en vez del nombre bonito.
+const SALA_LABEL = { entrada: 'Entrada', sala_grande: 'Sala Grande', cueva: 'Cueva' }
 
 // 6/12 (Ramiro): "Crear/Editar Bloke" — sustituye a AdminApp.jsx (que solo creaba) en
 // /tareas/crear-bloke y /setter. Dos pestañas sobre el MISMO formulario (BlokeEditor.jsx):
@@ -33,7 +38,7 @@ export default function BlokeManagerPage() {
       (!filtros.grado || (card.grado || 'medio') === filtros.grado) &&
       (!filtros.equipador || (card.equipador || 'alvaro') === filtros.equipador) &&
       (!filtros.colorPresa || (card.colorPresa || '') === filtros.colorPresa)
-    ))
+    )).sort(compararPorDiaYNumero)
   }, [cards, filtros])
 
   // El recién creado puede no estar aún en `cards` (el refresh tarda un poco) — se usa su propia
@@ -169,9 +174,18 @@ export default function BlokeManagerPage() {
                       className={`bloke-manager__item${seleccionadoId === card.postId ? ' bloke-manager__item--activo' : ''}`}
                       onClick={() => setSeleccionadoId(card.postId)}
                     >
+                      <span className="bloke-manager__item-thumb">
+                        {card.images?.[0] && (
+                          card.images[0].isVideo ? (
+                            <video src={`${card.images[0].url}#t=0.1`} muted preload="metadata" playsInline />
+                          ) : (
+                            <img src={card.images[0].url} alt="" />
+                          )
+                        )}
+                      </span>
                       <span className={`event-card__color event-card__color--${card.color}`}></span>
                       <span className="bloke-manager__item-title">{card.title}</span>
-                      <span className="bloke-manager__item-sala">{card.sala || 'entrada'}</span>
+                      <span className="bloke-manager__item-sala">{SALA_LABEL[card.sala || 'entrada'] || card.sala}</span>
                     </button>
                   </li>
                 ))}

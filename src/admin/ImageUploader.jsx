@@ -4,7 +4,10 @@ import './ImageUploader.css'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
-export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
+// 6/12 punto 3: `alreadyCount` es lo que el bloke ya tiene guardado (al editar) — el contador
+// "Medios (N/M)" tiene que verse como (ya guardado + nuevo)/tope, no solo lo elegido en esta
+// sesión (antes mostraba "0/2" editando un bloke con 1 vídeo ya guardado).
+export default function ImageUploader({ onImagesUploaded, maxImages = 6, alreadyCount = 0 }) {
   const [files, setFiles] = useState([])
   const [previews, setPreviews] = useState([])
   const [isUploading, setIsUploading] = useState(false)
@@ -13,9 +16,9 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
 
   const handleFileChange = (e) => {
     const selectedFiles = Array.from(e.target.files)
-    
-    // Limit to maxImages
-    const limitedFiles = selectedFiles.slice(0, maxImages - files.length)
+
+    // Limit to maxImages, contando lo que ya hay guardado + lo ya elegido en esta sesión
+    const limitedFiles = selectedFiles.slice(0, maxImages - alreadyCount - files.length)
     
     if (limitedFiles.length === 0) {
       setError(`Máximo ${maxImages} imágenes/videos permitidos`)
@@ -134,9 +137,9 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
   return (
     <div className="image-uploader">
       <div className="image-uploader__header">
-        <h3>Medios ({files.length}/{maxImages})</h3>
+        <h3>Medios ({alreadyCount + files.length}/{maxImages})</h3>
         <p className="image-uploader__help">
-          Sube 1-3 imágenes o videos. Se recomienda tamaño máximo 2MB por archivo.
+          Sube hasta {maxImages} imágenes o vídeos combinados. Se recomienda tamaño máximo 2MB por archivo.
         </p>
       </div>
 
@@ -182,9 +185,9 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
         </div>
       )}
 
-      {files.length < maxImages && (
+      {alreadyCount + files.length < maxImages && (
         <div className="image-uploader__upload-area">
-          <label className="image-uploader__file-label">
+          <label className="image-uploader__dropzone">
             <input
               type="file"
               accept="image/*,video/*"
@@ -193,12 +196,10 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
               disabled={isUploading}
               className="image-uploader__file-input"
             />
-            <span className="image-uploader__file-button">
-              Seleccionar imágenes o videos
-            </span>
-            <span className="image-uploader__file-hint">
-              Arrastra o haz clic para seleccionar
-            </span>
+            <div className="image-uploader__dropzone-icon">📁</div>
+            <div className="image-uploader__dropzone-text">
+              <strong>Toca aquí</strong> para elegir imágenes o vídeos
+            </div>
           </label>
         </div>
       )}
@@ -216,7 +217,7 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 3 }) {
           onClick={uploadImages}
           disabled={isUploading || files.length === 0}
         >
-          {isUploading ? 'Subiendo...' : 'Subir imágenes a WordPress'}
+          {isUploading ? 'Subiendo...' : 'Subir'}
         </button>
         
         <button

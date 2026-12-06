@@ -11,6 +11,7 @@ import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
 import FueraDeTiempoModal from '../components/FueraDeTiempoModal'
 import EntrarParaCompeModal from '../components/EntrarParaCompeModal'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
+import { compararPorDiaYNumero } from '../utils/ordenBlokes'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
@@ -535,7 +536,7 @@ function MainPage() {
   }, [pickerCard])
 
   const newCardIds = useMemo(() => {
-    const sorted = [...cards].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    const sorted = [...cards].sort(compararPorDiaYNumero)
     return new Set(sorted.slice(0, 10).map(c => c.id))
   }, [cards])
 
@@ -549,13 +550,13 @@ function MainPage() {
       .sort((a, b) => {
         if (sortMode === 'stars') {
           const diff = (b.totalInteractions || 0) - (a.totalInteractions || 0)
-          return diff !== 0 ? diff : new Date(b.timestamp) - new Date(a.timestamp)
+          return diff !== 0 ? diff : compararPorDiaYNumero(a, b)
         }
         if (sortMode === 'tops') {
           const diff = (b.completionCount || 0) - (a.completionCount || 0)
-          return diff !== 0 ? diff : new Date(b.timestamp) - new Date(a.timestamp)
+          return diff !== 0 ? diff : compararPorDiaYNumero(a, b)
         }
-        return new Date(b.timestamp) - new Date(a.timestamp)
+        return compararPorDiaYNumero(a, b)
       })
   }, [cards, activeSala, activeColor, sortMode])
 

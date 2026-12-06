@@ -6,6 +6,9 @@ import './BlokeForm.css'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
+// 6/12 punto 3: antes el tope era 3 (fotos y vídeos combinados) — se sube a 6.
+const MAX_MEDIA = 6
+
 // Category mapping - these should match your WordPress category IDs
 const CATEGORIES = [
   { id: 1, name: 'FUERZA', label: 'Fuerza' },
@@ -92,28 +95,30 @@ const EQUIPADORES = [
 ]
 
 function ColorToggle({ selectedColor, onColorChange, availableColors = ALL_COLORS }) {
+  // 6/12 punto 1: las clases de este botón nunca tuvieron CSS propio (eran "color-toggle__*",
+  // el formulario solo define "bloke-form__color-*") — se veían como texto plano sin marcar.
   return (
-    <div className="color-toggle">
-      <label className="color-toggle__label">Color del bloke</label>
-      <div className="color-toggle__options">
+    <>
+      <label>Color del bloke</label>
+      <div className="bloke-form__color-toggle">
         {availableColors.map((colorOption) => (
           <button
             key={colorOption.value}
             type="button"
-            className={`color-toggle__option ${selectedColor === colorOption.value ? 'color-toggle__option--selected' : ''}`}
+            className={`bloke-form__color-option${selectedColor === colorOption.value ? ' bloke-form__color-option--selected' : ''}`}
             onClick={() => onColorChange(colorOption.value)}
             title={colorOption.label}
             aria-label={colorOption.label}
           >
             <span
-              className="color-toggle__circle"
+              className="bloke-form__color-dot"
               style={{ backgroundColor: colorOption.color }}
             />
-            <span className="color-toggle__label-text">{colorOption.label}</span>
+            <span className="bloke-form__color-label">{colorOption.label}</span>
           </button>
         ))}
       </div>
-    </div>
+    </>
   )
 }
 
@@ -181,7 +186,7 @@ export default function BlokeEditor({ initial, onSaved }) {
   }
 
   const handleImagesUploaded = (nuevos) => {
-    setCampos(prev => ({ ...prev, images: [...prev.images, ...nuevos].slice(0, 3) }))
+    setCampos(prev => ({ ...prev, images: [...prev.images, ...nuevos].slice(0, MAX_MEDIA) }))
     setSubmitStatus({ type: 'success', message: `${nuevos.length} archivo(s) subidos correctamente` })
   }
 
@@ -217,7 +222,10 @@ export default function BlokeEditor({ initial, onSaved }) {
 
     if (!campos.title.trim()) { setSubmitStatus({ type: 'error', message: 'El título es obligatorio' }); return }
     if (!campos.description.trim()) { setSubmitStatus({ type: 'error', message: 'La descripción es obligatoria' }); return }
-    if (campos.selectedCategories.length === 0) { setSubmitStatus({ type: 'error', message: 'Selecciona al menos una categoría' }); return }
+    // 6/12 punto 5: en Crear sigue siendo obligatoria, pero en Editar bloquea sin salida a
+    // blokes de la compe que se publicaron sin categoría — "Guardar cambios" no puede depender
+    // de rellenar algo que nunca se pidió al crearlos.
+    if (!postId && campos.selectedCategories.length === 0) { setSubmitStatus({ type: 'error', message: 'Selecciona al menos una categoría' }); return }
     if (!campos.colorPresa) { setSubmitStatus({ type: 'error', message: 'Selecciona el color de las presas' }); return }
     if (!campos.sala) { setSubmitStatus({ type: 'error', message: 'Selecciona una sala' }); return }
     if (!campos.subsala) { setSubmitStatus({ type: 'error', message: 'Selecciona una subzona' }); return }
@@ -417,14 +425,15 @@ export default function BlokeEditor({ initial, onSaved }) {
                 </label>
               ))}
             </div>
-            {selectedCategories.length === 0 && <span className="bloke-form__hint">Selecciona al menos una categoría</span>}
+            {!postId && selectedCategories.length === 0 && <span className="bloke-form__hint">Selecciona al menos una categoría</span>}
+            {postId && selectedCategories.length === 0 && <span className="bloke-form__hint">Sin categoría (bloke de compe) — puedes guardar así</span>}
           </div>
         </div>
 
         <div className="bloke-form__section">
           <h2>Imágenes y vídeos</h2>
-          {images.length < 3 && (
-            <ImageUploader onImagesUploaded={handleImagesUploaded} maxImages={3 - images.length} />
+          {images.length < MAX_MEDIA && (
+            <ImageUploader onImagesUploaded={handleImagesUploaded} maxImages={MAX_MEDIA} alreadyCount={images.length} />
           )}
 
           {images.length > 0 && (
@@ -434,6 +443,13 @@ export default function BlokeEditor({ initial, onSaved }) {
                 {images.map((img, index) => (
                   <li key={img.id ?? index} className="bloke-form__media-item">
                     {index === 0 && <span title="Portada actual">⭐</span>}
+                    <span className="bloke-form__media-thumb">
+                      {img.isVideo ? (
+                        <video src={`${img.url}#t=0.1`} muted preload="metadata" playsInline />
+                      ) : (
+                        <img src={img.url} alt="" />
+                      )}
+                    </span>
                     <a href={img.url} target="_blank" rel="noopener noreferrer">
                       {img.isVideo ? 'Vídeo' : 'Imagen'} {index + 1}
                     </a>
