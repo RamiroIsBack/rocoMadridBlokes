@@ -4245,9 +4245,38 @@ function blokes_retirados_espacio_liberar($request) {
     return rest_ensure_response(blokes_retirados_espacio_recorrer(false));
 }
 
+// Tamaño real en disco de un adjunto: el original + todas las miniaturas que WordPress generó
+// para él (thumbnail, medium, large...), cada una un fichero aparte en la misma carpeta. Contar
+// solo el original (como antes) infravaloraba mucho el espacio real ocupado por las fotos.
+function blokes_tamano_attachment_con_miniaturas($att_id) {
+    $path = get_attached_file($att_id);
+    if (!$path || !file_exists($path)) return 0;
+    $bytes = filesize($path);
+
+    $meta = wp_get_attachment_metadata($att_id);
+    if (!empty($meta['sizes']) && is_array($meta['sizes'])) {
+        $dir = dirname($path);
+        $vistos = array();
+        foreach ($meta['sizes'] as $size) {
+            $file = $size['file'] ?? '';
+            if (!$file || isset($vistos[$file])) continue;
+            $vistos[$file] = true;
+            $size_path = $dir . '/' . $file;
+            if (file_exists($size_path)) $bytes += filesize($size_path);
+        }
+    }
+    return $bytes;
+}
+
 // Punto 7 (6/12): cuánto ocupan los medios de blokes en el servidor, para verlo en Superadmin
 // antes/después de usar el botón de arriba. Un escaneo manual a petición (botón), no un cron —
 // nada que se recalcule solo en bucle (punto C de la misma nota, picos de CPU del plan).
+// 7/12 (Ramiro, comparado contra un recuento manual): la versión anterior solo miraba
+// bloke_gallery (se perdía la portada cuando bloke_featured_id/el featured_media nativo no
+// estaba también en la galería) y solo el fichero original (sin las miniaturas generadas por
+// WordPress) — infravaloraba mucho el total. Además acumulaba publicados y retirados en las
+// mismas variables antes de separarlos, así que "retirados" terminaba mostrando el mismo número
+// que el total en vez de su propio subconjunto.
 function blokes_almacenamiento_resumen($request) {
     $es_multisite = is_multisite();
     if ($es_multisite) switch_to_blog(1);
@@ -4259,29 +4288,40 @@ function blokes_almacenamiento_resumen($request) {
         'fields'         => 'ids',
     ));
 
-    $fotos_bytes = 0; $fotos_n = 0;
-    $videos_bytes = 0; $videos_n = 0;
-    $retirados_n = 0; $retirados_fotos_bytes = 0; $retirados_videos_bytes = 0;
+    $pub_fotos_bytes = 0; $pub_fotos_n = 0;
+    $pub_videos_bytes = 0; $pub_videos_n = 0;
+    $ret_fotos_bytes = 0; $ret_fotos_n = 0;
+    $ret_videos_bytes = 0; $ret_videos_n = 0;
+    $retirados_n = 0;
 
     foreach ($ids as $post_id) {
         $retirado = (bool) get_post_meta($post_id, 'bloke_retirado', true);
         if ($retirado) $retirados_n++;
 
+        // Portada (nativa de WordPress y/o bloke_featured_id, que puede ser la misma o no) +
+        // galería entera, todo junto en un set para no contar dos veces el mismo adjunto.
+        $att_ids = array();
+        $featured_native = (int) get_post_thumbnail_id($post_id);
+        if ($featured_native) $att_ids[$featured_native] = true;
+        $featured_meta = (int) get_post_meta($post_id, 'bloke_featured_id', true);
+        if ($featured_meta) $att_ids[$featured_meta] = true;
+
         $galeria = get_field('bloke_gallery', $post_id);
-        if (!is_array($galeria)) continue;
+        if (is_array($galeria)) {
+            foreach ($galeria as $item) {
+                $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+                if ($att_id) $att_ids[$att_id] = true;
+            }
+        }
 
-        foreach ($galeria as $item) {
-            $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
-            if (!$att_id) continue;
-            $path = get_attached_file($att_id);
-            $bytes = ($path && file_exists($path)) ? filesize($path) : 0;
-
+        foreach (array_keys($att_ids) as $att_id) {
+            $bytes = blokes_tamano_attachment_con_miniaturas($att_id);
             if (wp_attachment_is_image($att_id)) {
-                $fotos_bytes += $bytes; $fotos_n++;
-                if ($retirado) $retirados_fotos_bytes += $bytes;
+                if ($retirado) { $ret_fotos_bytes += $bytes; $ret_fotos_n++; }
+                else { $pub_fotos_bytes += $bytes; $pub_fotos_n++; }
             } else {
-                $videos_bytes += $bytes; $videos_n++;
-                if ($retirado) $retirados_videos_bytes += $bytes;
+                if ($retirado) { $ret_videos_bytes += $bytes; $ret_videos_n++; }
+                else { $pub_videos_bytes += $bytes; $pub_videos_n++; }
             }
         }
     }
@@ -4289,14 +4329,16 @@ function blokes_almacenamiento_resumen($request) {
     if ($es_multisite) restore_current_blog();
 
     return rest_ensure_response(array(
-        'fotos'     => array('n' => $fotos_n, 'mb' => round($fotos_bytes / 1048576, 1)),
-        'videos'    => array('n' => $videos_n, 'mb' => round($videos_bytes / 1048576, 1)),
+        'fotos'     => array('n' => $pub_fotos_n + $ret_fotos_n, 'mb' => round(($pub_fotos_bytes + $ret_fotos_bytes) / 1048576, 1)),
+        'videos'    => array('n' => $pub_videos_n + $ret_videos_n, 'mb' => round(($pub_videos_bytes + $ret_videos_bytes) / 1048576, 1)),
         'retirados' => array(
             'n'         => $retirados_n,
-            'fotos_mb'  => round($retirados_fotos_bytes / 1048576, 1),
-            'videos_mb' => round($retirados_videos_bytes / 1048576, 1),
+            'fotos_n'   => $ret_fotos_n,
+            'fotos_mb'  => round($ret_fotos_bytes / 1048576, 1),
+            'videos_n'  => $ret_videos_n,
+            'videos_mb' => round($ret_videos_bytes / 1048576, 1),
         ),
-        'total_mb'  => round(($fotos_bytes + $videos_bytes) / 1048576, 1),
+        'total_mb'  => round(($pub_fotos_bytes + $ret_fotos_bytes + $pub_videos_bytes + $ret_videos_bytes) / 1048576, 1),
     ));
 }
 
@@ -13433,17 +13475,19 @@ function blokes_ensure_campanas_tables() {
         UNIQUE KEY telefono (telefono)
     ) {$charset};");
     dbDelta("CREATE TABLE " . blokes_campanas_table() . " (
-        id                bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-        nombre            varchar(190) NOT NULL DEFAULT '',
-        plantilla_adulto  text         NOT NULL,
-        plantilla_menor   text         NOT NULL,
-        remitente         varchar(60)  NOT NULL DEFAULT '',
-        listas            varchar(100) NOT NULL DEFAULT '',
-        fecha_fin         date         NULL,
-        activa            tinyint(1)   NOT NULL DEFAULT 1,
-        destino_enlace    varchar(255) NOT NULL DEFAULT '',
-        created_at        datetime     NOT NULL,
-        created_by        varchar(100) NOT NULL DEFAULT '',
+        id                   bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        nombre               varchar(190) NOT NULL DEFAULT '',
+        plantilla_adulto     text         NOT NULL,
+        plantilla_menor      text         NOT NULL,
+        remitente            varchar(60)  NOT NULL DEFAULT '',
+        listas               varchar(100) NOT NULL DEFAULT '',
+        fecha_fin            date         NULL,
+        activa               tinyint(1)   NOT NULL DEFAULT 1,
+        destino_enlace       varchar(255) NOT NULL DEFAULT '',
+        compe_id             bigint(20) UNSIGNED NULL,
+        excluir_otra_activa  tinyint(1)   NOT NULL DEFAULT 0,
+        created_at           datetime     NOT NULL,
+        created_by           varchar(100) NOT NULL DEFAULT '',
         PRIMARY KEY (id)
     ) {$charset};");
     dbDelta("CREATE TABLE " . blokes_campana_envios_table() . " (
@@ -13928,6 +13972,106 @@ function blokes_campanas_clasificar($telefono, $subs_por_tel, $externos_por_tel,
     return 'antiguos';
 }
 
+// 7/12 (Ramiro, "Participantes de una compe" como tipo de lista): todo el que tiene al menos un
+// resultado (validado) en la compe $competition_id, con su teléfono y si su categoría es
+// infantil (→ plantilla_menor) — cuentas de verdad y participantes rápidos (sin cuenta). Los
+// "placeholder" se descartan: esa tabla no guarda teléfono, no hay forma de escribirles.
+function blokes_campanas_compe_resolver_participantes($competition_id) {
+    global $wpdb;
+    $filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT DISTINCT participante_tipo, participante_id FROM " . progreso_equip_table('comp_resultados') . "
+         WHERE competition_id = %d AND estado = 'validado' AND participante_tipo IN ('user', 'rapido')",
+        $competition_id
+    ), ARRAY_A);
+    if (!$filas) return array();
+
+    $categorias_por_clave = array();
+    foreach ($wpdb->get_results($wpdb->prepare(
+        "SELECT participante_tipo, participante_id, categoria FROM " . progreso_equip_table('comp_categorias') . " WHERE competition_id = %d",
+        $competition_id
+    ), ARRAY_A) as $c) {
+        $categorias_por_clave[$c['participante_tipo'] . ':' . intval($c['participante_id'])] = $c['categoria'];
+    }
+
+    $rapido_ids = array();
+    foreach ($filas as $f) {
+        if ($f['participante_tipo'] === 'rapido') $rapido_ids[intval($f['participante_id'])] = true;
+    }
+    $rapidos_por_id = array();
+    if ($rapido_ids) {
+        $ids = array_keys($rapido_ids);
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        foreach ($wpdb->get_results($wpdb->prepare(
+            "SELECT id, nombre, telefono FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id IN ($ph)", ...$ids
+        ), ARRAY_A) as $r) {
+            $rapidos_por_id[intval($r['id'])] = $r;
+        }
+    }
+
+    $out = array();
+    foreach ($filas as $f) {
+        $tipo = $f['participante_tipo'];
+        $id   = intval($f['participante_id']);
+        $categoria = $categorias_por_clave[$tipo . ':' . $id] ?? '';
+        $nombre = ''; $telefono = '';
+        if ($tipo === 'rapido') {
+            $r = $rapidos_por_id[$id] ?? null;
+            if (!$r) continue;
+            $nombre = $r['nombre']; $telefono = $r['telefono'];
+        } else { // 'user' — get_user_meta/get_userdata usan la tabla global de usuarios, no hace
+                 // falta switch_to_blog (solo get_posts() necesita cambiar de sitio).
+            $u = get_userdata($id);
+            if (!$u) continue;
+            $nombre = trim($u->first_name . ' ' . $u->last_name) ?: $u->display_name;
+            $telefono = (string) get_user_meta($id, 'billing_phone', true);
+        }
+        $telefono = blokes_externos_normaliza_telefono($telefono);
+        if ($telefono === '') continue;
+        $out[] = array(
+            'telefono' => $telefono, 'nombre' => trim($nombre) ?: '(sin nombre)',
+            'tipo' => $categoria === 'infantil' ? 'menor' : 'adulto',
+        );
+    }
+    return $out;
+}
+
+// Da de alta (o completa) en wp_blokes_contactos a cada participante de la compe $competition_id
+// que tenga teléfono, para que puedan entrar en una campaña igual que cualquier otro contacto
+// (BAJA/optin, envíos, trazabilidad...). Fusiona por teléfono sin pisar origen/tipo ya existentes
+// (mismo criterio que superadmin_campanas_importar_contactos) — si ya era "actuales" o "antiguos"
+// por su suscripción, eso no cambia solo por haber participado en la compe. Devuelve el conjunto
+// de IDs de contacto (participe en la compe), para que destinatarios() los incluya aparte de la
+// clasificación normal.
+function blokes_campanas_sincronizar_compe_contactos($competition_id) {
+    global $wpdb;
+    $participantes = blokes_campanas_compe_resolver_participantes($competition_id);
+    $ids = array();
+    foreach ($participantes as $p) {
+        $existente = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM " . blokes_contactos_table() . " WHERE telefono = %s", $p['telefono']
+        ), ARRAY_A);
+        if ($existente) {
+            $nombres_antes = json_decode($existente['nombres'], true);
+            if (!is_array($nombres_antes)) $nombres_antes = array_filter(array($nombres_antes));
+            $nombres = array_values(array_unique(array_merge($nombres_antes, array($p['nombre']))));
+            $wpdb->update(blokes_contactos_table(), array(
+                'nombres'    => wp_json_encode($nombres),
+                'tipo'       => $p['tipo'] !== 'adulto' ? $p['tipo'] : $existente['tipo'],
+                'updated_at' => current_time('mysql'),
+            ), array('id' => $existente['id']));
+            $ids[intval($existente['id'])] = true;
+        } else {
+            $wpdb->insert(blokes_contactos_table(), array(
+                'telefono' => $p['telefono'], 'nombres' => wp_json_encode(array($p['nombre'])),
+                'tipo' => $p['tipo'], 'origen' => 'compe_' . intval($competition_id),
+                'created_at' => current_time('mysql'), 'updated_at' => current_time('mysql'),
+            ));
+            $ids[intval($wpdb->insert_id)] = true;
+        }
+    }
+    return $ids;
+}
+
 // Alta/importación de contactos: subida desde el navegador (xlsx/CSV parseado en cliente), o la
 // bandeja de "Grupos" cuando Eva marca un consentimiento a mano más adelante (fase b). Fusiona
 // por teléfono: si ya existe, añade los nombres nuevos a los que ya tenía (no los sustituye) y
@@ -14089,6 +14233,8 @@ function superadmin_campanas_listar($request) {
             'plantillaAdulto' => $r['plantilla_adulto'], 'plantillaMenor' => $r['plantilla_menor'],
             'remitente' => $r['remitente'], 'listas' => array_filter(explode(',', $r['listas'])),
             'destinoEnlace' => $r['destino_enlace'] ?: '',
+            'compeId' => $r['compe_id'] ? intval($r['compe_id']) : null,
+            'excluirOtraActiva' => (bool) ($r['excluir_otra_activa'] ?? 0),
             'fechaFin' => $r['fecha_fin'], 'activa' => (bool) $r['activa'], 'createdAt' => $r['created_at'],
             'enviados' => intval($stats['enviados'] ?? 0), 'respondidos' => intval($stats['respondidos'] ?? 0),
             'bajas' => intval($stats['bajas'] ?? 0), 'apuntados' => intval($stats['apuntados'] ?? 0),
@@ -14101,14 +14247,26 @@ function superadmin_campanas_listar($request) {
     return rest_ensure_response(array('success' => true, 'data' => $out));
 }
 
+// Listas que vienen de clasificar wp_blokes_contactos (actuales/nuevos/en_espera/antiguos) +
+// "compe_participantes" (7/12), que en vez de clasificar un contacto ya existente IMPORTA a
+// quien tiene resultado en la compe elegida (compe_id) — necesita ese dato aparte, por eso la
+// validación de abajo es distinta a la de las demás.
+function blokes_campanas_listas_validas() {
+    return array('actuales', 'nuevos', 'en_espera', 'antiguos', 'compe_participantes');
+}
+
 function superadmin_campanas_crear($request) {
     blokes_ensure_campanas_tables();
     global $wpdb;
     $body = $request->get_json_params();
     $nombre = sanitize_text_field((string) ($body['nombre'] ?? ''));
-    $listas = is_array($body['listas'] ?? null) ? array_intersect($body['listas'], array('actuales', 'nuevos', 'en_espera', 'antiguos')) : array();
+    $listas = is_array($body['listas'] ?? null) ? array_intersect($body['listas'], blokes_campanas_listas_validas()) : array();
     if ($nombre === '' || empty($listas)) {
-        return new WP_Error('bad_request', 'Falta el nombre o la lista (actuales/nuevos/antiguos).', array('status' => 400));
+        return new WP_Error('bad_request', 'Falta el nombre o la lista (actuales/nuevos/antiguos/compe_participantes).', array('status' => 400));
+    }
+    $compe_id = in_array('compe_participantes', $listas, true) ? intval($body['compeId'] ?? 0) : 0;
+    if (in_array('compe_participantes', $listas, true) && !$compe_id) {
+        return new WP_Error('bad_request', 'Elige la compe para "Participantes de una compe".', array('status' => 400));
     }
     $u = wp_get_current_user();
     $wpdb->insert(blokes_campanas_table(), array(
@@ -14119,6 +14277,8 @@ function superadmin_campanas_crear($request) {
         'listas' => implode(',', $listas),
         'fecha_fin' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($body['fechaFin'] ?? '')) ? $body['fechaFin'] : null,
         'destino_enlace' => esc_url_raw((string) ($body['destinoEnlace'] ?? '')),
+        'compe_id' => $compe_id ?: null,
+        'excluir_otra_activa' => !empty($body['excluirOtraActiva']) ? 1 : 0,
         'activa' => 1, 'created_at' => current_time('mysql'), 'created_by' => $u ? $u->user_login : '',
     ));
     return rest_ensure_response(array('success' => true, 'data' => array('id' => $wpdb->insert_id)));
@@ -14140,15 +14300,25 @@ function superadmin_campanas_editar($request) {
     if (isset($body['plantillaMenor']))  $campos['plantilla_menor']  = sanitize_textarea_field((string) $body['plantillaMenor']);
     if (isset($body['remitente'])) $campos['remitente'] = sanitize_text_field((string) $body['remitente']);
     if (isset($body['destinoEnlace'])) $campos['destino_enlace'] = esc_url_raw((string) $body['destinoEnlace']);
+    $listas_finales = isset($body['listas']) ? null : array_filter(explode(',', $actual['listas']));
     if (isset($body['listas'])) {
-        $listas = is_array($body['listas']) ? array_intersect($body['listas'], array('actuales', 'nuevos', 'en_espera', 'antiguos')) : array();
+        $listas = is_array($body['listas']) ? array_intersect($body['listas'], blokes_campanas_listas_validas()) : array();
         if (empty($listas)) return new WP_Error('bad_request', 'Elige al menos una lista.', array('status' => 400));
         $campos['listas'] = implode(',', $listas);
+        $listas_finales = $listas;
+    }
+    if (in_array('compe_participantes', $listas_finales, true)) {
+        $compe_id = isset($body['compeId']) ? intval($body['compeId']) : intval($actual['compe_id']);
+        if (!$compe_id) return new WP_Error('bad_request', 'Elige la compe para "Participantes de una compe".', array('status' => 400));
+        $campos['compe_id'] = $compe_id;
+    } elseif (isset($body['listas'])) {
+        $campos['compe_id'] = null; // ya no es de tipo compe: no se queda un compe_id suelto sin usar
     }
     if (array_key_exists('fechaFin', $body)) {
         $campos['fecha_fin'] = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $body['fechaFin']) ? $body['fechaFin'] : null;
     }
     if (isset($body['activa'])) $campos['activa'] = !empty($body['activa']) ? 1 : 0;
+    if (isset($body['excluirOtraActiva'])) $campos['excluir_otra_activa'] = !empty($body['excluirOtraActiva']) ? 1 : 0;
     if (empty($campos)) return new WP_Error('bad_request', 'Nada que actualizar.', array('status' => 400));
 
     $wpdb->update(blokes_campanas_table(), $campos, array('id' => $id));
@@ -14242,7 +14412,40 @@ function superadmin_campanas_destinatarios($request) {
     // en una campaña de antiguos ("volvió"), pero no en una de actuales/nuevos/en_espera: ahí
     // casi todos YA están en vigor antes de mandarles nada, y salían "Se apuntaron" sin haber
     // hecho nada (cowork, 10/11 13:10 — campaña #2, 10 de 12 enviados marcados así de golpe).
-    $es_campana_vigentes = (bool) array_intersect($listas, array('actuales', 'nuevos', 'en_espera'));
+    // compe_participantes (7/12) entra en el mismo grupo: participar en una compe no es "volver".
+    $es_campana_vigentes = (bool) array_intersect($listas, array('actuales', 'nuevos', 'en_espera', 'compe_participantes'));
+
+    // "Participantes de una compe" (7/12): no son contactos que ya existieran clasificados por
+    // su propia suscripción — hay que importarlos primero (por teléfono) para que puedan entrar
+    // en el reparto de abajo igual que cualquier otro.
+    $compe_contacto_ids = array();
+    if (in_array('compe_participantes', $listas, true) && !empty($campana['compe_id'])) {
+        $compe_contacto_ids = blokes_campanas_sincronizar_compe_contactos(intval($campana['compe_id']));
+    }
+
+    // "Excluir a quien ya está en otra campaña activa" (7/12, Ramiro): para no mandar dos
+    // mensajes a la misma persona desde dos campañas en marcha a la vez (p. ej. ya está en la
+    // campaña de actuales/nuevos/en_espera y también participó en la compe). No es por histórico
+    // de envíos (eso ya lo respeta el "!$envio" de cada filtro) sino por si la otra campaña
+    // también lo incluiría ahora mismo: mismo criterio (lista clasificada, o compe) que esta.
+    $otras_listas_excluidas = array(); // 'actuales'/'nuevos'/... => true, lo reclama otra campaña activa
+    $otros_compe_ids_excluidos = array(); // contacto_id => true, viene de otra campaña de compe
+    if (!empty($campana['excluir_otra_activa'])) {
+        $otras = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM " . blokes_campanas_table() . " WHERE activa = 1 AND id != %d", $id
+        ), ARRAY_A);
+        foreach ($otras as $otra) {
+            $otra_listas = array_filter(explode(',', $otra['listas']));
+            foreach (array_intersect($otra_listas, array('actuales', 'nuevos', 'en_espera', 'antiguos')) as $l) {
+                $otras_listas_excluidas[$l] = true;
+            }
+            if (in_array('compe_participantes', $otra_listas, true) && !empty($otra['compe_id'])) {
+                foreach (blokes_campanas_sincronizar_compe_contactos(intval($otra['compe_id'])) as $cid => $v) {
+                    $otros_compe_ids_excluidos[$cid] = true;
+                }
+            }
+        }
+    }
 
     $subs_por_tel     = blokes_campanas_subs_por_telefono();
     $externos_por_tel = blokes_campanas_externos_por_telefono();
@@ -14263,7 +14466,13 @@ function superadmin_campanas_destinatarios($request) {
         if (($c['baja_mensajes'] || $c['optin_whatsapp'] === 'no') && !$envio) continue;
         $tel   = blokes_externos_normaliza_telefono($c['telefono']);
         $lista = blokes_campanas_clasificar($tel, $subs_por_tel, $externos_por_tel, $c);
-        if (!in_array($lista, $listas, true) && !$envio) continue;
+        $es_compe_de_esta = isset($compe_contacto_ids[intval($c['id'])]) && in_array('compe_participantes', $listas, true);
+        if (!in_array($lista, $listas, true) && !$es_compe_de_esta && !$envio) continue;
+
+        if (!$envio && (
+            ($lista && isset($otras_listas_excluidas[$lista])) ||
+            isset($otros_compe_ids_excluidos[intval($c['id'])])
+        )) continue;
 
         $ya_en_vigor = isset($subs_por_tel[$tel]) && in_array($subs_por_tel[$tel]['status'], array('active', 'on-hold', 'pending'), true)
             || isset($externos_por_tel[$tel]);

@@ -5,18 +5,33 @@ import {
   campanasListar, campanasCrear, campanasEditar, campanasDestinatarios, campanasMarcarAccion,
   campanasDeshacerEnviados, campanasRecalcularIndirectas, campanasReclasificarTipo,
 } from '../hooks/useSuperAdmin'
+import { fetchWithNonceRetry } from '../utils/wpNonce'
 import './CampanasSection.css'
+
+const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
+// Mismo endpoint que ya usa Organización para listar compes (OrganizacionPage.jsx) — reutilizado
+// aquí solo para el desplegable de "Participantes de una compe" (7/12).
+async function listarCompeticiones() {
+  const res = await fetchWithNonceRetry(() => fetch(`${CLUB_URL}/wp-json/progreso/v1/equipacion/competitions`, {
+    headers: { 'X-WP-Nonce': window.blokesSiteData?.clubNonce || window.blokesSiteData?.nonce || '' },
+  }))
+  const json = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(json?.message || `HTTP ${res.status}`)
+  return json?.data || []
+}
 
 const LISTA_LABEL = {
   actuales: 'Actuales', nuevos: 'Nuevos', en_espera: 'En espera (impago reciente)', antiguos: 'Antiguos',
+  compe_participantes: 'Participantes de una compe',
   bajas: 'Bajas de mensajes', sin_clasificar: 'Sin clasificar',
 }
-const CAMPANA_LISTAS = ['actuales', 'nuevos', 'en_espera', 'antiguos']
+const CAMPANA_LISTAS = ['actuales', 'nuevos', 'en_espera', 'antiguos', 'compe_participantes']
 // El filtro "ya en vigor ahora mismo" solo tiene sentido en una campaña de solo-antiguos (no
 // mandar "¿te animas a volver?" a quien ya viene). En una campaña que incluye actuales/nuevos/
 // en_espera, esas personas SON el destinatario — filtrarlas escondía a 184 de 185 (Ramiro,
-// 09/11 11:40, campaña #2 "Compe RocoMadrid + app Blokes").
-const LISTAS_VIGENTES = ['actuales', 'nuevos', 'en_espera']
+// 09/11 11:40, campaña #2 "Compe RocoMadrid + app Blokes"). compe_participantes (7/12) igual:
+// participar en una compe no es "volver", casi todos ya están en vigor.
+const LISTAS_VIGENTES = ['actuales', 'nuevos', 'en_espera', 'compe_participantes']
 
 // Marca de consentimiento de WhatsApp, igual en Contactos y en la lista de envío de una
 // campaña: gris = sin preguntar, verde = sí, rojo = no/BAJA.
@@ -279,7 +294,7 @@ function CrearCampanaPanel({ sugeridas, onCreated, editando, onEdited, onCancelE
   const base = editando || {}
   const [nombre, setNombre]               = useState(base.nombre || '')
   const [listas, setListas]               = useState(() => {
-    const init = { actuales: false, nuevos: false, en_espera: false, antiguos: true }
+    const init = { actuales: false, nuevos: false, en_espera: false, antiguos: true, compe_participantes: false }
     if (editando) { Object.keys(init).forEach(k => { init[k] = editando.listas.includes(k) }) }
     return init
   })
@@ -288,6 +303,9 @@ function CrearCampanaPanel({ sugeridas, onCreated, editando, onEdited, onCancelE
   const [remitente, setRemitente]         = useState(base.remitente || '')
   const [destinoEnlace, setDestinoEnlace] = useState(base.destinoEnlace || '')
   const [fechaFin, setFechaFin]           = useState(base.fechaFin || '')
+  const [compeId, setCompeId]             = useState(base.compeId || '')
+  const [excluirOtraActiva, setExcluirOtraActiva] = useState(!!base.excluirOtraActiva)
+  const [competiciones, setCompeticiones] = useState([])
   const [saving, setSaving]               = useState(false)
   const [error, setError]                 = useState(null)
 
@@ -299,14 +317,23 @@ function CrearCampanaPanel({ sugeridas, onCreated, editando, onEdited, onCancelE
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sugeridas])
 
+  // Solo hace falta la lista de compes cuando se elige "Participantes de una compe" — se carga
+  // de una vez al montar el formulario (son pocas, no merece la pena esperar al clic).
+  useEffect(() => { listarCompeticiones().then(setCompeticiones).catch(() => {}) }, [])
+
   const handleGuardar = async () => {
     setError(null)
     const listasElegidas = Object.entries(listas).filter(([, v]) => v).map(([k]) => k)
     if (!nombre.trim()) { setError('Pon un nombre a la campaña.'); return }
     if (!listasElegidas.length) { setError('Elige al menos una lista.'); return }
+    if (listasElegidas.includes('compe_participantes') && !compeId) { setError('Elige la compe para "Participantes de una compe".'); return }
     setSaving(true)
     try {
-      const body = { nombre, listas: listasElegidas, plantillaAdulto, plantillaMenor, remitente, destinoEnlace, fechaFin: fechaFin || null }
+      const body = {
+        nombre, listas: listasElegidas, plantillaAdulto, plantillaMenor, remitente, destinoEnlace, fechaFin: fechaFin || null,
+        compeId: listasElegidas.includes('compe_participantes') ? Number(compeId) : null,
+        excluirOtraActiva,
+      }
       if (editando) {
         await campanasEditar(editando.id, body)
         if (onEdited) onEdited()
@@ -333,6 +360,18 @@ function CrearCampanaPanel({ sugeridas, onCreated, editando, onEdited, onCancelE
             </label>
           ))}
         </div>
+      </label>
+      {listas.compe_participantes && (
+        <label className="cmp-field">Compe
+          <select className="cmp-input" value={compeId} onChange={e => setCompeId(e.target.value)}>
+            <option value="">— Elige la compe —</option>
+            {competiciones.map(c => <option key={c.id} value={c.id}>{c.name || `Compe #${c.id}`} ({c.compDate})</option>)}
+          </select>
+        </label>
+      )}
+      <label className="cmp-check">
+        <input type="checkbox" checked={excluirOtraActiva} onChange={e => setExcluirOtraActiva(e.target.checked)} />
+        Excluir a quien ya está en otra campaña activa (no mandar dos mensajes a la misma persona)
       </label>
       <label className="cmp-field">Remitente
         <input className="cmp-input" type="text" value={remitente} onChange={e => setRemitente(e.target.value)} placeholder="Ramiro" />
