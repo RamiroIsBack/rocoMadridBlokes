@@ -1353,6 +1353,8 @@ details[open] .sa-collapsible__arrow {
 .bud-rep-total { float: right; text-transform: none; letter-spacing: 0; }
 .bud-rep-warn { margin-top: 12px; padding: 6px 10px; background: #fbf3d9; color: #92400e; border-left: 3px solid var(--pr-gold); }
 .bud-rep-movs { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 2px; font-size: 7.5pt; color: var(--pr-muted); }
+.bud-rep-motivo { margin-top: 3px; font-size: 8pt; color: var(--pr-ink); }
+.bud-rep-motivo--pending { color: #8a6500; font-style: italic; }
 .bud-rep-analysis p, .bud-rep-analysis ul { margin: 0 0 8px; }
 .bud-rep-analysis ul { padding-left: 18px; }
 .bud-rep-analysis li { margin-bottom: 4px; }
