@@ -1348,8 +1348,8 @@ details[open] .sa-collapsible__arrow {
 .bud-report .pr-meta { border-left: none; border-right: none; }
 .bud-report .pr-kpi__sub { display: block; font-size: 7.5pt; color: var(--pr-muted); margin-top: 2px; }
 .bud-report .pr-kpi--total .pr-kpi__sub { color: #c9c2b4; }
-.bud-report .bud-neg { color: #b42318; }
-.bud-report .bud-pos { color: #166534; }
+.bud-report .bud-neg { color: #b42318 !important; }
+.bud-report .bud-pos { color: #166534 !important; }
 .bud-rep-total { float: right; text-transform: none; letter-spacing: 0; }
 .bud-rep-warn { margin-top: 12px; padding: 6px 10px; background: #fbf3d9; color: #92400e; border-left: 3px solid var(--pr-gold); }
 .bud-rep-movs { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 2px; font-size: 7.5pt; color: var(--pr-muted); }
