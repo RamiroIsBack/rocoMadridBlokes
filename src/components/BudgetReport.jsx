@@ -1,10 +1,13 @@
+import { useState, useEffect } from 'react'
 import { CATEGORIES } from '../utils/expensesParser'
+import { gestionExpenseVariacionesGet, gestionExpenseVariacionSet } from '../hooks/useSuperAdmin'
 import { useIncomeGoal } from '../hooks/useBudget'
 import { sum, round2, signedAmount, groupOf, REPORT_MERGE, TOLERANCE_PCT, TOLERANCE_MIN } from '../utils/budget'
 import { monthLabel, fmtEur, fmtDate, todayISO } from '../utils/monthFormat'
 import { INFORMES } from '../data/informes'
 
 const pad = n => String(n).padStart(2, '0')
+const noteKey = (monthKey, cat) => `motivo|${monthKey}|${cat}`
 const catLabel = cat => CATEGORIES[cat] || cat
 const tol = b => Math.max(Math.abs(b) * TOLERANCE_PCT, TOLERANCE_MIN)
 const signed = v => `${v > 0.005 ? '+' : v < -0.005 ? '−' : ''}${fmtEur(Math.abs(v))}`
@@ -79,6 +82,18 @@ export default function BudgetReport({ year, month: m, cats: rawCats, loaded, in
   const totB = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.budget[i])))
   const totR = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.real[i])))
   const { goalIn, covered, ready } = useIncomeGoal(year, totB)
+  // Motivos escritos desde la app: notas compartidas del servidor (mismo almacén que las notas de
+  // "Variaciones a revisar" de Gastos banco, con claves propias "motivo|AAAA-MM|categoría")
+  const [notes, setNotes] = useState({})
+  const [editing, setEditing] = useState({})
+  const [saving, setSaving] = useState(null)
+  const [noteErr, setNoteErr] = useState('')
+  useEffect(() => {
+    let alive = true
+    gestionExpenseVariacionesGet().then(map => { if (alive && map && typeof map === 'object') setNotes(map) }).catch(() => {})
+    return () => { alive = false }
+  }, [])
+  useEffect(() => { setEditing({}); setNoteErr('') }, [year, m])
   if (!ready) return <p className="sa-loading">Cargando…</p>
   const coveredIdx = covered.map((v, i) => (v ? i : null)).filter(i => i !== null)
   const inR = income || Array(12).fill(0)
@@ -112,11 +127,43 @@ export default function BudgetReport({ year, month: m, cats: rawCats, loaded, in
   const entry = INFORMES[key]
   const text = typeof entry === 'string' ? entry : entry?.analisis
   const motivos = (typeof entry === 'object' && entry?.motivos) || {}
-  const Motivo = ({ cat }) => (
-    <div className={`bud-rep-motivo${motivos[cat] ? '' : ' bud-rep-motivo--pending'}`}>
-      <b>Motivo:</b> {motivos[cat] || 'pendiente de justificar'}
-    </div>
-  )
+  // Lo escrito en la app (servidor) manda sobre lo escrito en informes.js
+  const motivoOf = cat => notes[noteKey(key, cat)] || motivos[cat] || ''
+  const saveMotivo = async (cat) => {
+    const k = noteKey(key, cat)
+    const txt = (editing[cat] || '').replace(/\s+/g, ' ').trim()
+    setSaving(cat); setNoteErr('')
+    try {
+      const map = await gestionExpenseVariacionSet(k, txt)
+      setNotes(map && typeof map === 'object' ? map : (p => { const n = { ...p }; txt ? n[k] = txt : delete n[k]; return n }))
+      setEditing(e => { const n = { ...e }; delete n[cat]; return n })
+    } catch (e) {
+      setNoteErr(`No se pudo guardar el motivo: ${e.message || e}`)
+    } finally { setSaving(null) }
+  }
+  // Se llama como función (no como componente) para que el cuadro de texto no pierda el foco al escribir
+  const renderMotivo = cat => {
+    const txt = motivoOf(cat)
+    if (editing[cat] !== undefined) {
+      return (
+        <div className="bud-rep-motivo bud-rep-motivo--edit no-print">
+          <textarea value={editing[cat]} rows={2} maxLength={500} autoFocus placeholder="¿Por qué se pasó esta partida?"
+            onChange={e => { const v = e.target.value; setEditing(p => ({ ...p, [cat]: v })) }} />
+          <div className="bud-rep-motivo__actions">
+            <button className="sa-pay-action" disabled={saving === cat} onClick={() => saveMotivo(cat)}>{saving === cat ? 'Guardando…' : 'Guardar'}</button>
+            <button className="sa-pay-action" disabled={saving === cat} onClick={() => setEditing(p => { const n = { ...p }; delete n[cat]; return n })}>Cancelar</button>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <div className={`bud-rep-motivo${txt ? '' : ' bud-rep-motivo--pending'}`}>
+        <b>Motivo:</b> {txt || 'pendiente de justificar'}
+        {' '}<button className="bud-rep-motivo__edit no-print" title="Escribir el motivo"
+          onClick={() => setEditing(p => ({ ...p, [cat]: notes[noteKey(key, cat)] || motivos[cat] || '' }))}>✏️</button>
+      </div>
+    )
+  }
 
   const today = fmtDate(todayISO())
   // Número de cada apartado, según los que salen este mes
@@ -184,6 +231,7 @@ export default function BudgetReport({ year, month: m, cats: rawCats, loaded, in
             {/* ── Sobrecostes ── */}
             <section className="pr-section">
               <h2 className="pr-title">{num()} Sobrecostes <span className="bud-rep-total bud-neg">{signed(overTotal + unbTotal)}</span></h2>
+              {noteErr && <p className="bud-rep-warn no-print">{noteErr}</p>}
               {over.length === 0 && unbudgeted.length === 0
                 ? <p className="pr-empty">Ninguna partida se ha pasado de lo presupuestado.</p>
                 : (
@@ -192,7 +240,7 @@ export default function BudgetReport({ year, month: m, cats: rawCats, loaded, in
                     <tbody>
                       {over.map(x => (
                         <tr key={x.cat}>
-                          <td><strong>{rowLabel(x)}</strong><Movs items={x.items} /><Motivo cat={x.cat} /></td>
+                          <td><strong>{rowLabel(x)}</strong><Movs items={x.items} />{renderMotivo(x.cat)}</td>
                           <td className="num">{fmtEur(x.b)}</td>
                           <td className="num">{fmtEur(x.r)}</td>
                           <td className="num bud-neg">{signed(x.d)}</td>
@@ -200,7 +248,7 @@ export default function BudgetReport({ year, month: m, cats: rawCats, loaded, in
                       ))}
                       {unbudgeted.map(x => (
                         <tr key={x.cat}>
-                          <td><strong>{catLabel(x.cat)}</strong> <span className="pr-tag">sin presupuesto</span><Movs items={x.items} /><Motivo cat={x.cat} /></td>
+                          <td><strong>{catLabel(x.cat)}</strong> <span className="pr-tag">sin presupuesto</span><Movs items={x.items} />{renderMotivo(x.cat)}</td>
                           <td className="num">—</td>
                           <td className="num">{fmtEur(x.r)}</td>
                           <td className="num bud-neg">{signed(x.r)}</td>
