@@ -74,7 +74,7 @@ export default function BudgetReport({ year, cats, loaded, income, initialMonth 
   const later = zero.filter(x => !x.monthly || groupOf(x.cat) === 'impuestos').sort((a, b) => a.b - b.b)
   const less = rows.filter(x => x.b < -0.005 && x.r < -0.005 && x.r > x.b + tol(x.b)).map(x => ({ ...x, d: x.r - x.b })).sort((a, b) => b.d - a.d)
 
-  const overTotal  = sum(over.map(x => x.d)) + sum(missingIn.map(x => x.d))
+  const overTotal  = sum(over.map(x => x.d))
   const unbTotal   = sum(unbudgeted.map(x => x.r))
   const savedTotal = -sum(saved.map(x => x.b))
   const laterTotal = -sum(later.map(x => x.b))
@@ -137,15 +137,7 @@ export default function BudgetReport({ year, cats, loaded, income, initialMonth 
         <>
           {/* ── Sobrecostes ── */}
           <h4 className="bud-rep-h">🔴 Sobrecostes <span className="bud-neg">{signed(overTotal + unbTotal)}</span></h4>
-          {over.length === 0 && missingIn.length === 0 && <p className="sa-pay-muted">Ninguna partida se ha pasado de lo presupuestado.</p>}
-          {missingIn.map(x => (
-            <div key={x.cat} className="bud-rep-row">
-              <div className="bud-rep-line">
-                <span><strong>{catLabel(x.cat)}</strong> <span className="sa-pay-muted bud-small">cobro previsto {fmtEur(x.b)} · llegó {fmtEur(x.r)}</span></span>
-                <span className="bud-neg">{signed(x.d)}</span>
-              </div>
-            </div>
-          ))}
+          {over.length === 0 && <p className="sa-pay-muted">Ninguna partida se ha pasado de lo presupuestado.</p>}
           {over.map(x => (
             <div key={x.cat} className="bud-rep-row">
               <div className="bud-rep-line">
@@ -193,6 +185,20 @@ export default function BudgetReport({ year, cats, loaded, income, initialMonth 
               Además, se gastó <span className="bud-pos">{fmtEur(lessTotal)}</span> menos de lo previsto en {less.length} {less.length === 1 ? 'partida' : 'partidas'}:
               {' '}{less.map(x => `${catLabel(x.cat)} (${signed(x.d)})`).join(', ')}.
             </p>
+          )}
+
+          {/* ── Cobros previstos que no han llegado: no son sobrecoste ni ahorro, solo un aviso ── */}
+          {missingIn.length > 0 && (
+            <>
+              <h4 className="bud-rep-h">⏳ Cobros previstos pendientes <span>{fmtEur(-sum(missingIn.map(x => x.d)))}</span></h4>
+              <p className="sa-pay-muted bud-small">Cobros del presupuesto (p. ej. una devolución de IVA) que aún no han entrado. No cuentan como sobrecoste ni como ahorro.</p>
+              {missingIn.map(x => (
+                <div key={x.cat} className="bud-rep-line">
+                  <span><strong>{catLabel(x.cat)}</strong> <span className="sa-pay-muted bud-small">previsto {fmtEur(x.b)} · llegó {fmtEur(x.r)}</span></span>
+                  <span>{fmtEur(-x.d)}</span>
+                </div>
+              ))}
+            </>
           )}
         </>
       )}
