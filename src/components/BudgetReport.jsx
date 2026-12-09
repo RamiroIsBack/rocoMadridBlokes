@@ -55,7 +55,8 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
   const list = Object.entries(cats).map(([cat, c]) => ({ cat, c }))
   const totB = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.budget[i])))
   const totR = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.real[i])))
-  const { goalIn, covered } = useIncomeGoal(year, totB)
+  const { goalIn, covered, ready } = useIncomeGoal(year, totB)
+  if (!ready) return <p className="sa-loading">Cargando…</p>
   const coveredIdx = covered.map((v, i) => (v ? i : null)).filter(i => i !== null)
   const inR = income || Array(12).fill(0)
 

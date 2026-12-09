@@ -53,13 +53,15 @@ const monthTotals = b => Array.from({ length: 12 }, (_, i) => sum(b.lines.map(l 
 // Solo hay objetivo en los meses con presupuesto. Si el año no tiene los 12 meses (p. ej. 2026, que
 // solo va de octubre a diciembre), el objetivo de esos meses es el del presupuesto del año siguiente.
 export function useIncomeGoal(year, totB) {
-  // Pagos por mes del presupuesto del año siguiente: base del objetivo si este año no está completo
-  const [refPayments, setRefPayments] = useState(null)
+  // Pagos por mes del presupuesto del año siguiente: base del objetivo si este año no está completo.
+  // undefined = aún cargando; null = no hay presupuesto del año siguiente
+  const [refPayments, setRefPayments] = useState(undefined)
   const covered = totB.map(v => Math.abs(v) > 0.5)
   const partial = covered.some(c => !c)
   useEffect(() => {
     if (!partial) { setRefPayments(null); return }
     let alive = true
+    setRefPayments(undefined)
     getBudget(year + 1)
       .then(b => { if (alive) setRefPayments(b ? monthTotals(b) : null) })
       .catch(() => { if (alive) setRefPayments(null) })
@@ -67,7 +69,8 @@ export function useIncomeGoal(year, totB) {
   }, [year, partial])
   const goalFromNext = partial && !!refPayments
   const goalIn = incomeTargets(goalFromNext ? refPayments : totB).map((v, i) => (covered[i] ? v : 0))
-  return { goalIn, covered, partial, goalFromNext }
+  // ready = false mientras se carga el año siguiente: el objetivo todavía no es el bueno
+  return { goalIn, covered, partial, goalFromNext, ready: !partial || refPayments !== undefined }
 }
 
 export const saveBudget = (year, lines, file) => request('/budget', 'POST', { year, lines, file })
