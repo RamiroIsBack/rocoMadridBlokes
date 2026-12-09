@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { salesByMonth } from '../utils/budget'
+import { salesByMonth, incomeTargets, sum } from '../utils/budget'
 
 const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
 const BASE     = `${CLUB_URL}/wp-json/superadmin/v1`
@@ -47,7 +47,30 @@ export function useBudget(year) {
 // Solo el presupuesto guardado de un año (sin movimientos), o null si no hay
 export const getBudget = (year) => request(`/budget?year=${year}`).then(j => j.budget || null)
 
-export const saveBudget =(year, lines, file) => request('/budget', 'POST', { year, lines, file })
+const monthTotals = b => Array.from({ length: 12 }, (_, i) => sum(b.lines.map(l => Number(l.months[i]) || 0)))
+
+// Objetivo de ingresos de cada mes a partir de los pagos presupuestados (totB, 12 cifras).
+// Solo hay objetivo en los meses con presupuesto. Si el año no tiene los 12 meses (p. ej. 2026, que
+// solo va de octubre a diciembre), el objetivo de esos meses es el del presupuesto del año siguiente.
+export function useIncomeGoal(year, totB) {
+  // Pagos por mes del presupuesto del año siguiente: base del objetivo si este año no está completo
+  const [refPayments, setRefPayments] = useState(null)
+  const covered = totB.map(v => Math.abs(v) > 0.5)
+  const partial = covered.some(c => !c)
+  useEffect(() => {
+    if (!partial) { setRefPayments(null); return }
+    let alive = true
+    getBudget(year + 1)
+      .then(b => { if (alive) setRefPayments(b ? monthTotals(b) : null) })
+      .catch(() => { if (alive) setRefPayments(null) })
+    return () => { alive = false }
+  }, [year, partial])
+  const goalFromNext = partial && !!refPayments
+  const goalIn = incomeTargets(goalFromNext ? refPayments : totB).map((v, i) => (covered[i] ? v : 0))
+  return { goalIn, covered, partial, goalFromNext }
+}
+
+export const saveBudget = (year, lines, file) => request('/budget', 'POST', { year, lines, file })
 
 // Reglas aprendidas "concepto → categoría"
 export const getExpenseRules  = () => request('/expense-rules').then(j => j.rules || {})

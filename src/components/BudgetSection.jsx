@@ -7,6 +7,7 @@ import {
 } from '../utils/budget'
 import { monthLabel, fmtEur } from '../utils/monthFormat'
 import BudgetMatrix from './BudgetMatrix'
+import BudgetReport from './BudgetReport'
 
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
 const CATEGORY_OPTIONS = Object.entries(CATEGORIES).filter(([k]) => !SALES_CATEGORIES.includes(k))
@@ -405,7 +406,7 @@ export default function BudgetSection() {
             </div>
 
             <div className="sa-pl-tabs">
-              {[['matriz', 'Matriz'], ['mes', 'Por mes'], ['anual', 'Año completo'], ['imprevistos', `Imprevistos (${unbudgeted.length})`]].map(([k, l]) => (
+              {[['matriz', 'Matriz'], ['mes', 'Por mes'], ['anual', 'Año completo'], ['imprevistos', `Imprevistos (${unbudgeted.length})`], ['informe', 'Informe']].map(([k, l]) => (
                 <button key={k} className={`sa-pl-tab${view === k ? ' sa-pl-tab--active' : ''}`} onClick={() => setView(k)}>{l}</button>
               ))}
             </div>
@@ -414,6 +415,9 @@ export default function BudgetSection() {
 
             {/* ── Matriz: partidas × meses, como el Excel ── */}
             {view === 'matriz' && <BudgetMatrix year={year} budget={budget} cats={cats} loaded={loaded} income={data?.income} />}
+
+            {/* ── Informe mensual: sobrecostes, ahorro y análisis escrito a mano ── */}
+            {view === 'informe' && <BudgetReport key={year} year={year} cats={cats} loaded={loaded} income={data?.income} initialMonth={m} />}
 
             {/* ── Vista por mes ── */}
             {view === 'mes' && (
