@@ -1,5 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
-import { useBudget, saveBudget, getExpenseRules, saveExpenseRules, setItemCategory } from '../hooks/useBudget'
+import { useBudget, saveBudget, getExpenseRules, saveExpenseRules, setItemCategory, getBudgetItems, setSharedNote } from '../hooks/useBudget'
+import {
+  parseCardCSV, findReceipt, guessCardCategory, merchantBase, cardRuleKey, cardNoteKey,
+  encodeCardNote, decodeCardNote, recategorizeCardNote,
+} from '../utils/cardStatement'
 import { CATEGORIES, SALES_CATEGORIES, conceptKey } from '../utils/expensesParser'
 import {
   parseBudgetFile, buildComparison, statusOf, STATUS_LABELS, TOLERANCE_PCT, TOLERANCE_MIN, sum, round2, signedAmount,
@@ -227,6 +231,116 @@ function LearnedRules() {
   )
 }
 
+// ─── Extracto de la tarjeta: desglosar el recibo Visa en sus compras ─────────
+function CardImport({ notes, onSaved, onClose }) {
+  const fileRef = useRef()
+  const [extracts, setExtracts] = useState(null)   // [{ ...extract, receipt, cats, saved }]
+  const [file, setFile]       = useState('')
+  const [error, setError]     = useState(null)
+  const [busy, setBusy]       = useState(null)
+  const [msg, setMsg]         = useState('')
+
+  async function handleFile(e) {
+    const f = e.target.files[0]
+    e.target.value = ''
+    if (!f) return
+    setError(null); setMsg(''); setExtracts(null)
+    try {
+      const parsed = parseCardCSV(await f.text())
+      if (!parsed.length) throw new Error('El archivo no trae ninguna compra.')
+      // Recibos Visa del banco: del año de cada extracto y del siguiente (diciembre se cobra en enero)
+      const years = [...new Set(parsed.flatMap(x => x.month ? [Number(x.month.slice(0, 4)), Number(x.month.slice(0, 4)) + 1] : []))]
+      const [learned, ...itemsByYear] = await Promise.all([getExpenseRules().catch(() => ({})), ...years.map(y => getBudgetItems(y).catch(() => []))])
+      const bank = itemsByYear.flat()
+      setExtracts(parsed.map(x => {
+        const receipt = findReceipt(x, bank)
+        const nk = receipt ? cardNoteKey(receipt.month, receipt.key) : null
+        const prev = nk && notes?.[nk] ? decodeCardNote(notes[nk]) : null
+        // Si ya estaba desglosado, se respetan las categorías que se eligieron entonces
+        const prevCat = new Map((prev?.i || []).map(r => [`${r[0]}|${r[1]}|${r[2]}`, r[3]]))
+        return {
+          ...x, receipt, noteKey: nk, saved: !!prev,
+          cats: x.items.map(it => prevCat.get(`${it.fecha}|${it.comercio}|${it.importe}`) || guessCardCategory(it.comercio, learned)),
+        }
+      }))
+      setFile(f.name)
+    } catch (err) { setError(err.message) }
+  }
+
+  const setCat = (xi, i, cat) => setExtracts(xs => xs.map((x, j) => {
+    if (j !== xi) return x
+    // Mismo comercio en el mismo extracto: misma categoría (p. ej. todas las de Amazon)
+    const base = merchantBase(x.items[i].comercio)
+    return { ...x, cats: x.cats.map((c, k) => (k === i || (merchantBase(x.items[k].comercio) === base && c === 'otros')) ? cat : c) }
+  }))
+
+  async function save(xi) {
+    const x = extracts[xi]
+    setBusy(xi); setError(null); setMsg('')
+    try {
+      await setSharedNote(x.noteKey, encodeCardNote(x, x.cats))
+      // Recordar comercio → categoría para los próximos extractos
+      const rules = {}
+      x.items.forEach((it, i) => { const k = cardRuleKey(it.comercio); if (k && x.cats[i] !== 'otros') rules[k] = x.cats[i] })
+      if (Object.keys(rules).length) await saveExpenseRules(rules).catch(() => {})
+      setExtracts(xs => xs.map((e, j) => (j === xi ? { ...e, saved: true } : e)))
+      setMsg(`✓ Desglose de ${x.label} guardado: el recibo del ${x.receipt.fecha} se reparte en ${x.items.length} compras.`)
+      onSaved()
+    } catch (err) { setError(`No se pudo guardar: ${err.message}`) } finally { setBusy(null) }
+  }
+
+  return (
+    <div className="bud-import">
+      <div className="sa-pay-actions" style={{ marginTop: 0 }}>
+        <button className="sa-pay-action" onClick={() => fileRef.current?.click()}>📂 Elegir extracto de la tarjeta (CSV)</button>
+        <input ref={fileRef} type="file" accept=".csv,.txt" onChange={handleFile} style={{ display: 'none' }} />
+        {file && <span className="sa-pay-muted bud-small">{file}</span>}
+        <button className="sa-pay-action" onClick={onClose}>Cerrar</button>
+      </div>
+      <p className="sa-pay-note">
+        El banco solo enseña el cargo del «RECIBO VISA». Con el extracto de la tarjeta, cada compra pasa a su partida
+        del presupuesto (con el concepto «TC · …») en el mes en que se cobró el recibo. Gastos banco y el saldo no cambian.
+      </p>
+      {error && <p className="sa-error">Error: {error}</p>}
+      {msg && <p className="sa-pay-feedback">{msg}</p>}
+
+      {extracts?.map((x, xi) => (
+        <div key={x.label} className="bud-card-extract">
+          <h3 className="sa-pay-subtitle">
+            Extracto {x.label} · {x.items.length} {x.items.length === 1 ? 'compra' : 'compras'} · {fmtEur(x.total)}
+          </h3>
+          {x.receipt
+            ? <p className="sa-pay-note">Lo paga el recibo del banco del <b>{x.receipt.fecha}</b> ({x.receipt.concepto}, {fmtEur(signedAmount(x.receipt))}) ✓{x.saved && <> · <b>ya desglosado</b></>}</p>
+            : <p className="sa-pay-warn bud-small">No se encuentra el recibo Visa de {fmtEur(Math.abs(x.total))} en el banco. ¿Falta subir el extracto del banco del mes en que se cobró? No se puede guardar todavía.</p>}
+          <div className="sa-pay-scroll">
+            <table className="sa-pay-table bud-items">
+              <thead><tr><th>Fecha</th><th>Comercio</th><th className="sa-pay-num">Importe</th><th>Categoría</th></tr></thead>
+              <tbody>
+                {x.items.map((it, i) => (
+                  <tr key={i}>
+                    <td className="sa-pay-nowrap">{it.fecha}</td>
+                    <td>{it.comercio}</td>
+                    <td className={`sa-pay-num ${it.importe < 0 ? 'bud-neg' : 'bud-pos'}`}>{fmtEur(it.importe)}</td>
+                    <td><CategorySelect value={x.cats[i]} onChange={cat => setCat(xi, i, cat)} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {x.receipt && (
+            <div className="sa-pay-actions">
+              <button className="sa-pay-action bud-primary" disabled={busy !== null} onClick={() => save(xi)}>
+                {busy === xi ? 'Guardando…' : x.saved ? 'Actualizar desglose' : 'Guardar desglose'}
+              </button>
+              {x.cats.some(c => c === 'otros') && <span className="sa-pay-note" style={{ margin: 0 }}>Las que queden en «Otros» saldrán en Imprevistos.</span>}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 // ─── Sección principal ───────────────────────────────────────────────────────
 export default function BudgetSection() {
   const [year, setYear]         = useState(2027)
@@ -236,6 +350,7 @@ export default function BudgetSection() {
   const [month, setMonth]       = useState(null)   // 0..11
   const [expanded, setExpanded] = useState(new Set())
   const [showImport, setShowImport] = useState(false)
+  const [showCard, setShowCard] = useState(false)
   const [busyKey, setBusyKey]   = useState(null)
   const [feedback, setFeedback] = useState('')
 
@@ -258,6 +373,17 @@ export default function BudgetSection() {
     setBusyKey(key)
     setFeedback('')
     try {
+      if (item.tc) {
+        // Compra de la tarjeta: se cambia dentro de su desglose (el banco solo tiene el recibo entero)
+        const txt = recategorizeCardNote(data?.notes?.[item.tc.noteKey], item.tc.idx, category)
+        if (!txt) throw new Error('No se encuentra el desglose de la tarjeta de esta compra.')
+        await setSharedNote(item.tc.noteKey, txt)
+        const rk = cardRuleKey(item.tc.comercio)
+        if (rk) await saveExpenseRules({ [rk]: category }).catch(() => {})
+        await reload()
+        setFeedback(`"${item.concepto}" → ${catLabel(category)}. Se recordará en los próximos extractos de la tarjeta.`)
+        return
+      }
       await setItemCategory(item, category, conceptKey(item.concepto, item.section === 'ingresos'))
       await reload()
       setFeedback(`"${item.concepto}" → ${catLabel(category)}. Se recordará en las próximas importaciones.`)
@@ -345,6 +471,7 @@ export default function BudgetSection() {
           <button className="sa-pay-action" onClick={() => setShowImport(s => !s)}>
             ⬆ {budget ? 'Actualizar presupuesto' : 'Subir presupuesto'} (Excel)
           </button>
+          <button className="sa-pay-action" onClick={() => setShowCard(s => !s)}>💳 Extracto de tarjeta</button>
           <button className="sa-period__btn" onClick={() => setYear(y => y - 1)} aria-label="Año anterior">◀</button>
           <span className="sa-pay-month">{year}</span>
           <button className="sa-period__btn" onClick={() => setYear(y => y + 1)} aria-label="Año siguiente">▶</button>
@@ -359,6 +486,8 @@ export default function BudgetSection() {
           onSaved={() => { setShowImport(false); reload() }}
         />
       )}
+
+      {showCard && <CardImport notes={data?.notes} onSaved={reload} onClose={() => setShowCard(false)} />}
 
       {loading && !data ? <p className="sa-loading">Cargando…</p>
         : error ? <p className="sa-error">Error: {error}</p>
