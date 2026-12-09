@@ -152,7 +152,7 @@ export default function BudgetMatrix({ year, budget, cats, loaded, income }) {
           </span>
         )}
       </div>
-      <div className="sa-pay-scroll">
+      <div className="sa-pay-scroll bud-sticky-head">
         <table className="sa-pay-table bud-matrix">
           <thead>
             <tr>
