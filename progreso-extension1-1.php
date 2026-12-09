@@ -9640,6 +9640,7 @@ function blokes_gestion_metodo_label($metodo) {
     $map = array(
         'transferencia' => 'Transferencia', 'efectivo' => 'Efectivo',
         'tarjeta' => 'Tarjeta (TPV roco)', 'wellhub' => 'Wellhub', 'bizum' => 'Bizum',
+        'invitado' => 'Invitado/a (0 €)',
     );
     return $map[$metodo] ?? ucfirst($metodo);
 }
@@ -10554,7 +10555,7 @@ function blokes_grupos_excel_clases_candidatas_para_pestana($pestana, $clases_ca
 // Método tal y como lo escribe Eva en el Excel, a partir del método de WooCommerce — mapeo
 // razonable a falta de confirmar con ella el formato exacto que usa.
 function blokes_sync_grupos_metodo_a_excel($metodo) {
-    $map = array('transferencia' => 'TR', 'efectivo' => 'EF', 'tarjeta' => 'TA', 'bizum' => 'Bizum', 'wellhub' => 'Wellhub', 'web' => 'WEB');
+    $map = array('transferencia' => 'TR', 'efectivo' => 'EF', 'tarjeta' => 'TA', 'bizum' => 'Bizum', 'wellhub' => 'Wellhub', 'web' => 'WEB', 'invitado' => 'Invitado');
     return $map[$metodo] ?? ucfirst($metodo);
 }
 
@@ -10570,11 +10571,51 @@ function blokes_sync_grupos_metodo_a_excel($metodo) {
 // aunque esta función se llame más de una vez para el mismo cobro — $subId (opcional) solo sirve
 // para poder reintentar luego desde el pendiente, no cambia nada de la lógica de escritura.
 // Devuelve true si ya quedó escrito (o ya estaba, nada que hacer), false si se quedó pendiente.
+// 9/12 (Ramiro: "a veces se mete una fecha en la casilla del pago"): un número y una fecha son
+// el mismo tipo de dato en Google Sheets — solo cambia el FORMATO de la celda, no el valor. Si
+// la celda de importe ya tenía arrastrado un formato de fecha (autorelleno/copiar-pegar en el
+// Excel de Eva, nada que ver con esta escritura), Sheets pinta el número bien escrito como fecha
+// (ej. "26/03/1900" para un importe de 86€ — ver comentario de blokes_sync_grupos_celdas_bug_1711
+// más arriba, mismo síntoma en lectura). Tras escribir el valor, fuerza el formato de esa celda
+// (número plano) y el de la celda de método (texto) para que no vuelva a pasar — nunca toca la
+// celda de fecha, que SÍ debe quedar con formato de fecha. Solo cosmético: si esto falla (cuota,
+// permisos) no bloquea nada, el valor ya quedó bien escrito.
+function blokes_sync_grupos_forzar_formato_celdas($sheet_id, $sheet_numeric_id, $celdas) {
+    if ($sheet_numeric_id === null || !$celdas) return;
+    $requests = array();
+    foreach ($celdas as $c) {
+        $requests[] = array('repeatCell' => array(
+            'range' => array(
+                'sheetId' => $sheet_numeric_id,
+                'startRowIndex' => $c['row'], 'endRowIndex' => $c['row'] + 1,
+                'startColumnIndex' => $c['col'], 'endColumnIndex' => $c['col'] + 1,
+            ),
+            'cell' => array('userEnteredFormat' => array('numberFormat' => array(
+                'type' => $c['tipo'] === 'texto' ? 'TEXT' : 'NUMBER',
+                'pattern' => $c['tipo'] === 'texto' ? '@' : '0.00',
+            ))),
+            'fields' => 'userEnteredFormat.numberFormat',
+        ));
+    }
+    $token = blokes_sync_grupos_access_token();
+    if (is_wp_error($token)) return;
+    $res = wp_remote_request('https://sheets.googleapis.com/v4/spreadsheets/' . rawurlencode($sheet_id) . ':batchUpdate', array(
+        'method' => 'POST', 'timeout' => 20,
+        'headers' => array('Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json'),
+        'body' => wp_json_encode(array('requests' => $requests)),
+    ));
+    if (is_wp_error($res) || wp_remote_retrieve_response_code($res) >= 300) {
+        blokes_gestion_log(0, 'sync_grupos_formato_celda_fallo', null, array(
+            'error' => is_wp_error($res) ? $res->get_error_message() : wp_remote_retrieve_body($res),
+        ));
+    }
+}
+
 function blokes_sync_grupos_escribir_cobro($dia, $horario, $telefono, $nombre, $ym, $importe, $metodo, $fecha, $sub_id = null) {
     try {
         $activa = blokes_sync_grupos_sheet_activa();
         if (!$activa['id']) return false;
-        $meta = blokes_sync_grupos_get($activa['id'], '?fields=sheets.properties.title');
+        $meta = blokes_sync_grupos_get($activa['id'], '?fields=sheets.properties.title,sheets.properties.sheetId');
         if (is_wp_error($meta)) { blokes_gestion_log(0, 'sync_grupos_escribir_error', null, array('paso' => 'listar pestañas', 'error' => $meta->get_error_message())); return false; }
         $pestanas = array_values(array_filter(array_map(function($s) { return $s['properties']['title'] ?? ''; }, $meta['sheets'] ?? array())));
         $pestana = blokes_sync_grupos_pestana_de_grupo($pestanas, $dia, $horario);
@@ -10637,14 +10678,18 @@ function blokes_sync_grupos_escribir_cobro($dia, $horario, $telefono, $nombre, $
         $metodo_excel = blokes_sync_grupos_metodo_a_excel($metodo);
         $prefijo = blokes_sync_grupos_a1_pestana($pestana) . '!';
         $data = array();
+        $celdas_formato = array();
         if ($bloque['layout']['kind'] === 'cantidad') {
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['importe']) . $fila_sheet, 'values' => array(array($importe)));
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['metodo']) . $fila_sheet, 'values' => array(array($metodo_excel)));
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['fecha']) . $fila_sheet, 'values' => array(array($fecha)));
+            $celdas_formato[] = array('row' => $fila_sheet - 1, 'col' => $bloque['layout']['importe'], 'tipo' => 'numero');
+            $celdas_formato[] = array('row' => $fila_sheet - 1, 'col' => $bloque['layout']['metodo'], 'tipo' => 'texto');
         } else {
             $col = ($metodo === 'efectivo') ? $bloque['layout']['efectivo'] : $bloque['layout']['transf'];
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($col) . $fila_sheet, 'values' => array(array($importe)));
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['fecha']) . $fila_sheet, 'values' => array(array($fecha)));
+            $celdas_formato[] = array('row' => $fila_sheet - 1, 'col' => $col, 'tipo' => 'numero');
         }
         $res = blokes_sync_grupos_escribir_valores($activa['id'], $data);
         if (is_wp_error($res)) {
@@ -10657,6 +10702,11 @@ function blokes_sync_grupos_escribir_cobro($dia, $horario, $telefono, $nombre, $
             blokes_sync_grupos_pendiente_sin_fila($pestana, $nombre, $telefono, $ym, $importe, $metodo, $fecha, $dia, $horario, $sub_id, 'fallo_escritura');
             return false;
         }
+        $sheet_numeric_id = null;
+        foreach (($meta['sheets'] ?? array()) as $s) {
+            if (($s['properties']['title'] ?? '') === $pestana) { $sheet_numeric_id = $s['properties']['sheetId'] ?? null; break; }
+        }
+        blokes_sync_grupos_forzar_formato_celdas($activa['id'], $sheet_numeric_id, $celdas_formato);
         blokes_gestion_log(0, 'sync_grupos_cobro_escrito', null, array('pestana' => $pestana, 'fila' => $fila_sheet, 'mes' => $ym, 'hoja' => $activa['cual']));
         return true;
     } catch (\Throwable $e) {
@@ -10695,10 +10745,15 @@ function blokes_sync_grupos_auto_escribir_cobro($sub, $order) {
     $importe = floatval($order->get_total());
     if ($importe <= 0) return;
     $fecha_pago = $order->get_date_paid() ?: $fecha_mes;
+    // 9/12 (Ramiro): esto es un cobro automático de la suscripción en la web (Redsys), no una
+    // tarjeta pasada a mano por el TPV de recepción — se escribe como 'web' (columna "WEB" en el
+    // Excel de Eva, blokes_sync_grupos_metodo_a_excel) para no confundirlo con "TA" (Marcar
+    // cobrado con tarjeta del TPV). Al releer el Excel, blokes_sync_grupos_metodo_a_cobrado()
+    // vuelve a traducir "web" a 'tarjeta' para WooCommerce, así que no cambia nada aguas abajo.
     blokes_sync_grupos_escribir_cobro(
         $dh['dia'], $dh['horario'], $sub->get_billing_phone(),
         trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()),
-        $fecha_mes->date('Y-m'), $importe, 'tarjeta', $fecha_pago->date('d/m/Y'), $sub->get_id()
+        $fecha_mes->date('Y-m'), $importe, 'web', $fecha_pago->date('d/m/Y'), $sub->get_id()
     );
 }
 // Renovación que se cobra sola con tarjeta (Redsys) — WCS dispara esto al confirmar el pago de
@@ -14702,6 +14757,13 @@ function superadmin_gestion_marcar_cobrado($request) {
     $mantener_pausa = $mantener_pausa === null ? true : (bool) $mantener_pausa;
     $simular  = (bool) $request->get_param('simular');
     $es_efectivo = $metodo === 'efectivo';
+    // 9/12 (Ramiro, "tiene que haber un método para cobrar a 0€ o invitado"): excepción de UN
+    // mes para alguien que normalmente paga — a diferencia de "Marcar exento/socio" (permanente,
+    // nunca más se le pide cobro), esto es puntual: este mes concreto queda sin cobro ni
+    // factura, el resto de meses sigue pidiendo pago normal. Se trata igual que "efectivo" (nada
+    // de WooCommerce, solo queda apuntado en Grupos/Excel), forzando el importe a 0.
+    $es_invitado = $metodo === 'invitado';
+    if ($es_invitado) $importe = 0;
     // Excepción de precio (NOTAS_PARA_CODE_pestanas_grupos.md, Ramiro 06/11 16:00): cuando el
     // importe escrito no es el total del pedido/catálogo. 'solo_este_mes' ajusta solo este
     // cobro; 'desde_ahora' además cambia el precio recurrente de la suscripción. Si no se manda
@@ -14712,11 +14774,14 @@ function superadmin_gestion_marcar_cobrado($request) {
     if (!in_array($ajustar_precio, array('', 'solo_este_mes', 'desde_ahora'), true)) $ajustar_precio = '';
     $motivo_excepcion = sanitize_text_field((string) $request->get_param('motivoExcepcion'));
 
-    if (!$sub_id || $importe <= 0 || !$metodo) {
+    if (!$sub_id || !$metodo || ($importe <= 0 && !$es_invitado)) {
         return new WP_Error('bad_request', 'Faltan sub_id, importe o metodo.', array('status' => 400));
     }
-    if (!in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum'), true)) {
-        return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum o wellhub.', array('status' => 400));
+    if (!in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum', 'invitado'), true)) {
+        return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum, wellhub o invitado.', array('status' => 400));
+    }
+    if ($es_invitado && $nota === '') {
+        return new WP_Error('falta_motivo', 'Pon el motivo de la invitación (nota) — p. ej. "Clase de prueba".', array('status' => 400));
     }
     if ($ajustar_precio !== '' && $motivo_excepcion === '') {
         return new WP_Error('falta_motivo', 'El motivo de la excepción de precio es obligatorio.', array('status' => 400));
@@ -14771,13 +14836,13 @@ function superadmin_gestion_marcar_cobrado($request) {
         return new WP_Error('duplicado_suscripcion', 'Esta persona tiene otra suscripción en vigor de la misma clase — confirma cuál es la que se cobra (confirmarDuplicado).', array('status' => 409));
     }
 
-    // ── Efectivo: nada de WooCommerce, nada de factura ──
-    if ($es_efectivo) {
+    // ── Efectivo / Invitado (0€, un solo mes): nada de WooCommerce, nada de factura ──
+    if ($es_efectivo || $es_invitado) {
         $periodo = date('Y-m', $fecha_ts);
         // Si estaba "en espera" por simple impago (sin motivo de pausa guardado), cobrar en
-        // efectivo la reactiva igual que lo haría un cobro por WooCommerce — sin pedido, sin
-        // factura y sin email. Si estaba pausada de verdad (lesión...), no se toca: el efectivo
-        // no debe reactivar a quien sigue sin poder venir (decisión de Ramiro, 29/10).
+        // efectivo (o invitar este mes) la reactiva igual que lo haría un cobro por WooCommerce
+        // — sin pedido, sin factura y sin email. Si estaba pausada de verdad (lesión...), no se
+        // toca: esto no debe reactivar a quien sigue sin poder venir (decisión de Ramiro, 29/10).
         $pausa_motivo_antes = get_post_meta($sub_id, '_rm_pausa_motivo', true);
         $reactivaria = $sub->has_status('on-hold') && !$pausa_motivo_antes;
 
@@ -14793,10 +14858,12 @@ function superadmin_gestion_marcar_cobrado($request) {
                 'bloqueadoBug1711' => $bloqueado_bug_1711,
                 'aviso' => $hay_duplicado_sub_sin_resolver
                     ? 'Esta persona tiene otra suscripción en vigor de la misma clase — confirma cuál es la que se cobra.'
-                    : 'Simulación: no se escribiría nada todavía. El efectivo no toca WooCommerce ni genera factura, solo queda apuntado en Grupos.',
+                    : ($es_invitado
+                        ? 'Simulación: no se escribiría nada todavía. Este mes queda sin cobro ni factura (invitado/a), solo queda apuntado en Grupos.'
+                        : 'Simulación: no se escribiría nada todavía. El efectivo no toca WooCommerce ni genera factura, solo queda apuntado en Grupos.'),
             )));
         }
-        // Repetida a propósito (ya se comprobó arriba, antes de saber si era efectivo o no) —
+        // Repetida a propósito (ya se comprobó arriba, antes de saber si era efectivo/invitado) —
         // nunca está de más que la guarda de dinero se vuelva a mirar justo antes de escribir.
         if ($bloqueado_bug_1711 && !$request->get_param('confirmarRevisionBug1711')) {
             return new WP_Error('revisar_antes_1711', 'Esta suscripción fue completada por el bug del auto-aplicado (17/11) — antes de cobrarla de verdad, mira la simulación en "Informe celdas escritas por error" o confirma a propósito (confirmarRevisionBug1711).', array('status' => 409));
@@ -14805,25 +14872,27 @@ function superadmin_gestion_marcar_cobrado($request) {
         global $wpdb;
         $user = wp_get_current_user();
         $wpdb->insert(blokes_cobros_manuales_table(), array(
-            'sub_id' => $sub_id, 'periodo' => $periodo, 'importe' => $importe, 'metodo' => 'efectivo',
+            'sub_id' => $sub_id, 'periodo' => $periodo, 'importe' => $importe, 'metodo' => $metodo,
             'fecha' => date('Y-m-d', $fecha_ts), 'nota' => $nota, 'parcial' => $parcial ? 1 : 0,
             'user_id' => $user ? $user->ID : 0, 'user_login' => $user ? $user->user_login : '',
             'created_at' => current_time('mysql'),
         ));
         if ($reactivaria) {
-            blokes_gestion_sin_emails(function() use ($sub) {
-                $sub->update_status('active', 'ExcelMuerte: cobrado en efectivo, reactivada (estaba en espera por impago).');
+            blokes_gestion_sin_emails(function() use ($sub, $es_invitado) {
+                $sub->update_status('active', $es_invitado
+                    ? 'ExcelMuerte: invitado/a este mes, reactivada (estaba en espera por impago).'
+                    : 'ExcelMuerte: cobrado en efectivo, reactivada (estaba en espera por impago).');
             });
         }
         // El/los pedido(s) sin pagar que quedaban colgando (si los había) ya no deben seguir
         // contando como impago en ningún sitio, se haya reactivado la suscripción o no.
         $pedidos_cancelados = blokes_cancelar_pedidos_impagados($sub, false);
-        $despues = array('periodo' => $periodo, 'importe' => $importe, 'metodo' => 'efectivo', 'reactivada' => $reactivaria, 'pedidosCancelados' => $pedidos_cancelados);
-        blokes_gestion_log($sub_id, 'marcar_cobrado_efectivo', $antes, $despues, array('fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota));
+        $despues = array('periodo' => $periodo, 'importe' => $importe, 'metodo' => $metodo, 'reactivada' => $reactivaria, 'pedidosCancelados' => $pedidos_cancelados);
+        blokes_gestion_log($sub_id, $es_invitado ? 'marcar_cobrado_invitado' : 'marcar_cobrado_efectivo', $antes, $despues, array('fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota));
         // Web → Excel (NOTAS_PARA_CODE_sync_grupos.md): el cobro también se apunta en la Hoja de
         // Eva, si se encuentra la pestaña/fila/mes de verdad — nunca bloquea esta respuesta.
         $dh = blokes_sync_grupos_dia_horario_de_sub($sub_id);
-        blokes_sync_grupos_escribir_cobro($dh['dia'], $dh['horario'], $sub->get_billing_phone(), trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()), $periodo, $importe, 'efectivo', date('d/m/Y', $fecha_ts));
+        blokes_sync_grupos_escribir_cobro($dh['dia'], $dh['horario'], $sub->get_billing_phone(), trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()), $periodo, $importe, $metodo, date('d/m/Y', $fecha_ts));
         return rest_ensure_response(array('success' => true, 'data' => $despues));
     }
 

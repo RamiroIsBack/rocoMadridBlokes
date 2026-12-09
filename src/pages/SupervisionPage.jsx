@@ -1051,6 +1051,12 @@ const METODO_OPCIONES = [
   ['transferencia', 'Transferencia'], ['tarjeta', 'Tarjeta (TPV roco)'],
   ['bizum', 'Bizum'], ['efectivo', 'Efectivo'], ['wellhub', 'Wellhub'],
 ]
+// 9/12 (Ramiro, "tiene que haber un método para cobrar a 0€ o invitado"): solo en "Marcar
+// cobrado" — excepción puntual de un mes (el resto sigue pidiendo pago normal), a diferencia de
+// "Marcar exento/socio" que es permanente. No se ofrece en "Vuelve tras lesión" ni en el alta
+// (ahí ya existe su propio checkbox "Invitado/a — exento/a"), donde el backend no lo trata
+// como 0€ sin factura.
+const METODO_OPCIONES_MARCAR_COBRADO = [...METODO_OPCIONES, ['invitado', 'Invitado/a (0€, solo este mes)']]
 // Motivo de baja (Ramiro, 15/11 08:45 punto B.2: ampliado más fino que antes) — compartido entre
 // "Dar de baja" y el editor de motivo de la pestaña Bajas (mismo BLOKES_BAJA_MOTIVOS del backend).
 const BAJA_MOTIVO_OPCIONES = [
@@ -1067,6 +1073,7 @@ const METODO_CONSECUENCIA = {
   tarjeta: 'Se completará el pedido y se emitirá factura real (Verifactu/AEAT), con la fecha de hoy.',
   bizum: 'Se completará el pedido y se emitirá factura real (Verifactu/AEAT), con la fecha de hoy.',
   wellhub: 'Se completará el pedido y se emitirá factura real (Verifactu/AEAT), con la fecha de hoy.',
+  invitado: 'Invitado/a: este mes queda sin cobro ni factura. No toca WooCommerce, solo queda apuntado en Grupos. Pon el motivo en la nota de abajo.',
 }
 // 25/11 (Ramiro, caso Sergio Díaz): "hoy" según el reloj del SERVIDOR (corregido con la
 // diferencia de la cabecera Date de cualquier respuesta — ver horaServidorAhora), no el del
@@ -1080,7 +1087,9 @@ const hoyISO = () => {
 
 function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
   const [importe, setImporte] = useState(alumno.importeCatalogo ? String(alumno.importeCatalogo) : '')
-  const [metodo, setMetodo]   = useState('transferencia')
+  // 9/12 (Ramiro): la mayoría de pagos ahora son con tarjeta (TPV roco) — por defecto esa, en
+  // vez de transferencia, para no tener que cambiarla cada vez.
+  const [metodo, setMetodo]   = useState('tarjeta')
   const [fecha, setFecha]     = useState(hoyISO())
   const [parcial, setParcial] = useState(false)
   const [motivo, setMotivo]   = useState('')
@@ -1175,12 +1184,14 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
     try {
       let res
       if (tipo === 'marcar_cobrado') {
-        if (!importe || Number(importe) <= 0) throw new Error('Pon un importe mayor que 0.')
+        const esInvitado = metodo === 'invitado'
+        if (!esInvitado && (!importe || Number(importe) <= 0)) throw new Error('Pon un importe mayor que 0.')
+        if (esInvitado && !nota.trim()) throw new Error('Pon el motivo de la invitación.')
         if (!sim && preview?.importeDistinto && !ajustarPrecio) throw new Error('Elige si el precio distinto es solo este mes o también desde ahora.')
         if (!sim && preview?.importeDistinto && !motivoExcepcionPrecio.trim()) throw new Error('Pon el motivo de la excepción de precio.')
         if (!sim && preview?.posibleDuplicadoSub && !confirmarDuplicado) throw new Error('Confirma qué pasa con la otra suscripción de la misma clase.')
         res = await gestionMarcarCobrado({
-          sub_id: alumno.subId, importe: Number(importe), metodo, fecha, parcial, nota, mantener_pausa: mantenerPausa, simular: sim,
+          sub_id: alumno.subId, importe: esInvitado ? 0 : Number(importe), metodo, fecha, parcial: esInvitado ? false : parcial, nota, mantener_pausa: mantenerPausa, simular: sim,
           ...(preview?.importeDistinto ? { ajustarPrecio, motivoExcepcion: motivoExcepcionPrecio } : {}),
           ...(preview?.posibleDuplicadoSub ? { confirmarDuplicado } : {}),
           ...(preview?.bloqueadoBug1711 && puedeRevisarBug1711 ? { confirmarRevisionBug1711 } : {}),
@@ -1329,8 +1340,8 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
           <>
             {tipo === 'marcar_cobrado' && (
               <>
-                {alumno.manual === false && metodo !== 'efectivo' && (
-                  <p className="sv-to-warn-txt">Esta suscripción cobra sola por tarjeta/Redsys: el servidor rechazará la acción (para evitar cobro doble). El efectivo sí se puede apuntar.</p>
+                {alumno.manual === false && metodo !== 'efectivo' && metodo !== 'invitado' && (
+                  <p className="sv-to-warn-txt">Esta suscripción cobra sola por tarjeta/Redsys: el servidor rechazará la acción (para evitar cobro doble). El efectivo y el invitado/a sí se pueden apuntar.</p>
                 )}
                 {alumno.estado === 'pausado' && (
                   <label className="sv-grp-field sv-grp-field--check">
@@ -1339,21 +1350,23 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                   </label>
                 )}
                 <label className="sv-grp-field">Importe (€)
-                  <input className="sv-tests-input" type="number" step="0.01" min="0" value={importe} onChange={e => setImporte(e.target.value)} />
+                  <input className="sv-tests-input" type="number" step="0.01" min="0" value={metodo === 'invitado' ? '0' : importe} disabled={metodo === 'invitado'} onChange={e => setImporte(e.target.value)} />
                 </label>
                 <label className="sv-grp-field">Método
                   <select className="sv-tests-select" value={metodo} onChange={e => setMetodo(e.target.value)}>
-                    {METODO_OPCIONES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+                    {METODO_OPCIONES_MARCAR_COBRADO.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
                   </select>
                 </label>
-                <p className={metodo === 'efectivo' ? 'sv-ot-muted' : 'sv-to-warn-txt'}>{METODO_CONSECUENCIA[metodo]}</p>
+                <p className={(metodo === 'efectivo' || metodo === 'invitado') ? 'sv-ot-muted' : 'sv-to-warn-txt'}>{METODO_CONSECUENCIA[metodo]}</p>
                 <label className="sv-grp-field">Fecha
                   <input className="sv-tests-input" type="date" value={fecha} onChange={e => setFecha(e.target.value)} />
                 </label>
-                <label className="sv-grp-field sv-grp-field--check">
-                  <input type="checkbox" checked={parcial} onChange={e => setParcial(e.target.checked)} />
-                  Pago parcial / medio mes
-                </label>
+                {metodo !== 'invitado' && (
+                  <label className="sv-grp-field sv-grp-field--check">
+                    <input type="checkbox" checked={parcial} onChange={e => setParcial(e.target.checked)} />
+                    Pago parcial / medio mes
+                  </label>
+                )}
                 {/* 26/11 (Ramiro, caso Paco Canillas): un "parcial" ya NO completa ni factura el
                     pedido — pensado para quien de verdad debe el resto. Una vuelta de lesión a
                     mitad de mes no debe nada, es mejor "Vuelve tras lesión" (cobra ese importe
@@ -1369,8 +1382,8 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                     mes, no queda nada pendiente.
                   </p>
                 )}
-                <label className="sv-grp-field">Nota
-                  <input className="sv-tests-input" type="text" value={nota} onChange={e => setNota(e.target.value)} placeholder="Opcional" />
+                <label className="sv-grp-field">{metodo === 'invitado' ? 'Motivo de la invitación' : 'Nota'}
+                  <input className="sv-tests-input" type="text" value={nota} onChange={e => setNota(e.target.value)} placeholder={metodo === 'invitado' ? 'Clase de prueba, compensación…' : 'Opcional'} />
                 </label>
               </>
             )}
@@ -2165,7 +2178,7 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
   const [abonoId, setAbonoId]     = useState(ABONOS_OPCIONES[0].id)
   const [fechaInicio, setFechaInicio] = useState(hoyISO())
   const [primerPago, setPrimerPago]   = useState('ya_pagado')
-  const [metodo, setMetodo]       = useState('transferencia')
+  const [metodo, setMetodo]       = useState('tarjeta')
   const [importe, setImporte]     = useState('')
   const [fechaPago, setFechaPago] = useState(hoyISO())
   const [ajustarPrecio, setAjustarPrecio] = useState('')
@@ -3000,7 +3013,7 @@ function SyncGruposCambiosPanel() {
 // nunca pasaron por este camino (completado por un adelantado antes de que existiera Web→Excel).
 // No toca WooCommerce — solo repite la escritura en la Hoja.
 function ReintentarCobroExcel() {
-  const [form, setForm] = useState({ subId: '', ym: '', importe: '', metodo: 'transferencia', fecha: '' })
+  const [form, setForm] = useState({ subId: '', ym: '', importe: '', metodo: 'tarjeta', fecha: '' })
   const [busy, setBusy] = useState(false)
   const [resultado, setResultado] = useState(null)
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
