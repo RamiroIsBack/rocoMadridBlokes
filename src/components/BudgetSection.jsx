@@ -7,7 +7,7 @@ import {
 import { CATEGORIES, SALES_CATEGORIES, conceptKey } from '../utils/expensesParser'
 import {
   parseBudgetFile, buildComparison, statusOf, STATUS_LABELS, TOLERANCE_PCT, TOLERANCE_MIN, sum, round2, signedAmount,
-  EXPENSE_GROUPS, groupOf,
+  EXPENSE_GROUPS, groupOf, REPORT_MERGE,
 } from '../utils/budget'
 import { monthLabel, fmtEur } from '../utils/monthFormat'
 import BudgetMatrix from './BudgetMatrix'
@@ -459,7 +459,8 @@ export default function BudgetSection() {
 
   // ── Imprevistos: movimientos en categorías sin presupuesto en todo el año, u "Otros" ──
   const unbudgeted = Object.entries(cats)
-    .filter(([cat, c]) => cat === 'otros' || c.budget.every(v => Math.abs(v) < 0.005))
+    // Las que comparten presupuesto con otra partida (voluntarios → nóminas, REPORT_MERGE) no son imprevistos
+    .filter(([cat, c]) => cat === 'otros' || (!REPORT_MERGE[cat] && c.budget.every(v => Math.abs(v) < 0.005)))
     .flatMap(([, c]) => c.items.flat())
     .sort((a, b) => a.month.localeCompare(b.month) || signedAmount(a) - signedAmount(b))
 
