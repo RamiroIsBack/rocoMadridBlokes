@@ -1,7 +1,7 @@
 import { CATEGORIES } from '../utils/expensesParser'
 import { useIncomeGoal } from '../hooks/useBudget'
 import { sum, round2, signedAmount, groupOf, TOLERANCE_PCT, TOLERANCE_MIN } from '../utils/budget'
-import { monthLabel, fmtEur } from '../utils/monthFormat'
+import { monthLabel, fmtEur, fmtDate, todayISO } from '../utils/monthFormat'
 import { INFORMES } from '../data/informes'
 
 const pad = n => String(n).padStart(2, '0')
@@ -9,6 +9,10 @@ const catLabel = cat => CATEGORIES[cat] || cat
 const tol = b => Math.max(Math.abs(b) * TOLERANCE_PCT, TOLERANCE_MIN)
 const signed = v => `${v > 0.005 ? '+' : v < -0.005 ? '−' : ''}${fmtEur(Math.abs(v))}`
 const signCls = v => (v < -0.5 ? 'bud-neg' : v > 0.5 ? 'bud-pos' : '')
+
+// Misma identidad que el informe de Nóminas (PayrollSection)
+const CLUB_NAME = 'Rocoteca Madrid'
+const CLUB_LOGO = 'https://rocomadrid.com/wp-content/uploads/2026/03/logo-estilo-retro1.png'
 
 // Partida "mensual": tiene presupuesto en casi todos los meses presupuestados del año. Las que no
 // (trimestrales, anuales) y los impuestos se pagan cuando toca, así que un mes sin gasto no es ahorro.
@@ -85,124 +89,154 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
   const prev = m > 0 && loaded.has(m - 1) ? inR[m - 1] + totR[m - 1] : null
   const text = INFORMES[key]
 
+  const today = fmtDate(todayISO())
+  // Número de cada apartado, según los que salen este mes
+  let n = 0
+  const num = () => `${++n}.`
+
   return (
-    <div className="bud-report">
-      <div className="bud-rep-head">
-        <h3 className="bud-rep-title">Informe del presupuesto · {monthLabel(key)}</h3>
-        <button className="sa-pay-action no-print" onClick={printReport}>🖨 Imprimir / PDF</button>
+    <div className="bud-report-wrap">
+      <div className="bud-rep-tools no-print">
+        <button className="sa-pay-action" onClick={printReport}>🖨 Imprimir / PDF</button>
       </div>
-      {!has && <p className="sa-pay-warn">Aún no hay extracto del banco de este mes: el informe solo puede enseñar lo presupuestado.</p>}
-      {!covered[m] && <p className="sa-pay-warn">Este mes no tiene presupuesto en {year}.</p>}
 
-      {/* ── Resumen ── */}
-      <div className="sa-pay-scroll">
-        <table className="sa-pay-table bud-rep-table">
-          <thead>
-            <tr><th></th><th className="sa-pay-num">Previsto</th><th className="sa-pay-num">Real</th><th className="sa-pay-num">Diferencia</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Ingresos <span className="sa-pay-muted bud-small">(objetivo)</span></td>
-              <td className="sa-pay-num">{fmtEur(goalIn[m])}</td>
-              <td className="sa-pay-num">{has ? fmtEur(inR[m]) : '—'}</td>
-              <td className={`sa-pay-num ${has ? signCls(inR[m] - goalIn[m]) : ''}`}>{has ? signed(inR[m] - goalIn[m]) : '—'}</td>
-            </tr>
-            <tr>
-              <td>Pagos</td>
-              <td className="sa-pay-num">{fmtEur(totB[m])}</td>
-              <td className="sa-pay-num">{has ? fmtEur(totR[m]) : '—'}</td>
-              <td className={`sa-pay-num ${has ? signCls(totR[m] - totB[m]) : ''}`}>{has ? signed(totR[m] - totB[m]) : '—'}</td>
-            </tr>
-            <tr className="sa-pay-total">
-              <td>Resultado del mes</td>
-              <td className={`sa-pay-num ${signCls(resB)}`}>{signed(resB)}</td>
-              <td className={`sa-pay-num ${has ? signCls(resR) : ''}`}>{has ? signed(resR) : '—'}</td>
-              <td className={`sa-pay-num ${has ? signCls(resR - resB) : ''}`}>{has ? signed(resR - resB) : '—'}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      {has && prev != null && (
-        <p className="sa-pay-note">
-          Mes anterior ({monthLabel(`${year}-${pad(m)}`)}): resultado real {signed(prev)} → este mes {signed(resR)}
-          {' '}(<span className={signCls(resR - prev)}>{signed(resR - prev)}</span>).
-        </p>
-      )}
-
-      {has && (
-        <>
-          {/* ── Sobrecostes ── */}
-          <h4 className="bud-rep-h">🔴 Sobrecostes <span className="bud-neg">{signed(overTotal + unbTotal)}</span></h4>
-          {over.length === 0 && <p className="sa-pay-muted">Ninguna partida se ha pasado de lo presupuestado.</p>}
-          {over.map(x => (
-            <div key={x.cat} className="bud-rep-row">
-              <div className="bud-rep-line">
-                <span><strong>{catLabel(x.cat)}</strong> <span className="sa-pay-muted bud-small">presupuesto {fmtEur(x.b)} · real {fmtEur(x.r)}</span></span>
-                <span className="bud-neg">{signed(x.d)}</span>
-              </div>
-              <Movs items={x.items} />
+      <div className="bud-report pay-report">
+        {/* ── Cabecera corporativa (igual que el informe de Nóminas) ── */}
+        <header className="pr-header">
+          <div className="pr-header__brand">
+            <img src={CLUB_LOGO} alt="" className="pr-header__logo" />
+            <div>
+              <p className="pr-header__org">{CLUB_NAME}</p>
+              <p className="pr-header__dept">Tesorería · Presupuesto anual</p>
             </div>
-          ))}
-          {unbudgeted.length > 0 && (
-            <>
-              <p className="bud-rep-sub">Gastos sin presupuesto (imprevistos) · <span className="bud-neg">{signed(unbTotal)}</span></p>
-              {unbudgeted.map(x => (
-                <div key={x.cat} className="bud-rep-row">
-                  <div className="bud-rep-line"><strong>{catLabel(x.cat)}</strong><span className="bud-neg">{signed(x.r)}</span></div>
-                  <Movs items={x.items} />
-                </div>
-              ))}
-            </>
-          )}
+          </div>
+          <div className="pr-header__doc">
+            <p className="pr-header__kind">Informe mensual del presupuesto</p>
+            <p className="pr-header__period">{monthLabel(key)}</p>
+          </div>
+        </header>
 
-          {/* ── Ahorro ── */}
-          <h4 className="bud-rep-h">🟢 Ahorro del mes <span className="bud-pos">{signed(savedTotal)}</span></h4>
-          <p className="sa-pay-muted bud-small">Partidas mensuales con presupuesto y sin ningún gasto este mes.</p>
-          {saved.length === 0 && <p className="sa-pay-muted">Ninguna.</p>}
-          {saved.map(x => (
-            <div key={x.cat} className="bud-rep-line">
-              <span><strong>{catLabel(x.cat)}</strong> <span className="sa-pay-muted bud-small">{x.lines.join(' · ')}</span></span>
-              <span className="bud-pos">{signed(-x.b)}</span>
-            </div>
-          ))}
-          {later.length > 0 && (
-            <>
-              <p className="bud-rep-sub">Sin gasto, pero probablemente se paga más adelante · {fmtEur(laterTotal)} <span className="sa-pay-muted bud-small">(no cuenta como ahorro)</span></p>
-              {later.map(x => (
-                <div key={x.cat} className="bud-rep-line sa-pay-muted">
-                  <span>{catLabel(x.cat)} <span className="bud-small">{groupOf(x.cat) === 'impuestos' ? 'impuesto' : 'no se paga todos los meses'}</span></span>
-                  <span>{fmtEur(-x.b)}</span>
-                </div>
-              ))}
-            </>
-          )}
-          {less.length > 0 && (
-            <p className="sa-pay-note">
-              Además, se gastó <span className="bud-pos">{fmtEur(lessTotal)}</span> menos de lo previsto en {less.length} {less.length === 1 ? 'partida' : 'partidas'}:
-              {' '}{less.map(x => `${catLabel(x.cat)} (${signed(x.d)})`).join(', ')}.
-            </p>
-          )}
+        <dl className="pr-meta">
+          <div><dt>Alcance</dt><dd>Club + Rocoteca (todas las cuentas)</dd></div>
+          <div><dt>Datos del banco</dt><dd>{has ? 'Cargados' : 'Sin extracto'}</dd></div>
+          <div><dt>Referencia</dt><dd>PRE-{key}</dd></div>
+          <div><dt>Fecha de emisión</dt><dd>{today}</dd></div>
+        </dl>
 
-          {/* ── Cobros previstos que no han llegado: no son sobrecoste ni ahorro, solo un aviso ── */}
-          {missingIn.length > 0 && (
-            <>
-              <h4 className="bud-rep-h">⏳ Cobros previstos pendientes <span>{fmtEur(-sum(missingIn.map(x => x.d)))}</span></h4>
-              <p className="sa-pay-muted bud-small">Cobros del presupuesto (p. ej. una devolución de IVA) que aún no han entrado. No cuentan como sobrecoste ni como ahorro.</p>
-              {missingIn.map(x => (
-                <div key={x.cat} className="bud-rep-line">
-                  <span><strong>{catLabel(x.cat)}</strong> <span className="sa-pay-muted bud-small">previsto {fmtEur(x.b)} · llegó {fmtEur(x.r)}</span></span>
-                  <span>{fmtEur(-x.d)}</span>
-                </div>
-              ))}
-            </>
-          )}
-        </>
-      )}
+        {!has && <p className="bud-rep-warn">Aún no hay extracto del banco de este mes: el informe solo puede enseñar lo presupuestado.</p>}
+        {!covered[m] && <p className="bud-rep-warn">Este mes no tiene presupuesto en {year}.</p>}
 
-      {/* ── Análisis ── */}
-      <h4 className="bud-rep-h">📝 Análisis</h4>
-      <div className="bud-rep-analysis">
-        {text ? <Analysis text={text} /> : <p className="sa-pay-muted">El análisis de {monthLabel(key)} todavía no está escrito.</p>}
+        {/* ── Resumen en cifras ── */}
+        <div className="pr-kpis">
+          <div className="pr-kpi">
+            <span className="pr-kpi__label">Ingresos</span>
+            <span className="pr-kpi__value">{has ? fmtEur(inR[m]) : '—'}</span>
+            <span className="pr-kpi__sub">objetivo {fmtEur(goalIn[m])}{has && <> · <b className={signCls(inR[m] - goalIn[m])}>{signed(inR[m] - goalIn[m])}</b></>}</span>
+          </div>
+          <div className="pr-kpi">
+            <span className="pr-kpi__label">Pagos</span>
+            <span className="pr-kpi__value">{has ? fmtEur(totR[m]) : '—'}</span>
+            <span className="pr-kpi__sub">presupuesto {fmtEur(totB[m])}{has && <> · <b className={signCls(totR[m] - totB[m])}>{signed(totR[m] - totB[m])}</b></>}</span>
+          </div>
+          <div className="pr-kpi">
+            <span className="pr-kpi__label">Mes anterior</span>
+            <span className="pr-kpi__value">{prev != null ? signed(prev) : '—'}</span>
+            <span className="pr-kpi__sub">{prev != null && has ? <>este mes <b className={signCls(resR - prev)}>{signed(resR - prev)}</b></> : 'sin extracto'}</span>
+          </div>
+          <div className="pr-kpi pr-kpi--total">
+            <span className="pr-kpi__label">Resultado del mes</span>
+            <span className="pr-kpi__value">{has ? signed(resR) : '—'}</span>
+            <span className="pr-kpi__sub">previsto {signed(resB)}</span>
+          </div>
+        </div>
+
+        {has && (
+          <>
+            {/* ── Sobrecostes ── */}
+            <section className="pr-section">
+              <h2 className="pr-title">{num()} Sobrecostes <span className="bud-rep-total bud-neg">{signed(overTotal + unbTotal)}</span></h2>
+              {over.length === 0 && unbudgeted.length === 0
+                ? <p className="pr-empty">Ninguna partida se ha pasado de lo presupuestado.</p>
+                : (
+                  <table className="pr-table">
+                    <thead><tr><th>Partida</th><th className="num">Presupuesto</th><th className="num">Real</th><th className="num">Exceso</th></tr></thead>
+                    <tbody>
+                      {over.map(x => (
+                        <tr key={x.cat}>
+                          <td><strong>{catLabel(x.cat)}</strong><Movs items={x.items} /></td>
+                          <td className="num">{fmtEur(x.b)}</td>
+                          <td className="num">{fmtEur(x.r)}</td>
+                          <td className="num bud-neg">{signed(x.d)}</td>
+                        </tr>
+                      ))}
+                      {unbudgeted.map(x => (
+                        <tr key={x.cat}>
+                          <td><strong>{catLabel(x.cat)}</strong> <span className="pr-tag">sin presupuesto</span><Movs items={x.items} /></td>
+                          <td className="num">—</td>
+                          <td className="num">{fmtEur(x.r)}</td>
+                          <td className="num bud-neg">{signed(x.r)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+            </section>
+
+            {/* ── Ahorro ── */}
+            <section className="pr-section">
+              <h2 className="pr-title">{num()} Ahorro del mes <span className="bud-rep-total bud-pos">{signed(savedTotal)}</span></h2>
+              <p className="pr-note">Partidas mensuales con presupuesto y sin ningún gasto este mes.</p>
+              {saved.length === 0 ? <p className="pr-empty">Ninguna.</p> : (
+                <table className="pr-table">
+                  <thead><tr><th>Partida</th><th className="num">Ahorro</th></tr></thead>
+                  <tbody>
+                    {saved.map(x => (
+                      <tr key={x.cat}><td><strong>{catLabel(x.cat)}</strong></td><td className="num bud-pos">{signed(-x.b)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {later.length > 0 && (
+                <p className="pr-note">
+                  Sin gasto, pero probablemente se paga más adelante (no cuenta como ahorro), {fmtEur(laterTotal)}:
+                  {' '}{later.map(x => `${catLabel(x.cat)} ${fmtEur(-x.b)}`).join(' · ')}.
+                </p>
+              )}
+              {less.length > 0 && (
+                <p className="pr-note">
+                  Además, se gastó <b className="bud-pos">{fmtEur(lessTotal)}</b> menos de lo previsto en {less.length} {less.length === 1 ? 'partida' : 'partidas'}:
+                  {' '}{less.map(x => `${catLabel(x.cat)} (${signed(x.d)})`).join(', ')}.
+                </p>
+              )}
+            </section>
+
+            {/* ── Cobros previstos que no han llegado: no son sobrecoste ni ahorro, solo un aviso ── */}
+            {missingIn.length > 0 && (
+              <section className="pr-section">
+                <h2 className="pr-title">{num()} Cobros previstos pendientes <span className="bud-rep-total">{fmtEur(-sum(missingIn.map(x => x.d)))}</span></h2>
+                <p className="pr-note">Cobros del presupuesto que aún no han entrado. No cuentan como sobrecoste ni como ahorro.</p>
+                <table className="pr-table">
+                  <thead><tr><th>Partida</th><th className="num">Previsto</th><th className="num">Llegó</th></tr></thead>
+                  <tbody>
+                    {missingIn.map(x => (
+                      <tr key={x.cat}><td><strong>{catLabel(x.cat)}</strong></td><td className="num">{fmtEur(x.b)}</td><td className="num">{fmtEur(x.r)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            )}
+          </>
+        )}
+
+        {/* ── Análisis ── */}
+        <section className="pr-section">
+          <h2 className="pr-title">{num()} Análisis</h2>
+          <div className="bud-rep-analysis">
+            {text ? <Analysis text={text} /> : <p className="pr-empty">El análisis de {monthLabel(key)} todavía no está escrito.</p>}
+          </div>
+        </section>
+
+        <footer className="bud-rep-foot">{CLUB_NAME} · Informe mensual del presupuesto · {monthLabel(key)} · Datos del banco y del presupuesto anual</footer>
       </div>
     </div>
   )

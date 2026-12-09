@@ -1342,33 +1342,37 @@ details[open] .sa-collapsible__arrow {
 .bud-group-row td:first-child { color: var(--color-accent-text); }
 .bud-mx-indent .bud-mx-name, .bud-indent > td:first-child { padding-left: 20px !important; }
 
-/* ── Presupuesto: informe mensual (sobrecostes, ahorro y análisis) ── */
-.bud-report { max-width: 860px; }
+/* ── Presupuesto: informe mensual (sobrecostes, ahorro y análisis) ──
+   Hoja blanca con la identidad del club: reutiliza la cabecera, ficha, cifras y tablas del informe
+   de Nóminas (.pay-report / .pr-*: negro y mostaza de la marca y logo). */
 .bud-month-nav .bud-report-btn { margin-left: auto; }
-.bud-report-btn--on { border-color: #f5c842; color: #f5c842; }
-.bud-rep-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 14px 0 8px; }
-.bud-rep-title { margin: 0; font-size: 1.05rem; color: #f5c842; }
-.bud-rep-table { max-width: 560px; }
-.bud-rep-h { margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid rgba(245, 200, 66, 0.3); display: flex; justify-content: space-between; font-size: 0.95rem; }
-.bud-rep-sub { margin: 14px 0 6px; font-weight: 600; font-size: 0.85rem; }
-.bud-rep-row { margin-bottom: 8px; }
-.bud-rep-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 0.85rem; }
-.bud-rep-line > span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bud-rep-movs { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 0.72rem; color: #9a9184; padding-left: 10px; }
-.bud-rep-analysis { font-size: 0.88rem; line-height: 1.55; }
-.bud-rep-analysis p, .bud-rep-analysis ul { margin: 0 0 10px; }
+.bud-report-btn--on { border-color: var(--color-accent); color: var(--color-accent-text); }
+.bud-report-wrap { max-width: 900px; }
+.bud-rep-tools { display: flex; justify-content: flex-end; margin: 10px 0 8px; }
+.bud-report.pay-report { background: #fff; border-radius: 8px; overflow: hidden; padding-bottom: 14px; border: 1px solid var(--color-border); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08); }
+.bud-report.pay-report > :not(.pr-header):not(.pr-meta) { margin-left: 18px; margin-right: 18px; }
+.bud-report .pr-meta { border-left: none; border-right: none; }
+.bud-report .pr-kpi__sub { display: block; font-size: 7.5pt; color: var(--pr-muted); margin-top: 2px; }
+.bud-report .pr-kpi--total .pr-kpi__sub { color: #c9c2b4; }
+.bud-report .bud-neg { color: #b42318; }
+.bud-report .bud-pos { color: #166534; }
+.bud-rep-total { float: right; text-transform: none; letter-spacing: 0; }
+.bud-rep-warn { margin-top: 12px; padding: 6px 10px; background: #fbf3d9; color: #92400e; border-left: 3px solid var(--pr-gold); }
+.bud-rep-movs { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 2px; font-size: 7.5pt; color: var(--pr-muted); }
+.bud-rep-analysis p, .bud-rep-analysis ul { margin: 0 0 8px; }
+.bud-rep-analysis ul { padding-left: 18px; }
+.bud-rep-analysis li { margin-bottom: 4px; }
+.bud-rep-foot { margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--pr-line); font-size: 7pt; color: var(--pr-muted); text-align: center; }
+@media (max-width: 640px) {
+  .bud-report .pr-meta, .bud-report .pr-kpis { grid-template-columns: 1fr 1fr; }
+  .bud-report .pr-header { flex-wrap: wrap; }
+}
 
 @media print {
   body.bud-printing * { visibility: hidden; }
   body.bud-printing .bud-report, body.bud-printing .bud-report * { visibility: visible; }
-  body.bud-printing .bud-report { position: absolute; left: 0; top: 0; width: 100%; max-width: none; color: #1f1f1f; background: #fff; }
+  body.bud-printing .bud-report { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none; border-radius: 0; }
   body.bud-printing { background: #fff !important; }
-  body.bud-printing .bud-report .no-print { display: none; }
-  body.bud-printing .bud-report td, body.bud-printing .bud-report th { color: #1f1f1f !important; background: #fff !important; }
-  body.bud-printing .bud-rep-title { color: #1f1f1f; }
-  body.bud-printing .bud-rep-movs { color: #6b645c; }
-  body.bud-printing .bud-neg { color: #b42318 !important; }
-  body.bud-printing .bud-pos { color: #1a7f4b !important; }
 }
 .bud-mx-goal td { background: rgba(245, 200, 66, 0.05); color: var(--color-accent-text); }
 .bud-mx-goal .bud-mx-name { background: var(--color-surface); font-weight: 700; }
