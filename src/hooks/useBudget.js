@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { salesByMonth, incomeTargets, sum } from '../utils/budget'
+import { applyCardDetail } from '../utils/cardStatement'
 
 const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
 const BASE     = `${CLUB_URL}/wp-json/superadmin/v1`
@@ -34,8 +35,17 @@ export function useBudget(year) {
       request(`/budget?year=${year}`),
       // Si falla, el presupuesto se ve igual, solo sin ingresos reales
       request(`/expenses?from=${year}-01&entity=all`).catch(() => null),
+      // Desgloses de la tarjeta: notas compartidas del servidor
+      getSharedNotes().catch(() => ({})),
     ])
-      .then(([json, exp]) => setData({ ...json, income: exp ? salesByMonth(exp.data, year) : null }))
+      .then(([json, exp, notes]) => setData({
+        ...json,
+        // Cada recibo Visa con desglose guardado se sustituye por sus compras (cardStatement.js)
+        items: applyCardDetail(json.items || [], notes),
+        rawItems: json.items || [],
+        notes,
+        income: exp ? salesByMonth(exp.data, year) : null,
+      }))
       .catch(e   => setError(e.message))
       .finally(() => setLoading(false))
   }, [year])
@@ -44,8 +54,15 @@ export function useBudget(year) {
   return { data, loading, error, reload }
 }
 
+// Notas compartidas del servidor { clave: texto }: motivos del informe ("motivo|…") y desgloses de la
+// tarjeta ("tc|…"), en el mismo almacén que las notas de "Variaciones a revisar" de Gastos banco.
+export const getSharedNotes = () => request('/expenses/variaciones').then(j => j.data || {})
+export const setSharedNote  = (key, nota) => request('/expenses/variaciones', 'POST', { key, nota }).then(j => j.data || {})
+
 // Solo el presupuesto guardado de un año (sin movimientos), o null si no hay
 export const getBudget = (year) => request(`/budget?year=${year}`).then(j => j.budget || null)
+// Solo los movimientos del banco de un año (sin desglose de la tarjeta aplicado)
+export const getBudgetItems = (year) => request(`/budget?year=${year}`).then(j => j.items || [])
 
 const monthTotals = b => Array.from({ length: 12 }, (_, i) => sum(b.lines.map(l => Number(l.months[i]) || 0)))
 

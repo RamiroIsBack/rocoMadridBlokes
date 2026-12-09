@@ -15,7 +15,7 @@ const EXCLUDE_CONCEPTS = [
   'prestamo',
 ]
 
-function normStr(s) {
+export function normStr(s) {
   return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
 }
 
