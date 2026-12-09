@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { CATEGORIES } from '../utils/expensesParser'
-import { getBudget } from '../hooks/useBudget'
-import { sum, round2, incomeTargets, INCOME_TARGET, EXPENSE_GROUPS, groupOf } from '../utils/budget'
+import { useIncomeGoal } from '../hooks/useBudget'
+import { sum, round2, INCOME_TARGET, EXPENSE_GROUPS, groupOf } from '../utils/budget'
 
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
 const MODES = [['ppto', 'Presupuesto'], ['real', 'Real'], ['ambos', 'Ppto vs Real']]
@@ -57,12 +57,8 @@ function buildRows(budget, cats) {
   return rows
 }
 
-const monthTotals = b => MONTHS.map((_, i) => sum(b.lines.map(l => Number(l.months[i]) || 0)))
-
 export default function BudgetMatrix({ year, budget, cats, loaded, income }) {
   const [mode, setModeState] = useState(readMode)
-  // Pagos por mes del presupuesto del año siguiente: base del objetivo si este año no está completo
-  const [refPayments, setRefPayments] = useState(null)
   const setMode = m => {
     setModeState(m)
     try { localStorage.setItem(MODE_KEY, m) } catch { /* sin almacenamiento: no pasa nada */ }
@@ -77,21 +73,8 @@ export default function BudgetMatrix({ year, budget, cats, loaded, income }) {
   const yearR = sum(totR.filter((_, i) => has(i)))
   const yearBLoaded = sum(totB.filter((_, i) => has(i)))
 
-  // Objetivo de ingresos (informativo): se calcula con los pagos del presupuesto, no se guarda.
-  // Solo hay objetivo en los meses con presupuesto. Si el año no tiene los 12 meses (p. ej. 2026, que
-  // solo va de octubre a diciembre), el objetivo de esos meses es el del presupuesto del año siguiente.
-  const covered = totB.map(v => Math.abs(v) > 0.5)
-  const partial = covered.some(c => !c)
-  useEffect(() => {
-    if (!partial) { setRefPayments(null); return }
-    let alive = true
-    getBudget(year + 1)
-      .then(b => { if (alive) setRefPayments(b ? monthTotals(b) : null) })
-      .catch(() => { if (alive) setRefPayments(null) })
-    return () => { alive = false }
-  }, [year, partial])
-  const goalFromNext = partial && !!refPayments
-  const goalIn = incomeTargets(goalFromNext ? refPayments : totB).map((v, i) => (covered[i] ? v : 0))
+  // Objetivo de ingresos (informativo): se calcula con los pagos del presupuesto, no se guarda
+  const { goalIn, covered, partial, goalFromNext } = useIncomeGoal(year, totB)
   const result = MONTHS.map((_, i) => (covered[i] ? goalIn[i] + totB[i] : 0))
   const accum  = result.reduce((acc, v, i) => [...acc, (acc[i - 1] || 0) + v], [])
   const shortMonths = result.map((v, i) => (covered[i] && v < -0.5 ? i : null)).filter(i => i !== null)

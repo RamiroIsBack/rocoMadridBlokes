@@ -1341,6 +1341,33 @@ details[open] .sa-collapsible__arrow {
 .bud-mx-group .bud-mx-name { background: var(--color-surface); color: var(--color-accent-text); }
 .bud-group-row td:first-child { color: var(--color-accent-text); }
 .bud-mx-indent .bud-mx-name, .bud-indent > td:first-child { padding-left: 20px !important; }
+
+/* ── Presupuesto: informe mensual (sobrecostes, ahorro y análisis) ── */
+.bud-report { max-width: 860px; }
+.bud-report .bud-month-nav .sa-pay-action { margin-left: auto; }
+.bud-rep-title { margin: 14px 0 8px; font-size: 1.05rem; color: #f5c842; }
+.bud-rep-table { max-width: 560px; }
+.bud-rep-h { margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid rgba(245, 200, 66, 0.3); display: flex; justify-content: space-between; font-size: 0.95rem; }
+.bud-rep-sub { margin: 14px 0 6px; font-weight: 600; font-size: 0.85rem; }
+.bud-rep-row { margin-bottom: 8px; }
+.bud-rep-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 0.85rem; }
+.bud-rep-line > span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bud-rep-movs { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 0.72rem; color: #9a9184; padding-left: 10px; }
+.bud-rep-analysis { font-size: 0.88rem; line-height: 1.55; }
+.bud-rep-analysis p, .bud-rep-analysis ul { margin: 0 0 10px; }
+
+@media print {
+  body.bud-printing * { visibility: hidden; }
+  body.bud-printing .bud-report, body.bud-printing .bud-report * { visibility: visible; }
+  body.bud-printing .bud-report { position: absolute; left: 0; top: 0; width: 100%; max-width: none; color: #1f1f1f; background: #fff; }
+  body.bud-printing { background: #fff !important; }
+  body.bud-printing .bud-report .no-print { display: none; }
+  body.bud-printing .bud-report td, body.bud-printing .bud-report th { color: #1f1f1f !important; background: #fff !important; }
+  body.bud-printing .bud-rep-title { color: #1f1f1f; }
+  body.bud-printing .bud-rep-movs { color: #6b645c; }
+  body.bud-printing .bud-neg { color: #b42318 !important; }
+  body.bud-printing .bud-pos { color: #1a7f4b !important; }
+}
 .bud-mx-goal td { background: rgba(245, 200, 66, 0.05); color: var(--color-accent-text); }
 .bud-mx-goal .bud-mx-name { background: var(--color-surface); font-weight: 700; }
 .bud-rules { margin-top: 28px; border-top: 1px solid var(--color-border); padding-top: 14px; }
