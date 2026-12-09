@@ -66,13 +66,15 @@ export default function BudgetReport({ year, cats, loaded, income, initialMonth 
 
   // Pagos (presupuesto negativo): sobrecoste si se gasta más de lo previsto, fuera del margen
   const over = rows.filter(x => x.b < -0.005 && x.r < x.b - tol(x.b)).map(x => ({ ...x, d: x.r - x.b })).sort((a, b) => a.d - b.d)
+  // Cobros presupuestados (p. ej. una devolución de IVA) que no han llegado o llegaron de menos
+  const missingIn = rows.filter(x => x.b > 0.005 && x.r < x.b - tol(x.b)).map(x => ({ ...x, d: x.r - x.b }))
   const unbudgeted = rows.filter(x => Math.abs(x.b) < 0.005 && x.r < -0.005).sort((a, b) => a.r - b.r)
   const zero = rows.filter(x => x.b < -0.005 && Math.abs(x.r) < 0.01)
   const saved = zero.filter(x => x.monthly && groupOf(x.cat) !== 'impuestos').sort((a, b) => a.b - b.b)
   const later = zero.filter(x => !x.monthly || groupOf(x.cat) === 'impuestos').sort((a, b) => a.b - b.b)
   const less = rows.filter(x => x.b < -0.005 && x.r < -0.005 && x.r > x.b + tol(x.b)).map(x => ({ ...x, d: x.r - x.b })).sort((a, b) => b.d - a.d)
 
-  const overTotal  = sum(over.map(x => x.d))
+  const overTotal  = sum(over.map(x => x.d)) + sum(missingIn.map(x => x.d))
   const unbTotal   = sum(unbudgeted.map(x => x.r))
   const savedTotal = -sum(saved.map(x => x.b))
   const laterTotal = -sum(later.map(x => x.b))
@@ -135,7 +137,15 @@ export default function BudgetReport({ year, cats, loaded, income, initialMonth 
         <>
           {/* ── Sobrecostes ── */}
           <h4 className="bud-rep-h">🔴 Sobrecostes <span className="bud-neg">{signed(overTotal + unbTotal)}</span></h4>
-          {over.length === 0 && <p className="sa-pay-muted">Ninguna partida se ha pasado de lo presupuestado.</p>}
+          {over.length === 0 && missingIn.length === 0 && <p className="sa-pay-muted">Ninguna partida se ha pasado de lo presupuestado.</p>}
+          {missingIn.map(x => (
+            <div key={x.cat} className="bud-rep-row">
+              <div className="bud-rep-line">
+                <span><strong>{catLabel(x.cat)}</strong> <span className="sa-pay-muted bud-small">cobro previsto {fmtEur(x.b)} · llegó {fmtEur(x.r)}</span></span>
+                <span className="bud-neg">{signed(x.d)}</span>
+              </div>
+            </div>
+          ))}
           {over.map(x => (
             <div key={x.cat} className="bud-rep-row">
               <div className="bud-rep-line">
