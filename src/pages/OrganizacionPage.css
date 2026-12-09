@@ -287,6 +287,13 @@
 .org__part-historial summary { cursor: pointer; color: var(--color-text-secondary); }
 .org__part-historial ul { margin: 8px 0 0; padding-left: 18px; }
 
+/* 9/12: botones peligrosos de una compe ya terminada, plegados y solo para socio — mismo
+   patrón que .org__part-historial, con un borde para que se note que es una zona aparte. */
+.org__opciones-avanzadas {
+  border: 1px solid var(--color-border); border-radius: 6px; padding: 10px 12px; font-size: 0.82rem;
+}
+.org__opciones-avanzadas summary { cursor: pointer; color: var(--color-text-secondary); font-weight: 700; }
+
 .org__add-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .org__btn {
   background: #2a2015; color: #fdf7e6; border: none; padding: 10px 18px;

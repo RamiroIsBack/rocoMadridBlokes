@@ -3157,7 +3157,7 @@ const ERROR_LABEL = {
 // categoría de alguien después de elegida — en ningún otro sitio (ni Recepción, ni la
 // clasificación, ni el propio usuario) se puede cambiar una vez puesta; lo hace cumplir
 // progreso_compe_puede_corregir_categoria() en el backend, esto es solo la pantalla.
-function CompeParticipantesView({ compId, blocks }) {
+function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
   const numeroDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.number ?? compBlockId
   const gradoDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.grade
   const [data, setData] = useState(null)
@@ -3258,9 +3258,15 @@ function CompeParticipantesView({ compId, blocks }) {
   // un tirón resultados/categorías/rápidos de ESTA compe. No toca el mapa/bloques/fotos. No se
   // puede deshacer — doble confirmación con el nº real de participantes antes de mandarlo.
   const [vaciando, setVaciando] = useState(false)
+  // 9/12 (Ramiro): confirmación escribiendo el nombre de la compe en vez de un simple Sí/No — no
+  // se puede deshacer. Si ya pasó a ligas, el backend lo rechaza (409): vaciar de golpe dejaría
+  // huérfano lo que ya cuenta en Colección/ligas; para corregir a alguien en concreto está
+  // "Quitar" en su fila (sí deshace ligas, persona a persona).
   const vaciarParticipantes = async () => {
     const n = data?.participantes?.length || 0
-    if (!window.confirm(`¿Borrar los ${n} participantes de esta compe (resultados, categorías y pases rápidos)? Es de prueba, no se puede deshacer. El mapa, los bloques y sus fotos NO se tocan.`)) return
+    const escrito = window.prompt(`Para borrar los ${n} participantes de "${nombre}" (resultados, categorías y pases rápidos; no se puede deshacer), escribe el nombre exacto de la compe:`)
+    if (escrito === null) return
+    if (escrito.trim() !== nombre) { showToast('El nombre no coincide — no se ha borrado nada.'); return }
     setVaciando(true)
     try {
       const r = await api('DELETE', `/equipacion/competitions/${compId}/participantes`)
@@ -3288,13 +3294,26 @@ function CompeParticipantesView({ compId, blocks }) {
         Buscador, filtro de posibles errores y corrección de categoría — una vez elegida, solo se
         corrige aquí (profes, gestión o un socio). Queda registrado quién la cambió y cuándo.
       </p>
-      {data.participantes.length > 0 && (
+      {data.participantes.length > 0 && !terminada && (
         <button
           type="button" className="org__btn org__btn--danger" disabled={vaciando}
           onClick={vaciarParticipantes} style={{ marginBottom: 10 }}
         >
           {vaciando ? 'Borrando…' : `🗑 Borrar los ${data.participantes.length} participantes (empezar de cero)`}
         </button>
+      )}
+      {/* 9/12 (Ramiro): con la compe terminada ya no es "borramos los de prueba antes de
+          empezar" — se pliega y se reserva a un socio. */}
+      {data.participantes.length > 0 && terminada && esSocio && (
+        <details className="org__opciones-avanzadas" style={{ marginBottom: 10 }}>
+          <summary>Opciones avanzadas (socio)</summary>
+          <button
+            type="button" className="org__btn org__btn--danger" disabled={vaciando}
+            onClick={vaciarParticipantes} style={{ marginTop: 8 }}
+          >
+            {vaciando ? 'Borrando…' : `🗑 Borrar los ${data.participantes.length} participantes (empezar de cero)`}
+          </button>
+        </details>
       )}
       <div className="org__add-actions">
         <input
@@ -3452,6 +3471,12 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
   // 28/11 (Ramiro): filtro "qué presas uso, a qué zona van y con qué número" — útil para
   // encontrar rápido dónde está cada juego de presas sin recorrer el mapa bloque a bloque.
   const [filtroPresaId, setFiltroPresaId] = useState('')
+  // 9/12 (Ramiro, botones peligrosos con la compe ya terminada): "terminada" = ya pasó
+  // resultados a ligas (yaPasoALigas, back) o su fecha de fin ya quedó atrás — cualquiera de
+  // las dos. Mientras no esté terminada, estos botones se quedan exactamente como estaban
+  // (se usan a diario mientras se prepara/corre la compe).
+  const esSocio = window.blokesSiteData?.userRole === 'socio'
+  const terminada = !!comp.yaPasoALigas || (comp.compEndDate && comp.compEndDate < todayStr())
 
   useEffect(() => { setBlocks(comp.blocks) }, [comp])
   useEffect(() => { setModoActivo(!!comp.modoActivo) }, [comp.modoActivo])
@@ -3476,7 +3501,12 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
   // quedar claro para el socio") — antes había que llamar a la API a mano.
   const toggleModoCompe = async () => {
     const encender = !modoActivo
-    const confirmacion = encender
+    // 9/12 (Ramiro): reabrir una compe que ya se cerró (pasó a ligas) es un caso distinto de
+    // encenderla por primera vez — no se crea nada nuevo, se reabre la que ya corrió, y vuelve a
+    // aceptar resultados como si no se hubiera cerrado.
+    const confirmacion = encender && terminada
+      ? `¿Volver a abrir "${comp.name}"? Ya estaba cerrada (sus resultados pasaron a ligas/colección).\n\nVolverá a abrir la compe y a aceptar resultados nuevos.`
+      : encender
       ? `¿Encender el modo compe de "${comp.name}"?\n\nSe crea un bloke real (oculto) por cada uno de los ${blocks.length} bloques. A partir de ahí, lo que se apunte en /compe cuenta como resultado de la compe.`
       : `¿Apagar el modo compe de "${comp.name}"?\n\nLos bloques pasan a publicados de verdad en la Colección (con su foto, si la tenían) y todo lo apuntado durante la compe cuenta ya para la zona personal y las ligas de cada uno.`
     if (!window.confirm(confirmacion)) return
@@ -3639,8 +3669,17 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
         .filter(b => (b.holdSetIds || []).includes(filtroPresaIdNum))
         .sort((a, b) => (a.subzone ?? 99) - (b.subzone ?? 99) || a.number - b.number)
 
+  // 9/12 (Ramiro): confirmación escribiendo el nombre (no un simple Sí/No, para algo que no se
+  // puede deshacer) y, si la compe ya pasó a ligas, aviso de qué se pierde (no lo bloquea del
+  // todo: a veces hace falta limpiar una compe vieja a propósito). Lo que ya está en
+  // Colección/ligas/zona personal de cada uno NO se deshace solo por borrar esto.
   const removeComp = async () => {
-    if (!window.confirm(`¿Borrar la competición "${comp.name}"? No se puede deshacer.`)) return
+    const aviso = terminada
+      ? `Esta compe ya pasó resultados a ligas/colección: al borrarla se pierde su clasificación final guardada y el slide de la tele. Lo que ya está en Colección/ligas/zona personal de cada uno NO se deshace.\n\n`
+      : ''
+    const escrito = window.prompt(`${aviso}Para borrar la competición "${comp.name}" (no se puede deshacer), escribe su nombre exacto:`)
+    if (escrito === null) return
+    if (escrito.trim() !== comp.name) { showToast('El nombre no coincide — no se ha borrado nada.'); return }
     try { await api('DELETE', `/equipacion/competitions/${comp.id}`); onBack() }
     catch { showToast('No se ha podido borrar la competición.') }
   }
@@ -3682,12 +3721,12 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
     <div>
       <div className="org__semana-actions">
         <button className="org__link-btn" onClick={onBack}>← Volver a competiciones</button>
-        {canManage && <button className="org__link-btn" onClick={removeComp}>Borrar competición</button>}
+        {canManage && !terminada && <button className="org__link-btn" onClick={removeComp}>Borrar competición</button>}
       </div>
       <h3 className="org__section-title">{comp.name} — {comp.compDate}{comp.compEndDate && comp.compEndDate !== comp.compDate ? ` al ${comp.compEndDate}` : ''}</h3>
       <p className="org__hint">Las tareas de equipación para esta compe empiezan el {comp.tasksStartDate}.</p>
 
-      {canManage && (
+      {canManage && !terminada && (
         <div className={`org__modo-compe${modoActivo ? ' org__modo-compe--activo' : ''}`}>
           <div>
             <p className="org__modo-compe__estado">{modoActivo ? '🟢 Modo compe ENCENDIDO' : '⚪ Modo compe apagado'}</p>
@@ -3703,6 +3742,30 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
             </button>
           )}
         </div>
+      )}
+      {/* 9/12 (Ramiro): con la compe terminada, estos botones ya no hacen falta a diario — se
+          pliegan y se reservan a un socio, para que no se queden ahí tentando un clic de más
+          (borrar competición, reabrir modo compe) en una compe que ya cerró. */}
+      {terminada && esSocio && (
+        <details className="org__opciones-avanzadas">
+          <summary>Opciones avanzadas (socio)</summary>
+          {!comp.isTest && (
+            <div className={`org__modo-compe${modoActivo ? ' org__modo-compe--activo' : ''}`}>
+              <div>
+                <p className="org__modo-compe__estado">{modoActivo ? '🟢 Modo compe ENCENDIDO' : '⚪ Modo compe apagado (cerrada)'}</p>
+                <p className="org__hint" style={{ margin: 0 }}>
+                  {modoActivo
+                    ? 'Los bloques están ocultos en la Colección, apuntando como compe. Al apagarlo se publican de verdad y lo apuntado cuenta para zona personal y ligas.'
+                    : 'Ya cerró y sus resultados pasaron a ligas/colección. Volver a encenderla la reabre y vuelve a aceptar resultados.'}
+                </p>
+              </div>
+              <button className="org__btn" onClick={toggleModoCompe} disabled={cambiandoModo}>
+                {cambiandoModo ? 'Cambiando...' : modoActivo ? 'Apagar modo compe' : 'Encender modo compe'}
+              </button>
+            </div>
+          )}
+          <button className="org__link-btn org__link-btn--danger" onClick={removeComp} style={{ marginTop: 8 }}>Borrar competición</button>
+        </details>
       )}
       {/* 20/11 06:30 (punto 3): una compe de prueba nunca se "enciende" de verdad (la verían
           los usuarios reales) — se ve siempre con ?previewCompeId=, y aquí tiene además el
@@ -3842,7 +3905,7 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
       )}
 
       <CompePlanView compId={comp.id} taskTypeById={taskTypeById} workers={workers || []} canManage={canManage} workerId={workerId} />
-      <CompeParticipantesView compId={comp.id} blocks={comp.blocks} />
+      <CompeParticipantesView compId={comp.id} blocks={comp.blocks} nombre={comp.name} terminada={terminada} />
     </div>
   )
 }

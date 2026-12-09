@@ -24357,6 +24357,22 @@ function progreso_equip_get_competitions($request = null) {
     return rest_ensure_response(array('success' => true, 'data' => array_map('progreso_equip_competition_fila', $rows)));
 }
 
+// 9/12 (Ramiro, botones peligrosos de Organización → Compe): si esta compe YA pasó sus
+// resultados a ligas/zona personal/tele (se encendió el modo compe y luego se apagó, a mano o
+// por el cron de auto-apagado), modo_activo vuelve a 0 pero cada comp_block que llegó a estar
+// activo se quedó con su bloke_post_id — eso es lo único que distingue "nunca se encendió" de
+// "se encendió y ya se apagó" (modo_activo=0 en los dos casos). Mismo criterio que ya usa
+// progreso_compe_quitar_resultado_organizacion() para decidir si hay que deshacer ligas.
+function progreso_equip_compe_ya_paso_a_ligas($id) {
+    global $wpdb;
+    $comp = $wpdb->get_row($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id), ARRAY_A);
+    if (!$comp || intval($comp['modo_activo'])) return false;
+    $tiene_bloke = $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d AND bloke_post_id IS NOT NULL", $id
+    ));
+    return intval($tiene_bloke) > 0;
+}
+
 // Resumen rápido (días que faltan, tareas y bloques) para que la lista de competiciones diga
 // algo de un vistazo en vez de una fila de texto plano (Ramiro, 4/11 05:48: "no pude ver la compe
 // que creamos" — ni tarjeta pulsable ni estado, parecía que no había nada).
@@ -24375,6 +24391,7 @@ function progreso_equip_competition_fila($r) {
         'tasksTotal' => $tasks_total, 'tasksHechas' => $tasks_hechas,
         'blocksTotal' => $blocks_total, 'blocksColocados' => $blocks_colocados,
         'modoActivo' => (bool) $r['modo_activo'],
+        'yaPasoALigas' => progreso_equip_compe_ya_paso_a_ligas($id),
     );
 }
 
@@ -25097,6 +25114,14 @@ function progreso_equip_competition_vaciar_participantes($request) {
     $id = intval($request['id']);
     $comp = $wpdb->get_row($wpdb->prepare("SELECT id FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id), ARRAY_A);
     if (!$comp) return new WP_Error('not_found', 'Competición no encontrada.', array('status' => 404));
+    // 9/12 (Ramiro): esto borra comp_resultados SIN deshacer lo que ya pasó a ligas/zona
+    // personal/tele al apagar el modo compe — vaciar de golpe una compe que ya pasó a ligas deja
+    // ese histórico huérfano (en Colección/ligas ya cuenta, aquí ya no). Para corregir UN
+    // resultado concreto de una compe cerrada está "Quitar" en Participantes (sí deshace ligas,
+    // persona a persona) — vaciar entero solo tiene sentido con una compe que todavía no corrió.
+    if (progreso_equip_compe_ya_paso_a_ligas($id)) {
+        return new WP_Error('ya_paso_a_ligas', 'Esta compe ya pasó resultados a ligas/colección — vaciar todos los participantes de golpe los dejaría huérfanos ahí. Para corregir a alguien en concreto, usa "Quitar" en su fila (sí deshace ligas).', array('status' => 409));
+    }
     $resultados_borrados = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d", $id));
     $categorias_borradas = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_categorias') . " WHERE competition_id = %d", $id));
     $rapidos_borrados = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE competition_id = %d", $id));
