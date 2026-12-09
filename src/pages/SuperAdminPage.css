@@ -1451,3 +1451,10 @@ details[open] .sa-collapsible__arrow {
 /* Configuración de nóminas: «Cómo cobra» e importes calculados (25/11) */
 .sa-pay-mode { min-width: 104px; }
 .sa-pay-auto { display: block; font-size: 0.8rem; color: var(--color-text-secondary, #9a9a9a); white-space: nowrap; margin-top: 2px; }
+
+/* Matriz y Por mes del presupuesto: la tabla baja dentro de su propio recuadro para que la fila de
+   títulos (meses / columnas) se quede fija arriba; la columna Partida sigue fija a la izquierda. */
+.bud-sticky-head { max-height: calc(100vh - 120px); overflow: auto; }
+.bud-sticky-head thead th { position: sticky; top: 0; z-index: 2; background: var(--color-surface); box-shadow: inset 0 -1px 0 var(--color-border); }
+.bud-sticky-head thead th.bud-mx-name { left: 0; z-index: 3; }
+@media print { .bud-sticky-head { max-height: none; overflow: visible; } }

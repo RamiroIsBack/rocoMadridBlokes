@@ -431,7 +431,7 @@ export default function BudgetSection() {
                 </div>
                 {/* Informe del mes seleccionado: sobrecostes, ahorro y análisis escrito a mano */}
                 {showReport ? <BudgetReport year={year} month={m} cats={cats} loaded={loaded} income={data?.income} /> : (<>
-                <div className="sa-pay-scroll">
+                <div className="sa-pay-scroll bud-sticky-head">
                   <table className="sa-pay-table">
                     <thead>
                       <tr>
