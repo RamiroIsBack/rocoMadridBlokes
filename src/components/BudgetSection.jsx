@@ -232,6 +232,7 @@ export default function BudgetSection() {
   const [year, setYear]         = useState(2027)
   const { data, loading, error, reload } = useBudget(year)
   const [view, setView]         = useState('matriz')
+  const [showReport, setShowReport] = useState(false)
   const [month, setMonth]       = useState(null)   // 0..11
   const [expanded, setExpanded] = useState(new Set())
   const [showImport, setShowImport] = useState(false)
@@ -406,7 +407,7 @@ export default function BudgetSection() {
             </div>
 
             <div className="sa-pl-tabs">
-              {[['matriz', 'Matriz'], ['mes', 'Por mes'], ['anual', 'Año completo'], ['imprevistos', `Imprevistos (${unbudgeted.length})`], ['informe', 'Informe']].map(([k, l]) => (
+              {[['matriz', 'Matriz'], ['mes', 'Por mes'], ['anual', 'Año completo'], ['imprevistos', `Imprevistos (${unbudgeted.length})`]].map(([k, l]) => (
                 <button key={k} className={`sa-pl-tab${view === k ? ' sa-pl-tab--active' : ''}`} onClick={() => setView(k)}>{l}</button>
               ))}
             </div>
@@ -416,9 +417,6 @@ export default function BudgetSection() {
             {/* ── Matriz: partidas × meses, como el Excel ── */}
             {view === 'matriz' && <BudgetMatrix year={year} budget={budget} cats={cats} loaded={loaded} income={data?.income} />}
 
-            {/* ── Informe mensual: sobrecostes, ahorro y análisis escrito a mano ── */}
-            {view === 'informe' && <BudgetReport key={year} year={year} cats={cats} loaded={loaded} income={data?.income} initialMonth={m} />}
-
             {/* ── Vista por mes ── */}
             {view === 'mes' && (
               <>
@@ -427,7 +425,12 @@ export default function BudgetSection() {
                   <span className="sa-pay-month">{monthLabel(`${year}-${pad(m + 1)}`)}</span>
                   <button className="sa-period__btn" onClick={() => setMonth(x => Math.min(11, x + 1))} disabled={m === 11} aria-label="Mes siguiente">▶</button>
                   {!hasMonth && <span className="sa-pay-warn bud-small">Aún no hay extracto del banco de este mes</span>}
+                  <button className={`sa-pay-action bud-report-btn${showReport ? ' bud-report-btn--on' : ''}`} onClick={() => setShowReport(s => !s)}>
+                    {showReport ? '← Volver al detalle' : '📄 Informe del mes'}
+                  </button>
                 </div>
+                {/* Informe del mes seleccionado: sobrecostes, ahorro y análisis escrito a mano */}
+                {showReport ? <BudgetReport year={year} month={m} cats={cats} loaded={loaded} income={data?.income} /> : (<>
                 <div className="sa-pay-scroll">
                   <table className="sa-pay-table">
                     <thead>
@@ -483,6 +486,7 @@ export default function BudgetSection() {
                   "Cumplido" admite un margen de ±{Math.round(TOLERANCE_PCT * 100)} % (mínimo {TOLERANCE_MIN} €).
                   Pulsa una partida para ver sus movimientos del banco y corregir su categoría.
                 </p>
+                </>)}
               </>
             )}
 

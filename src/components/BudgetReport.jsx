@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { CATEGORIES } from '../utils/expensesParser'
 import { useIncomeGoal } from '../hooks/useBudget'
 import { sum, round2, signedAmount, groupOf, TOLERANCE_PCT, TOLERANCE_MIN } from '../utils/budget'
@@ -51,8 +50,8 @@ function Movs({ items, max = 4 }) {
   )
 }
 
-export default function BudgetReport({ year, cats, loaded, income, initialMonth }) {
-  const [m, setM] = useState(initialMonth)
+// month: el mes elegido en "Por mes" (0–11); el informe no tiene selector propio
+export default function BudgetReport({ year, month: m, cats, loaded, income }) {
   const list = Object.entries(cats).map(([cat, c]) => ({ cat, c }))
   const totB = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.budget[i])))
   const totR = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.real[i])))
@@ -87,14 +86,10 @@ export default function BudgetReport({ year, cats, loaded, income, initialMonth 
 
   return (
     <div className="bud-report">
-      <div className="bud-month-nav no-print">
-        <button className="sa-period__btn" onClick={() => setM(x => Math.max(0, x - 1))} disabled={m === 0} aria-label="Mes anterior">◀</button>
-        <span className="sa-pay-month">{monthLabel(key)}</span>
-        <button className="sa-period__btn" onClick={() => setM(x => Math.min(11, x + 1))} disabled={m === 11} aria-label="Mes siguiente">▶</button>
-        <button className="sa-pay-action" onClick={printReport}>🖨 Imprimir / PDF</button>
+      <div className="bud-rep-head">
+        <h3 className="bud-rep-title">Informe del presupuesto · {monthLabel(key)}</h3>
+        <button className="sa-pay-action no-print" onClick={printReport}>🖨 Imprimir / PDF</button>
       </div>
-
-      <h3 className="bud-rep-title">Informe del presupuesto · {monthLabel(key)}</h3>
       {!has && <p className="sa-pay-warn">Aún no hay extracto del banco de este mes: el informe solo puede enseñar lo presupuestado.</p>}
       {!covered[m] && <p className="sa-pay-warn">Este mes no tiene presupuesto en {year}.</p>}
 

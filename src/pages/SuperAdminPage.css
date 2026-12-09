@@ -1338,8 +1338,10 @@ details[open] .sa-collapsible__arrow {
 
 /* ── Presupuesto: informe mensual (sobrecostes, ahorro y análisis) ── */
 .bud-report { max-width: 860px; }
-.bud-report .bud-month-nav .sa-pay-action { margin-left: auto; }
-.bud-rep-title { margin: 14px 0 8px; font-size: 1.05rem; color: #f5c842; }
+.bud-month-nav .bud-report-btn { margin-left: auto; }
+.bud-report-btn--on { border-color: #f5c842; color: #f5c842; }
+.bud-rep-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 14px 0 8px; }
+.bud-rep-title { margin: 0; font-size: 1.05rem; color: #f5c842; }
 .bud-rep-table { max-width: 560px; }
 .bud-rep-h { margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid rgba(245, 200, 66, 0.3); display: flex; justify-content: space-between; font-size: 0.95rem; }
 .bud-rep-sub { margin: 14px 0 6px; font-weight: 600; font-size: 0.85rem; }
