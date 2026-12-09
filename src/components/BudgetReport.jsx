@@ -1,6 +1,6 @@
 import { CATEGORIES } from '../utils/expensesParser'
 import { useIncomeGoal } from '../hooks/useBudget'
-import { sum, round2, signedAmount, groupOf, TOLERANCE_PCT, TOLERANCE_MIN } from '../utils/budget'
+import { sum, round2, signedAmount, groupOf, REPORT_MERGE, TOLERANCE_PCT, TOLERANCE_MIN } from '../utils/budget'
 import { monthLabel, fmtEur, fmtDate, todayISO } from '../utils/monthFormat'
 import { INFORMES } from '../data/informes'
 
@@ -55,7 +55,26 @@ function Movs({ items, max = 4 }) {
 }
 
 // month: el mes elegido en "Por mes" (0–11); el informe no tiene selector propio
-export default function BudgetReport({ year, month: m, cats, loaded, income }) {
+// Junta en una sola partida las que comparten presupuesto (REPORT_MERGE: voluntarios → nóminas)
+function mergeCats(cats) {
+  const out = {}
+  for (const [cat, c] of Object.entries(cats)) {
+    const to = REPORT_MERGE[cat] && cats[REPORT_MERGE[cat]] ? REPORT_MERGE[cat] : cat
+    const t = out[to]
+    out[to] = !t ? { ...c, merged: to !== cat ? [cat] : [] } : {
+      ...t,
+      budget: t.budget.map((v, i) => v + (c.budget[i] || 0)),
+      real: t.real.map((v, i) => v + (c.real[i] || 0)),
+      items: t.items.map((v, i) => [...(v || []), ...(c.items[i] || [])]),
+      lines: [...(t.lines || []), ...(c.lines || [])],
+      merged: [...t.merged, ...(to !== cat ? [cat] : [])],
+    }
+  }
+  return out
+}
+
+export default function BudgetReport({ year, month: m, cats: rawCats, loaded, income }) {
+  const cats = mergeCats(rawCats)
   const list = Object.entries(cats).map(([cat, c]) => ({ cat, c }))
   const totB = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.budget[i])))
   const totR = Array.from({ length: 12 }, (_, i) => sum(list.map(({ c }) => c.real[i])))
@@ -66,7 +85,9 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
 
   const has = loaded.has(m)
   const key = `${year}-${pad(m + 1)}`
-  const rows = list.map(({ cat, c }) => ({ cat, b: c.budget[m], r: round2(c.real[m]), items: c.items[m], lines: c.lines, monthly: isMonthly(c, coveredIdx) }))
+  const rows = list.map(({ cat, c }) => ({ cat, b: c.budget[m], r: round2(c.real[m]), items: c.items[m], lines: c.lines, merged: c.merged || [], monthly: isMonthly(c, coveredIdx) }))
+  // Nombre de la partida; si lleva otras dentro (voluntarios en nóminas), se dice
+  const rowLabel = x => x.merged.length ? `${catLabel(x.cat)} + ${x.merged.map(k => catLabel(k).replace(/^Personal · /, '')).join(', ')}` : catLabel(x.cat)
 
   // Pagos (presupuesto negativo): sobrecoste si se gasta más de lo previsto, fuera del margen
   const over = rows.filter(x => x.b < -0.005 && x.r < x.b - tol(x.b)).map(x => ({ ...x, d: x.r - x.b })).sort((a, b) => a.d - b.d)
@@ -87,7 +108,15 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
   const resB = goalIn[m] + totB[m]
   const resR = inR[m] + totR[m]
   const prev = m > 0 && loaded.has(m - 1) ? inR[m - 1] + totR[m - 1] : null
-  const text = INFORMES[key]
+  // Cada mes: texto del análisis, o { analisis, motivos: { categoría: 'por qué' } }
+  const entry = INFORMES[key]
+  const text = typeof entry === 'string' ? entry : entry?.analisis
+  const motivos = (typeof entry === 'object' && entry?.motivos) || {}
+  const Motivo = ({ cat }) => (
+    <div className={`bud-rep-motivo${motivos[cat] ? '' : ' bud-rep-motivo--pending'}`}>
+      <b>Motivo:</b> {motivos[cat] || 'pendiente de justificar'}
+    </div>
+  )
 
   const today = fmtDate(todayISO())
   // Número de cada apartado, según los que salen este mes
@@ -163,7 +192,7 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
                     <tbody>
                       {over.map(x => (
                         <tr key={x.cat}>
-                          <td><strong>{catLabel(x.cat)}</strong><Movs items={x.items} /></td>
+                          <td><strong>{rowLabel(x)}</strong><Movs items={x.items} /><Motivo cat={x.cat} /></td>
                           <td className="num">{fmtEur(x.b)}</td>
                           <td className="num">{fmtEur(x.r)}</td>
                           <td className="num bud-neg">{signed(x.d)}</td>
@@ -171,7 +200,7 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
                       ))}
                       {unbudgeted.map(x => (
                         <tr key={x.cat}>
-                          <td><strong>{catLabel(x.cat)}</strong> <span className="pr-tag">sin presupuesto</span><Movs items={x.items} /></td>
+                          <td><strong>{catLabel(x.cat)}</strong> <span className="pr-tag">sin presupuesto</span><Movs items={x.items} /><Motivo cat={x.cat} /></td>
                           <td className="num">—</td>
                           <td className="num">{fmtEur(x.r)}</td>
                           <td className="num bud-neg">{signed(x.r)}</td>
@@ -191,7 +220,7 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
                   <thead><tr><th>Partida</th><th className="num">Ahorro</th></tr></thead>
                   <tbody>
                     {saved.map(x => (
-                      <tr key={x.cat}><td><strong>{catLabel(x.cat)}</strong></td><td className="num bud-pos">{signed(-x.b)}</td></tr>
+                      <tr key={x.cat}><td><strong>{rowLabel(x)}</strong></td><td className="num bud-pos">{signed(-x.b)}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -205,7 +234,7 @@ export default function BudgetReport({ year, month: m, cats, loaded, income }) {
               {less.length > 0 && (
                 <p className="pr-note">
                   Además, se gastó <b className="bud-pos">{fmtEur(lessTotal)}</b> menos de lo previsto en {less.length} {less.length === 1 ? 'partida' : 'partidas'}:
-                  {' '}{less.map(x => `${catLabel(x.cat)} (${signed(x.d)})`).join(', ')}.
+                  {' '}{less.map(x => `${rowLabel(x)} (${signed(x.d)})`).join(', ')}.
                 </p>
               )}
             </section>

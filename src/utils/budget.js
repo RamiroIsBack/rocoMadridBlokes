@@ -58,12 +58,16 @@ const GROUP_OF = {
   asesoria: 'administrativos', comisiones_banco: 'administrativos', seguro_rc: 'administrativos',
   web: 'administrativos', dominio: 'administrativos', telecomunicaciones: 'administrativos',
   seguridad_laboral: 'administrativos',
-  nominas: 'nominas', ss: 'nominas', socios: 'nominas',
+  nominas: 'nominas', ss: 'nominas', socios: 'nominas', gastos_voluntarios: 'nominas',
   alquiler: 'local', comunidad: 'local', electricidad: 'local', gas: 'local', agua: 'local',
   tasa_residuos: 'local', gatos: 'local', eurofer: 'local',
   iva_303: 'impuestos', mod_115: 'impuestos', mod_111: 'impuestos', hacienda: 'impuestos',
 }
 export const groupOf = cat => GROUP_OF[cat] || 'opcionales'
+
+// En el informe mensual, partidas que se comparan contra el presupuesto de otra: el presupuesto
+// de nóminas ya incluye lo que se paga a voluntarios/colaboradores.
+export const REPORT_MERGE = { gastos_voluntarios: 'nominas' }
 
 export function guessCategory(name) {
   const n = norm(name)
