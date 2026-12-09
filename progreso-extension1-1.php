@@ -26632,6 +26632,10 @@ function progreso_compe_mis_resultados($request) {
         $data[intval($f['comp_block_id'])] = array(
             'top' => (bool) $f['top'], 'zona' => (bool) $f['zona'], 'intentos' => intval($f['intentos']), 'estado' => $f['estado'],
             'puntos' => $puntos_bloque,
+            // 9/12 ("Ver bloques" en Organización → Compe → Participantes, para profes/gestión):
+            // aparte, nunca plegado en fueraDeVentana — un resultado forzado por un socio deja de
+            // contar como "fuera de tiempo" (abajo), pero eso no debe borrar que hizo falta forzarlo.
+            'forzado' => (bool) $f['forzado_dentro_tiempo'],
         );
         // Antes solo miraba top=1 para el inicio de la ventana — un primer resultado que fuera
         // bonus (sin top) nunca la abría, y se quedaba sin cerrar nunca de verdad. Ahora

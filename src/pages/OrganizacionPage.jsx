@@ -3159,6 +3159,7 @@ const ERROR_LABEL = {
 // progreso_compe_puede_corregir_categoria() en el backend, esto es solo la pantalla.
 function CompeParticipantesView({ compId, blocks }) {
   const numeroDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.number ?? compBlockId
+  const gradoDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.grade
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -3194,9 +3195,10 @@ function CompeParticipantesView({ compId, blocks }) {
   const [historialAbierto, setHistorialAbierto] = useState(null)
   const [historialPorClave, setHistorialPorClave] = useState({})
   const [historialCargando, setHistorialCargando] = useState(null)
-  // 5/12: resultados ACTUALES (no el historial de cambios) de la persona abierta, para poder
-  // quitar uno concreto — mismo endpoint que ya usa Recepción (/compe/mis-resultados), un socio
-  // también cumple blokes_can_supervise().
+  // 5/12: resultados ACTUALES (no el historial de cambios) de la persona abierta — mismo
+  // endpoint que ya usa Recepción (/compe/mis-resultados), profes/gestión/socio cumplen
+  // blokes_can_supervise(). 9/12 (Ana, profe): visible para los tres roles ("Ver bloques"); solo
+  // "Quitar" sigue reservado a un socio.
   const [resultadosPorClave, setResultadosPorClave] = useState({})
   const [quitandoBloque, setQuitandoBloque] = useState(null)
   const paramSujeto = p => p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : p.tipo === 'placeholder' ? `subjectPlaceholderId=${p.id}` : `subjectUserId=${p.id}`
@@ -3308,7 +3310,7 @@ function CompeParticipantesView({ compId, blocks }) {
         <table className="org__cp-tabla org__part-tabla">
           <thead>
             <tr>
-              <th>Nombre</th><th>Teléfono</th><th>Categoría</th><th>Puntos</th><th>Bloques</th><th>Posible error</th><th>Historial</th>
+              <th>Nombre</th><th>Teléfono</th><th>Categoría</th><th>Puntos</th><th>Bloques</th><th>Posible error</th><th>Detalle</th>
             </tr>
           </thead>
           <tbody>
@@ -3340,35 +3342,51 @@ function CompeParticipantesView({ compId, blocks }) {
                   </td>
                   <td>
                     <button type="button" className="org__btn org__btn--ghost" onClick={() => toggleHistorial(p)}>
-                      {historialAbierto === p.clave ? 'Ocultar' : 'Ver historial'}
+                      {historialAbierto === p.clave ? 'Ocultar' : 'Ver bloques'}
                     </button>
                   </td>
                 </tr>
                 {historialAbierto === p.clave && (
                   <tr>
                     <td colSpan={7}>
-                      {/* 5/12 (Ramiro, compe 7 ya apagada): resultados ACTUALES de esta persona,
-                          con un botón para quitar uno — solo socio. Funcione la compe activa o
-                          no (progreso_compe_organizacion_quitar_resultado no lo exige). */}
-                      {esSocio && resultadosPorClave[p.clave] && Object.keys(resultadosPorClave[p.clave]).length > 0 && (
+                      {/* 9/12 (Ana, profe): bloques apuntados, visible para profes/gestión/socio
+                          — número y color, top/bonus, puntos, fuera de tiempo/forzado, quién lo
+                          apuntó y cuándo (del historial de cambios, última fila de ese bloque).
+                          "Quitar" (5/12, Ramiro) sigue solo para un socio: funcione la compe
+                          activa o no, progreso_compe_organizacion_quitar_resultado no lo exige. */}
+                      {resultadosPorClave[p.clave] && Object.keys(resultadosPorClave[p.clave]).length > 0 && (
                         <div style={{ marginBottom: 10 }}>
-                          <p className="org__hint" style={{ margin: '0 0 4px' }}>Resultados actuales (socio):</p>
+                          <p className="org__hint" style={{ margin: '0 0 4px' }}>Bloques apuntados:</p>
                           <ul className="org__hint" style={{ margin: 0 }}>
-                            {Object.entries(resultadosPorClave[p.clave]).map(([compBlockId, r]) => (
-                              <li key={compBlockId}>
-                                Bloque {numeroDeBloque(Number(compBlockId))}: {r.top ? 'Top' : r.zona ? 'Bonus' : '—'}
-                                {r.fueraDeVentana ? ' (fuera de tiempo)' : ''}
-                                {' '}
-                                <button
-                                  type="button" className="org__btn org__btn--danger"
-                                  style={{ padding: '2px 8px', fontSize: '0.75rem' }}
-                                  disabled={quitandoBloque === `${p.clave}:${compBlockId}`}
-                                  onClick={() => quitarResultado(p, Number(compBlockId))}
-                                >
-                                  {quitandoBloque === `${p.clave}:${compBlockId}` ? 'Quitando…' : 'Quitar'}
-                                </button>
-                              </li>
-                            ))}
+                            {Object.entries(resultadosPorClave[p.clave]).map(([compBlockId, r]) => {
+                              const numero = numeroDeBloque(Number(compBlockId))
+                              const grado = gradoDeBloque(Number(compBlockId))
+                              const ultimoCambio = (historialPorClave[p.clave] || []).find(h => h.numero === numero)
+                              return (
+                                <li key={compBlockId}>
+                                  {grado && (
+                                    <span className="org__block-grade" style={{ background: GRADE_COLOR[grado] || '#ccc', color: textoSobreGrado(grado), marginRight: 4 }}>{grado}</span>
+                                  )}
+                                  Bloque {numero}: {r.top ? 'Top' : r.zona ? 'Bonus' : '—'} ({r.puntos} pts)
+                                  {r.fueraDeVentana ? ' · fuera de tiempo' : ''}
+                                  {r.forzado ? ' · forzado dentro de tiempo' : ''}
+                                  {ultimoCambio && <> — {ultimoCambio.actorNombre || '—'}, desde {ORIGEN_LABEL[ultimoCambio.origen] || ultimoCambio.origen}, {ultimoCambio.cuando}</>}
+                                  {esSocio && (
+                                    <>
+                                      {' '}
+                                      <button
+                                        type="button" className="org__btn org__btn--danger"
+                                        style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                                        disabled={quitandoBloque === `${p.clave}:${compBlockId}`}
+                                        onClick={() => quitarResultado(p, Number(compBlockId))}
+                                      >
+                                        {quitandoBloque === `${p.clave}:${compBlockId}` ? 'Quitando…' : 'Quitar'}
+                                      </button>
+                                    </>
+                                  )}
+                                </li>
+                              )
+                            })}
                           </ul>
                         </div>
                       )}
