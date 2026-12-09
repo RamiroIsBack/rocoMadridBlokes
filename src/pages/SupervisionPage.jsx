@@ -2219,19 +2219,20 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
       if (!email.trim() && !telefono.trim()) throw new Error('Pon email o teléfono (al menos uno) — sin email, se genera uno interno a partir del teléfono.')
       if (tipo === 'clase' && !grupoNuevo) throw new Error('Elige el grupo.')
       if (alumnoEsHijo && !usarClienteId) throw new Error('"Es hijo/a de este cliente" necesita elegir antes la cuenta del tutor (busca a la persona y pulsa "Usar este cliente").')
-      if (exento && !exentoMotivo.trim()) throw new Error('Pon el motivo de la exención (p. ej. "Invitada – hija de socio").')
-      if (!exento && primerPago === 'ya_pagado' && (!importe || Number(importe) <= 0)) throw new Error('Pon el importe del primer pago.')
+      if (tipo !== 'sin_clases' && exento && !exentoMotivo.trim()) throw new Error('Pon el motivo de la exención (p. ej. "Invitada – hija de socio").')
+      if (tipo !== 'sin_clases' && !exento && primerPago === 'ya_pagado' && (!importe || Number(importe) <= 0)) throw new Error('Pon el importe del primer pago.')
       if (forzarReal && preview?.posibleDuplicadoSub && !confirmarDuplicado && !reactivarSubId) throw new Error('Confirma si es un duplicado, quieres crear otra suscripción, o reactiva la que ya está en espera.')
       const body = {
         nombre: nombre.trim(), apellidos: apellidos.trim(), email: email.trim(), telefono: telefono.trim(),
-        tipo, fechaInicio, primerPago, enviarAcceso, simular: !forzarReal,
+        tipo, simular: !forzarReal,
+        ...(tipo !== 'sin_clases' ? { fechaInicio, primerPago, enviarAcceso } : {}),
         ...(usarClienteId ? { usarClienteId } : {}),
         ...(confirmarNuevo ? { confirmarNuevo: true } : {}),
         ...(preview?.posibleDuplicadoSub && !reactivarSubId ? { confirmarDuplicado } : {}),
         ...(reactivarSubId ? { reactivarSubId } : {}),
-        ...(tipo === 'clase' ? { dia, horario, edad, plan } : { productoAbonoId: abonoId }),
+        ...(tipo === 'clase' ? { dia, horario, edad, plan } : tipo === 'abono' ? { productoAbonoId: abonoId } : {}),
         ...(alumnoEsHijo ? { alumnoEsHijo: true } : {}),
-        ...(exento ? { exento: true, exentoMotivo: exentoMotivo.trim() } : (primerPago === 'ya_pagado' ? { metodo, importe: Number(importe), fechaPago } : {})),
+        ...(tipo === 'sin_clases' ? {} : (exento ? { exento: true, exentoMotivo: exentoMotivo.trim() } : (primerPago === 'ya_pagado' ? { metodo, importe: Number(importe), fechaPago } : {}))),
         ...(preview?.precioCatalogo != null && !exento && Number(importe) !== preview.precioCatalogo && ajustarPrecio ? { ajustarPrecio, motivoExcepcion } : {}),
       }
       const res = await gestionAltaCliente(body)
@@ -2348,9 +2349,13 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
               <select className="sv-tests-select" value={tipo} onChange={e => setTipo(e.target.value)}>
                 <option value="clase">Clase semanal</option>
                 <option value="abono">Abono (escalada libre)</option>
+                <option value="sin_clases">Sin clases (solo la cuenta)</option>
               </select>
             </label>
-            {tipo === 'clase' ? (
+            {tipo === 'sin_clases' && (
+              <p className="sv-ot-muted">Crea (o reutiliza) la cuenta de WordPress/WooCommerce, sin ningún producto ni suscripción asociada. No se cobra nada.</p>
+            )}
+            {tipo === 'clase' && (
               <>
                 <label className="sv-grp-field">Grupo
                   <select className="sv-tests-select" value={grupoNuevo} onChange={e => setGrupoNuevo(e.target.value)}>
@@ -2370,7 +2375,8 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
                   </select>
                 </label>
               </>
-            ) : (
+            )}
+            {tipo === 'abono' && (
               <label className="sv-grp-field">Abono
                 <select className="sv-tests-select" value={abonoId} onChange={e => setAbonoId(Number(e.target.value))}>
                   {ABONOS_OPCIONES.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
@@ -2383,38 +2389,42 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
                 Es hijo/a de este cliente — el nombre de arriba es el del alumno; la suscripción y el cobro siguen en la cuenta ya elegida (el tutor)
               </label>
             )}
-            <label className="sv-grp-field">Fecha de inicio
-              <input className="sv-tests-input" type="date" value={fechaInicio} onChange={e => setFechaInicio(e.target.value)} />
-            </label>
-            <label className="sv-grp-field sv-grp-field--check">
-              <input type="checkbox" checked={exento} onChange={e => setExento(e.target.checked)} />
-              Invitado/a — exento/a (sin cobro, sin factura)
-            </label>
-            {exento ? (
-              <label className="sv-grp-field">Motivo de la exención
-                <input className="sv-tests-input" type="text" value={exentoMotivo} onChange={e => setExentoMotivo(e.target.value)} placeholder="Invitada – hija de socio…" />
-              </label>
-            ) : (
+            {tipo !== 'sin_clases' && (
               <>
-                <label className="sv-grp-field">Primer pago
-                  <select className="sv-tests-select" value={primerPago} onChange={e => setPrimerPago(e.target.value)}>
-                    <option value="ya_pagado">Ya ha pagado</option>
-                    <option value="enlace_pago">Mandarle enlace de pago con tarjeta</option>
-                  </select>
+                <label className="sv-grp-field">Fecha de inicio
+                  <input className="sv-tests-input" type="date" value={fechaInicio} onChange={e => setFechaInicio(e.target.value)} />
                 </label>
-                {primerPago === 'ya_pagado' && (
+                <label className="sv-grp-field sv-grp-field--check">
+                  <input type="checkbox" checked={exento} onChange={e => setExento(e.target.checked)} />
+                  Invitado/a — exento/a (sin cobro, sin factura)
+                </label>
+                {exento ? (
+                  <label className="sv-grp-field">Motivo de la exención
+                    <input className="sv-tests-input" type="text" value={exentoMotivo} onChange={e => setExentoMotivo(e.target.value)} placeholder="Invitada – hija de socio…" />
+                  </label>
+                ) : (
                   <>
-                    <label className="sv-grp-field">Método
-                      <select className="sv-tests-select" value={metodo} onChange={e => setMetodo(e.target.value)}>
-                        {METODO_OPCIONES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+                    <label className="sv-grp-field">Primer pago
+                      <select className="sv-tests-select" value={primerPago} onChange={e => setPrimerPago(e.target.value)}>
+                        <option value="ya_pagado">Ya ha pagado</option>
+                        <option value="enlace_pago">Mandarle enlace de pago con tarjeta</option>
                       </select>
                     </label>
-                    <label className="sv-grp-field">Importe (€)
-                      <input className="sv-tests-input" type="number" step="0.01" min="0" value={importe} onChange={e => setImporte(e.target.value)} />
-                    </label>
-                    <label className="sv-grp-field">Fecha del pago
-                      <input className="sv-tests-input" type="date" value={fechaPago} onChange={e => setFechaPago(e.target.value)} />
-                    </label>
+                    {primerPago === 'ya_pagado' && (
+                      <>
+                        <label className="sv-grp-field">Método
+                          <select className="sv-tests-select" value={metodo} onChange={e => setMetodo(e.target.value)}>
+                            {METODO_OPCIONES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+                          </select>
+                        </label>
+                        <label className="sv-grp-field">Importe (€)
+                          <input className="sv-tests-input" type="number" step="0.01" min="0" value={importe} onChange={e => setImporte(e.target.value)} />
+                        </label>
+                        <label className="sv-grp-field">Fecha del pago
+                          <input className="sv-tests-input" type="date" value={fechaPago} onChange={e => setFechaPago(e.target.value)} />
+                        </label>
+                      </>
+                    )}
                   </>
                 )}
               </>

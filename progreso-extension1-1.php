@@ -17551,7 +17551,11 @@ function superadmin_gestion_buscar_alumno($request) {
  * misma excepción de precio) o un enlace de pago con tarjeta pendiente de que el cliente pague.
  */
 function superadmin_gestion_alta_cliente($request) {
-    if (!function_exists('wcs_create_subscription') || !class_exists('RocoMadrid_Step_Form') || !class_exists('RocoMadrid_SF_Pricing')) {
+    // 9/12 (Ramiro, "crear un usuario nuevo sin producto de suscripción asociado"): 'sin_clases'
+    // no necesita ninguna de estas clases (no crea pedido ni suscripción), así que no debe
+    // bloquearse por ellas — mismo valor que se vuelve a leer con sanitize_key más abajo.
+    $tipo_temprano = sanitize_key((string) $request->get_param('tipo'));
+    if ($tipo_temprano !== 'sin_clases' && (!function_exists('wcs_create_subscription') || !class_exists('RocoMadrid_Step_Form') || !class_exists('RocoMadrid_SF_Pricing'))) {
         return new WP_Error('class_not_found', 'WooCommerce Subscriptions o RocoMadrid Step Form no disponibles.', array('status' => 503));
     }
     $nombre        = sanitize_text_field((string) $request->get_param('nombre'));
@@ -17559,7 +17563,7 @@ function superadmin_gestion_alta_cliente($request) {
     $email         = sanitize_email((string) $request->get_param('email'));
     $telefono_in   = sanitize_text_field((string) $request->get_param('telefono'));
     $telefono      = blokes_externos_normaliza_telefono($telefono_in) ?: $telefono_in;
-    $tipo          = sanitize_key((string) $request->get_param('tipo')); // 'clase' | 'abono'
+    $tipo          = sanitize_key((string) $request->get_param('tipo')); // 'clase' | 'abono' | 'sin_clases'
     $dia_in        = sanitize_text_field((string) $request->get_param('dia'));
     $horario_in    = sanitize_text_field((string) $request->get_param('horario'));
     $edad_in       = sanitize_text_field((string) $request->get_param('edad'));
@@ -17599,25 +17603,29 @@ function superadmin_gestion_alta_cliente($request) {
     if (!$nombre || (!$email && !$telefono)) {
         return new WP_Error('bad_request', 'Falta el nombre y al menos email o teléfono.', array('status' => 400));
     }
-    if (!in_array($tipo, array('clase', 'abono'), true)) {
-        return new WP_Error('bad_request', 'tipo debe ser "clase" o "abono".', array('status' => 400));
+    if (!in_array($tipo, array('clase', 'abono', 'sin_clases'), true)) {
+        return new WP_Error('bad_request', 'tipo debe ser "clase", "abono" o "sin_clases".', array('status' => 400));
     }
-    if ($exento && $exento_motivo === '') {
-        return new WP_Error('falta_motivo', 'Falta el motivo de la exención (p. ej. "Invitada – hija de socio").', array('status' => 400));
-    }
-    if (!$exento) {
-        if ($primer_pago === 'ya_pagado' && (!$metodo || $importe_pago <= 0)) {
-            return new WP_Error('bad_request', 'Falta el método o el importe del primer pago.', array('status' => 400));
+    // 'sin_clases': cuenta sin ninguna suscripción asociada — no hay nada que cobrar ni exento
+    // que marcar, así que ninguna de estas validaciones de pago/producto aplica.
+    if ($tipo !== 'sin_clases') {
+        if ($exento && $exento_motivo === '') {
+            return new WP_Error('falta_motivo', 'Falta el motivo de la exención (p. ej. "Invitada – hija de socio").', array('status' => 400));
         }
-        if ($primer_pago === 'ya_pagado' && !in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum'), true)) {
-            return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum o wellhub.', array('status' => 400));
+        if (!$exento) {
+            if ($primer_pago === 'ya_pagado' && (!$metodo || $importe_pago <= 0)) {
+                return new WP_Error('bad_request', 'Falta el método o el importe del primer pago.', array('status' => 400));
+            }
+            if ($primer_pago === 'ya_pagado' && !in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum'), true)) {
+                return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum o wellhub.', array('status' => 400));
+            }
+            if (!in_array($primer_pago, array('ya_pagado', 'enlace_pago'), true)) {
+                return new WP_Error('bad_request', 'primerPago debe ser "ya_pagado" o "enlace_pago".', array('status' => 400));
+            }
         }
-        if (!in_array($primer_pago, array('ya_pagado', 'enlace_pago'), true)) {
-            return new WP_Error('bad_request', 'primerPago debe ser "ya_pagado" o "enlace_pago".', array('status' => 400));
+        if ($ajustar_precio !== '' && $motivo_excepcion === '') {
+            return new WP_Error('falta_motivo', 'El motivo de la excepción de precio es obligatorio.', array('status' => 400));
         }
-    }
-    if ($ajustar_precio !== '' && $motivo_excepcion === '') {
-        return new WP_Error('falta_motivo', 'El motivo de la excepción de precio es obligatorio.', array('status' => 400));
     }
 
     // --- Variación/producto y precio de catálogo ---
@@ -17642,7 +17650,7 @@ function superadmin_gestion_alta_cliente($request) {
         ));
         $plan_key = ($plan === 'annual') ? 'annual' : (($plan === 'quarterly') ? 'quarterly' : 'monthly');
         $precio_catalogo = floatval($planes[$plan_key]['price'] ?? $planes['monthly']['price']);
-    } else {
+    } elseif ($tipo === 'abono') {
         $abono_ids = array(5114, 5115, 7753, 7754, 7755, 7756);
         if (!in_array($producto_abono_id, $abono_ids, true)) {
             return new WP_Error('bad_request', 'productoAbonoId debe ser uno de los abonos existentes (5114, 5115, 7753-7756).', array('status' => 400));
@@ -17652,6 +17660,9 @@ function superadmin_gestion_alta_cliente($request) {
         $precio_catalogo = floatval($producto_item->get_regular_price());
         $billing_period   = get_post_meta($producto_abono_id, '_subscription_period', true) ?: 'month';
         $billing_interval = max(1, intval(get_post_meta($producto_abono_id, '_subscription_period_interval', true) ?: 1));
+    } else {
+        // 'sin_clases': sin producto ni precio — solo se crea/reutiliza la cuenta, más abajo.
+        $precio_catalogo = 0.0;
     }
     if ($alumno_es_hijo && $tipo === 'clase' && !in_array($edad_norm, array('Menores (6-12 años)', 'Adolescentes (12-18 años)'), true)) {
         return new WP_Error('bad_request', 'alumnoEsHijo solo tiene sentido para una clase de Menores o Adolescentes.', array('status' => 400));
@@ -17692,7 +17703,9 @@ function superadmin_gestion_alta_cliente($request) {
     // — nunca automático, ni aunque ya se haya resuelto quién es.
     $confirmar_duplicado_sub = (bool) $request->get_param('confirmarDuplicado');
     $clase_objetivo_dup = ($tipo === 'clase' && $dia_norm) ? array('dia' => blokes_dia_a_pareja($dia_norm), 'horario' => $horario_norm, 'edad' => $edad_norm ?: 'Adultos') : null;
-    $subs_en_vigor = $usar_cliente_id ? blokes_subs_en_vigor_de_persona($usar_cliente_id, null, $clase_objetivo_dup) : array();
+    // 'sin_clases' no crea ninguna suscripción — no tiene sentido avisar de "ya tiene otra
+    // suscripción en vigor" para algo que no se va a crear.
+    $subs_en_vigor = ($tipo !== 'sin_clases' && $usar_cliente_id) ? blokes_subs_en_vigor_de_persona($usar_cliente_id, null, $clase_objetivo_dup) : array();
     // 20/11: de las "en vigor" de esta misma clase, las "on-hold" son candidatas claras a
     // reactivar en vez de crear otra — las "active"/"pending" no (esas sí son confirmarDuplicado
     // de verdad: dos suscripciones cobrando a la vez, no una vieja parada esperando).
@@ -17723,8 +17736,9 @@ function superadmin_gestion_alta_cliente($request) {
                 : (!empty($subs_en_espera_misma_clase)
                     ? 'Esta persona ya tiene una suscripción en espera de esta misma clase — mejor reactivarla (reactivarSubId) que crear otra.'
                     : ($exento ? 'Invitado/a-exento: no se cobrará nada ni se emitirá factura — el pedido se deja sin completar a propósito, nunca llega a "completado".'
-                        : ($uid_por_email ? 'Ya existe un usuario de WordPress con ese email — se usará esa cuenta (no se crea una nueva).'
-                            : 'Simulación: no se ha creado nada todavía.'))),
+                        : ($tipo === 'sin_clases' ? 'Sin clases: se creará (o reutilizará) la cuenta, sin ninguna suscripción ni cobro asociado.'
+                            : ($uid_por_email ? 'Ya existe un usuario de WordPress con ese email — se usará esa cuenta (no se crea una nueva).'
+                                : 'Simulación: no se ha creado nada todavía.')))),
         )));
     }
 
@@ -17803,6 +17817,16 @@ function superadmin_gestion_alta_cliente($request) {
         update_user_meta($customer_id, 'billing_last_name', $apellidos);
         if ($telefono) update_user_meta($customer_id, 'billing_phone', $telefono);
         if ($email) update_user_meta($customer_id, 'billing_email', $email);
+    }
+
+    // 'sin_clases': la cuenta ya está creada/reutilizada arriba — sin producto, sin pedido, sin
+    // suscripción, nada que cobrar. Se corta aquí, antes de todo lo que monta pedido+suscripción.
+    if ($tipo === 'sin_clases') {
+        $despues_sin_clases = array('customerId' => $customer_id, 'usoClienteExistente' => (bool) $usar_cliente_id);
+        blokes_gestion_log(0, 'alta_cliente_sin_clases', null, $despues_sin_clases, array(
+            'nombre' => trim($nombre . ' ' . $apellidos), 'email' => $email, 'telefono' => $telefono,
+        ));
+        return rest_ensure_response(array('success' => true, 'data' => $despues_sin_clases));
     }
 
     $billing = array(
