@@ -3254,6 +3254,66 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
     } catch (e) { showToast(e.message || 'No se ha podido corregir el nombre.') }
   }
 
+  // 10/12 (Ramiro, compe 7 ya cerrada, caso Andrés Chazarra): apuntar un resultado de alguien que
+  // no pudo venir, sin encender el modo compe para todos — solo socio. Busca persona (misma
+  // búsqueda que Recepción), marca varios bloques a la vez con el mismo top/bonus (p. ej. "top en
+  // 1,2,3,4,5,6,7,10") y envía uno a uno — más simple y más fácil de leer el resultado de cada
+  // bloque que un único POST con una lista.
+  const [apAbierto, setApAbierto] = useState(false)
+  const [apQuery, setApQuery] = useState('')
+  const [apBuscando, setApBuscando] = useState(false)
+  const [apResultadosBusqueda, setApResultadosBusqueda] = useState(null)
+  const [apPersona, setApPersona] = useState(null) // { tipo, id, nombre }
+  const [apBloques, setApBloques] = useState(new Set())
+  const [apResultado, setApResultado] = useState('top')
+  const [apCategoria, setApCategoria] = useState('')
+  const [apEnviando, setApEnviando] = useState(false)
+  const [apResumen, setApResumen] = useState(null) // [{numero, ok, mensaje}]
+
+  useEffect(() => {
+    if (!apAbierto || apQuery.trim().length < 2) { setApResultadosBusqueda(null); return }
+    const id = setTimeout(async () => {
+      setApBuscando(true)
+      try {
+        const r = await api('GET', `/compe/buscar-participante?q=${encodeURIComponent(apQuery.trim())}&competitionId=${compId}`)
+        setApResultadosBusqueda(r.data || [])
+      } catch (e) { showToast(e.message || 'No se ha podido buscar.') } finally { setApBuscando(false) }
+    }, 350)
+    return () => clearTimeout(id)
+  }, [apQuery, apAbierto, compId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const apToggleBloque = compBlockId => {
+    setApBloques(prev => {
+      const next = new Set(prev)
+      if (next.has(compBlockId)) next.delete(compBlockId); else next.add(compBlockId)
+      return next
+    })
+  }
+  const apReset = () => {
+    setApPersona(null); setApQuery(''); setApResultadosBusqueda(null); setApBloques(new Set())
+    setApResultado('top'); setApCategoria(''); setApResumen(null)
+  }
+  const apEnviar = async () => {
+    if (!apPersona || apBloques.size === 0) return
+    setApEnviando(true); setApResumen(null)
+    const bloquesOrdenados = [...apBloques].sort((a, b) => numeroDeBloque(a) - numeroDeBloque(b))
+    const resumen = []
+    for (const compBlockId of bloquesOrdenados) {
+      try {
+        const r = await api('POST', '/compe/organizacion/apuntar-resultado', {
+          competitionId: compId, compBlockId, participanteTipo: apPersona.tipo, participanteId: apPersona.id,
+          resultado: apResultado, ...(apCategoria ? { categoria: apCategoria } : {}),
+        })
+        resumen.push({ numero: numeroDeBloque(compBlockId), ok: true, mensaje: `${r.data.resultado === 'top' ? 'Top' : 'Bonus'} (${r.data.puntos} pts)` })
+      } catch (e) {
+        resumen.push({ numero: numeroDeBloque(compBlockId), ok: false, mensaje: e.message || 'Error' })
+      }
+    }
+    setApResumen(resumen)
+    setApEnviando(false)
+    await reload()
+  }
+
   // 30/11 (Ramiro: "borramos todos los participantes actuales, que eran de prueba") — vacía de
   // un tirón resultados/categorías/rápidos de ESTA compe. No toca el mapa/bloques/fotos. No se
   // puede deshacer — doble confirmación con el nº real de participantes antes de mandarlo.
@@ -3294,6 +3354,91 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
         Buscador, filtro de posibles errores y corrección de categoría — una vez elegida, solo se
         corrige aquí (profes, gestión o un socio). Queda registrado quién la cambió y cuándo.
       </p>
+      {/* 10/12 (Ramiro, compe 7 ya cerrada): apuntar el resultado de alguien que no pudo venir,
+          sin encender el modo compe para todos — solo socio, funciona esté la compe activa o
+          no (a diferencia de Apuntar normal, que exige el modo compe encendido). */}
+      {esSocio && (
+        <button
+          type="button" className="org__btn" disabled={apEnviando}
+          onClick={() => { if (apAbierto) apReset(); setApAbierto(v => !v) }} style={{ marginBottom: 10, marginRight: 8 }}
+        >
+          {apAbierto ? 'Cerrar «Apuntar resultado»' : '📝 Apuntar resultado (socio)'}
+        </button>
+      )}
+      {apAbierto && (
+        <div className="org__section" style={{ background: 'rgba(0,0,0,0.03)', padding: 12, borderRadius: 8, marginBottom: 10 }}>
+          <p className="org__hint">
+            Para alguien que no pudo venir — no hace falta encender el modo compe. Busca la
+            persona, elige los bloques y si es top o bonus, y envía; cada bloque se apunta por
+            separado (para poder repetir con otro top/bonus en otros bloques).
+          </p>
+          {!apPersona ? (
+            <>
+              <input
+                type="text" className="org__part-buscador" placeholder="Buscar por nombre, alias o teléfono..."
+                value={apQuery} onChange={e => setApQuery(e.target.value)} autoFocus
+              />
+              {apBuscando && <p className="org__hint">Buscando…</p>}
+              {apResultadosBusqueda && apResultadosBusqueda.length === 0 && <p className="org__hint">Nadie coincide.</p>}
+              {apResultadosBusqueda && apResultadosBusqueda.length > 0 && (
+                <ul className="org__hint" style={{ margin: '6px 0 0', listStyle: 'none', padding: 0 }}>
+                  {apResultadosBusqueda.map(r => (
+                    <li key={`${r.tipo}:${r.id}`}>
+                      <button type="button" className="org__btn org__btn--ghost" style={{ margin: '2px 0' }} onClick={() => setApPersona(r)}>
+                        {r.nombre}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <>
+              <p><strong>{apPersona.nombre}</strong> <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apReset}>Cambiar</button></p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '6px 0' }}>
+                {[...(blocks || [])].sort((a, b) => a.number - b.number).map(b => (
+                  <label key={b.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #ccc', borderRadius: 6, padding: '2px 8px' }}>
+                    <input type="checkbox" checked={apBloques.has(b.id)} onChange={() => apToggleBloque(b.id)} />
+                    #{b.number}
+                  </label>
+                ))}
+              </div>
+              <label className="org__add-row--check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 16 }}>
+                <input type="radio" name="apResultado" checked={apResultado === 'top'} onChange={() => setApResultado('top')} /> Top
+              </label>
+              <label className="org__add-row--check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input type="radio" name="apResultado" checked={apResultado === 'bonus'} onChange={() => setApResultado('bonus')} /> Bonus
+              </label>
+              <div style={{ margin: '8px 0' }}>
+                <label>
+                  Categoría (solo si no es participante todavía — si ya tiene, se ignora):{' '}
+                  <select value={apCategoria} onChange={e => setApCategoria(e.target.value)}>
+                    <option value="">Automática si aplica (infantil por sub de Menores)</option>
+                    <option value="masculina">Masculina</option>
+                    <option value="femenina">Femenina</option>
+                    <option value="infantil">Infantil</option>
+                  </select>
+                </label>
+              </div>
+              <button
+                type="button" className="org__btn" disabled={apEnviando || apBloques.size === 0}
+                onClick={apEnviar}
+              >
+                {apEnviando ? 'Enviando…' : `Apuntar ${apResultado === 'top' ? 'Top' : 'Bonus'} en ${apBloques.size} bloque(s)`}
+              </button>
+              {apResumen && (
+                <ul className="org__hint" style={{ margin: '8px 0 0' }}>
+                  {apResumen.map((r, i) => (
+                    <li key={i} style={{ color: r.ok ? undefined : '#b00' }}>
+                      Bloque {r.numero}: {r.ok ? `✓ ${r.mensaje}` : `✗ ${r.mensaje}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {data.participantes.length > 0 && !terminada && (
         <button
           type="button" className="org__btn org__btn--danger" disabled={vaciando}

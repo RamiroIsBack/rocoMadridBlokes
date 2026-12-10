@@ -1874,6 +1874,12 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/compe/organizacion/quitar-resultado', array(
         'methods' => 'POST', 'callback' => 'progreso_compe_quitar_resultado_organizacion', 'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 10/12 (Ramiro, compe 7 ya cerrada, caso Andrés Chazarra): apuntar un resultado de alguien
+    // que no pudo venir, sin encender el modo compe (eso lo abriría para todos y cambiaría la
+    // clasificación en directo) — solo socio, desde Organización → Compe → Participantes.
+    register_rest_route('progreso/v1', '/compe/organizacion/apuntar-resultado', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_apuntar_resultado_organizacion', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     // 5/12 (Ramiro): corregir el nombre de un participante rápido ya creado (caso "hugo horn" →
     // "Hugo Horn") — solo socio, Organización → Compe → Participantes.
     register_rest_route('progreso/v1', '/compe/participante-rapido/renombrar', array(
@@ -26146,6 +26152,107 @@ function progreso_compe_quitar_resultado_organizacion($request) {
         }
     }
     return rest_ensure_response(array('success' => true, 'data' => array('quitado' => $valor_anterior, 'liga' => $liga)));
+}
+
+// POST /progreso/v1/compe/organizacion/apuntar-resultado (10/12, compe 7 ya cerrada, caso Andrés
+// Chazarra #942) — apunta un resultado de alguien que no pudo venir, SIN encender el modo compe
+// (eso lo abriría para todos y cambiaría la clasificación en directo) — solo socio, igual que
+// quitar-resultado/forzar-dentro-tiempo: funciona esté la compe activa o no, nunca mira
+// modo_activo. Deja forzado_dentro_tiempo=1 de inicio (si no, la ventana de 2 h por created_at de
+// la propia persona lo dejaría fuera de la clasificación, igual que cualquier resultado tardío).
+// Si la persona no era participante todavía, entra con la categoría que le toque — mismo criterio
+// que /compe/resultado (infantil automático si tiene una sub de Menores en vigor; si no, hay que
+// mandar `categoria`). Log en comp_resultado_log con origen 'socio_tras_cierre'. A propósito NO
+// toca ligas/zona personal/Colección (blokes_marcar_completado_si_no_estaba) — eso solo lo hace
+// el apagado de la compe para todos de golpe; si además hace falta que este top cuente ahí,
+// pídemelo aparte.
+function progreso_compe_apuntar_resultado_organizacion($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo')) ?: 'user';
+    $participante_id = intval($request->get_param('participanteId'));
+    $resultado_in = sanitize_key((string) $request->get_param('resultado'));
+    if (!in_array($resultado_in, array('top', 'bonus'), true)) {
+        return new WP_Error('bad_request', 'Falta decir si es top o bonus.', array('status' => 400));
+    }
+    if (!$competition_id || !$comp_block_id || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId, compBlockId o participanteId.', array('status' => 400));
+    }
+    if (!in_array($participante_tipo, array('user', 'rapido', 'placeholder'), true)) {
+        return new WP_Error('bad_request', 'participanteTipo debe ser user, rapido o placeholder.', array('status' => 400));
+    }
+    $top = $resultado_in === 'top' ? 1 : 0;
+    $zona = 1; // top siempre implica zona=1 (compatibilidad de datos), igual que /compe/resultado
+
+    $block = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d AND competition_id = %d", $comp_block_id, $competition_id
+    ), ARRAY_A);
+    if (!$block) return new WP_Error('not_found', 'Bloque no encontrado en esta compe.', array('status' => 404));
+
+    if ($participante_tipo === 'rapido') {
+        $existe_rapido = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id = %d AND competition_id = %d",
+            $participante_id, $competition_id
+        ));
+        if (!$existe_rapido) return new WP_Error('not_found', 'Participante rápido no encontrado en esta compe.', array('status' => 404));
+    }
+
+    // Categoría — mismo criterio que /compe/resultado: si no la tiene, infantil automático si
+    // tiene una sub de Menores en vigor; si no, hace falta mandar `categoria` (masculina/femenina
+    // normalmente, elegida por quien apunta — aquí, el socio).
+    $categoria_asignada = null;
+    $tiene_categoria = (bool) progreso_compe_categoria_get($competition_id, $participante_tipo, $participante_id);
+    if (!$tiene_categoria) {
+        if ($participante_tipo === 'user' && blokes_rm_tiene_sub_menores_en_vigor($participante_id)) {
+            $categoria_asignada = 'infantil';
+        } else {
+            $categoria_in = sanitize_key((string) $request->get_param('categoria'));
+            if (in_array($categoria_in, PROGRESO_COMPE_CATEGORIAS, true)) {
+                $categoria_asignada = $categoria_in;
+            } else {
+                return new WP_Error('falta_categoria', 'Esta persona no es participante todavía — elige su categoría antes de apuntar el primer resultado.', array('status' => 409));
+            }
+        }
+        $req_cat = new WP_REST_Request('POST', '/progreso/v1/compe/categoria');
+        $req_cat->set_param('competitionId', $competition_id);
+        $req_cat->set_param('participanteTipo', $participante_tipo);
+        $req_cat->set_param('participanteId', $participante_id);
+        $req_cat->set_param('categoria', $categoria_asignada);
+        $resultado_cat = progreso_compe_categoria_set($req_cat);
+        if (is_wp_error($resultado_cat)) return $resultado_cat;
+    }
+
+    $ahora = current_time('mysql');
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT id, top, zona FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    $valor_anterior = $existente ? (intval($existente['top']) ? 'top' : (intval($existente['zona']) ? 'bonus' : '')) : '';
+
+    $datos = array(
+        'top' => $top, 'zona' => $zona, 'intentos' => 0, 'apuntado_por' => get_current_user_id(),
+        'estado' => 'validado', 'validado_por' => get_current_user_id(), 'validado_at' => $ahora, 'updated_at' => $ahora,
+        'forzado_dentro_tiempo' => 1, 'forzado_por' => get_current_user_id(), 'forzado_at' => $ahora,
+    );
+    if ($existente) {
+        $wpdb->update(progreso_equip_table('comp_resultados'), $datos, array('id' => intval($existente['id'])), null, array('%d'));
+    } else {
+        $wpdb->insert(progreso_equip_table('comp_resultados'), array_merge($datos, array(
+            'competition_id' => $competition_id, 'comp_block_id' => $comp_block_id,
+            'participante_tipo' => $participante_tipo, 'participante_id' => $participante_id, 'created_at' => $ahora,
+        )));
+    }
+    if ($valor_anterior !== $resultado_in) {
+        progreso_compe_log_resultado($competition_id, $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, $resultado_in, 'socio_tras_cierre');
+    }
+
+    $puntos = blokes_compe_puntos_de_resultado($top, $zona, intval($block['number']), blokes_compe_puntos_tabla_get());
+
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'estado' => 'validado', 'resultado' => $resultado_in, 'puntos' => $puntos,
+        'numero' => intval($block['number']), 'categoriaAsignada' => $categoria_asignada,
+    )));
 }
 
 // POST /progreso/v1/compe/participante-rapido/renombrar (5/12) — corregir el nombre de un
