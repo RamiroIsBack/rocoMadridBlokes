@@ -26343,10 +26343,12 @@ function progreso_compe_quitar_resultado_organizacion($request) {
 // la propia persona lo dejaría fuera de la clasificación, igual que cualquier resultado tardío).
 // Si la persona no era participante todavía, entra con la categoría que le toque — mismo criterio
 // que /compe/resultado (infantil automático si tiene una sub de Menores en vigor; si no, hay que
-// mandar `categoria`). Log en comp_resultado_log con origen 'socio_tras_cierre'. A propósito NO
-// toca ligas/zona personal/Colección (blokes_marcar_completado_si_no_estaba) — eso solo lo hace
-// el apagado de la compe para todos de golpe; si además hace falta que este top cuente ahí,
-// pídemelo aparte.
+// mandar `categoria`). Log en comp_resultado_log con origen 'socio_tras_cierre'. 10/12: si es un
+// TOP de un 'user' y la compe YA está apagada, empuja también a zona personal/ligas/Colección
+// (blokes_marcar_completado_si_no_estaba — mismo criterio y misma función que usa el apagado de
+// la compe para todos de golpe), igual que /compe/organizacion/quitar-resultado deshace ese mismo
+// empuje cuando quita un top en esas condiciones. No duplica nada (la función ya es "si no
+// estaba"). Solo 'user' (no rapido/placeholder) para ser simétrico con quitar-resultado.
 function progreso_compe_apuntar_resultado_organizacion($request) {
     global $wpdb;
     $competition_id = intval($request->get_param('competitionId'));
@@ -26430,9 +26432,28 @@ function progreso_compe_apuntar_resultado_organizacion($request) {
 
     $puntos = blokes_compe_puntos_de_resultado($top, $zona, intval($block['number']), blokes_compe_puntos_tabla_get());
 
+    $liga = array('tocoLigas' => false, 'marcadoEnLigas' => false, 'yaEstabaEnLigas' => null);
+    if ($top === 1 && $participante_tipo === 'user') {
+        $comp_row = $wpdb->get_row($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id), ARRAY_A);
+        if ($comp_row && !intval($comp_row['modo_activo'])) {
+            $post_id = intval($block['bloke_post_id']);
+            if ($post_id) {
+                $liga['tocoLigas'] = true;
+                $es_multisite = is_multisite();
+                if ($es_multisite) switch_to_blog(1);
+                $saved = get_user_meta($participante_id, '_blokes_completed', true);
+                $ya_estaba = is_array($saved) && in_array($post_id, array_map('intval', $saved), true);
+                blokes_marcar_completado_si_no_estaba($participante_id, $post_id);
+                if ($es_multisite) restore_current_blog();
+                $liga['yaEstabaEnLigas'] = $ya_estaba;
+                $liga['marcadoEnLigas'] = !$ya_estaba;
+            }
+        }
+    }
+
     return rest_ensure_response(array('success' => true, 'data' => array(
         'estado' => 'validado', 'resultado' => $resultado_in, 'puntos' => $puntos,
-        'numero' => intval($block['number']), 'categoriaAsignada' => $categoria_asignada,
+        'numero' => intval($block['number']), 'categoriaAsignada' => $categoria_asignada, 'liga' => $liga,
     )));
 }
 
