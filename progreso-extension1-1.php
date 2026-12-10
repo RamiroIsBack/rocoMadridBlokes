@@ -2434,6 +2434,15 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/gestion/sync-grupos/limpiar-celdas-escritas', array(
         'methods' => 'POST', 'callback' => 'superadmin_sync_grupos_limpiar_celdas_escritas', 'permission_callback' => $sa_perm,
     ));
+    // 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): informe (solo lee) y corrección (solo la
+    // celda de método, nunca importe/fecha) de los cobros manuales de Grupos desde el 9/12 que
+    // el gancho automático dejó mal escritos como "WEB" en vez del método real.
+    register_rest_route('superadmin/v1', '/gestion/sync-grupos/auditoria-web', array(
+        'methods' => 'GET', 'callback' => 'superadmin_sync_grupos_auditoria_web', 'permission_callback' => $sa_perm,
+    ));
+    register_rest_route('superadmin/v1', '/gestion/sync-grupos/corregir-web', array(
+        'methods' => 'POST', 'callback' => 'superadmin_sync_grupos_corregir_web', 'permission_callback' => $sa_perm,
+    ));
     // WP-Cron no corre de fiar con poco tráfico (pseudo-cron: solo se dispara si entra una
     // visita después de la hora programada) — Ramiro, NOTAS_PARA_CODE_sync_grupos.md 3/11 17:05:
     // "esto tiene que pasar automático". Ruta pública protegida por secreto (como el webhook de
@@ -10744,6 +10753,18 @@ function blokes_sync_grupos_pendiente_sin_fila($pestana, $nombre, $telefono, $ym
 // para el mismo pedido.
 function blokes_sync_grupos_auto_escribir_cobro($sub, $order) {
     if (!$sub || !$order) return;
+    // 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): este gancho se dispara con CUALQUIER
+    // payment_complete(), también el de una acción manual de Grupos (Marcar cobrado, Vuelve tras
+    // lesión, el adelantado que se aplica solo al generarse la renovación, o el primer pago de un
+    // alta) — antes de que la propia acción escriba el método real, que luego se saltaba por "ya
+    // apuntado". Todas esas acciones YA escriben la meta '_rm_metodo_cobro' en el pedido con el
+    // método real justo ANTES de completar el pago (ver cada una) — si está puesta, esto no es un
+    // cobro automático de verdad: se deja la escritura al método real y aquí no se toca nada.
+    // Defensa aparte, por si alguna vez faltara esa meta: un cobro automático de verdad siempre
+    // pasa por la pasarela Redsys — si el pedido no se pagó con ese gateway, tampoco es un cobro
+    // automático, aunque no tuviera la meta.
+    if ($order->get_meta('_rm_metodo_cobro')) return;
+    if ($order->get_payment_method() !== 'redsys') return;
     $dh = blokes_sync_grupos_dia_horario_de_sub($sub->get_id());
     if (!$dh['dia'] || !$dh['horario']) return; // no es una clase/pilates/yoga del club: nada que apuntar
     $fecha_mes = $order->get_date_created() ?: $order->get_date_paid();
@@ -12716,6 +12737,166 @@ function superadmin_sync_grupos_limpiar_celdas_escritas($request) {
         $limpiadas++;
     }
     return rest_ensure_response(array('success' => true, 'limpiadas' => $limpiadas, 'saltadas' => $saltadas));
+}
+
+// 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): desde el 9/12 (commit que puso 'web' en el
+// gancho automático de WooCommerce), cualquier cobro manual de Grupos (Marcar cobrado, Vuelve
+// tras lesión — que internamente llama a Marcar cobrado) con tarjeta/transferencia/bizum/wellhub
+// se escribía mal en el Excel como "WEB" (ver blokes_sync_grupos_auto_escribir_cobro, ya
+// arreglado). Solo LEE: cruza el log de gestión (método real de cada cobro) con lo que de verdad
+// hay AHORA en la celda del Excel, y devuelve solo los que siguen en "WEB" sin corregir — nunca
+// escribe nada.
+function blokes_sync_grupos_auditoria_web_incorrecto($desde = '2026-12-09 00:00:00') {
+    global $wpdb;
+    if (!function_exists('wcs_get_subscription')) return array();
+    $filas_log = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . blokes_gestion_log_table() . " WHERE accion = 'marcar_cobrado' AND created_at >= %s ORDER BY created_at ASC",
+        $desde
+    ), ARRAY_A);
+    if (!$filas_log) return array();
+
+    $activa = blokes_sync_grupos_sheet_activa();
+    if (!$activa['id']) return array();
+    $meta = blokes_sync_grupos_get($activa['id'], '?fields=sheets.properties.title');
+    if (is_wp_error($meta)) return array();
+    $pestanas = array_values(array_filter(array_map(function($s) { return $s['properties']['title'] ?? ''; }, $meta['sheets'] ?? array())));
+    $valores_cache = array(); // pestana => [valores crudos, filas parseadas]
+
+    $resultado = array();
+    foreach ($filas_log as $fila) {
+        $detalle = json_decode($fila['detalle'], true);
+        $despues  = json_decode($fila['despues'], true);
+        $metodo_real = $detalle['metodo'] ?? '';
+        if (!in_array($metodo_real, array('tarjeta', 'transferencia', 'bizum', 'wellhub'), true)) continue;
+        if (!empty($detalle['parcial'])) continue; // parcial nunca llega a payment_complete()
+        $order_id = intval($despues['order_id'] ?? 0);
+        if (!$order_id) continue;
+        $order = wc_get_order($order_id);
+        if (!$order) continue;
+        $fecha_pedido = $order->get_date_created() ?: $order->get_date_paid();
+        if (!$fecha_pedido) continue;
+        $periodo = $fecha_pedido->date('Y-m');
+
+        $sub_id = intval($fila['sub_id']);
+        $dh = blokes_sync_grupos_dia_horario_de_sub($sub_id);
+        if (!$dh['dia'] || !$dh['horario']) continue;
+        $pestana = blokes_sync_grupos_pestana_de_grupo($pestanas, $dh['dia'], $dh['horario']);
+        if (!$pestana) continue;
+        if (!array_key_exists($pestana, $valores_cache)) {
+            $valores = blokes_sync_grupos_leer_valores($activa['id'], $pestana);
+            $valores_cache[$pestana] = is_wp_error($valores) ? null : array($valores, blokes_sync_grupos_leer_pestana_filas($valores));
+        }
+        if (!$valores_cache[$pestana]) continue;
+        list($valores, $r) = $valores_cache[$pestana];
+
+        $sub = wcs_get_subscription($sub_id);
+        $telefono = $sub ? $sub->get_billing_phone() : '';
+        $nombre = $sub ? trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()) : '';
+        $tel_norm = blokes_externos_normaliza_telefono((string) $telefono);
+        $fila_encontrada = null;
+        if ($tel_norm) { foreach ($r['filas'] as $f) { if ($f['telefono'] === $tel_norm) { $fila_encontrada = $f; break; } } }
+        if (!$fila_encontrada && $nombre) {
+            $nombre_norm = mb_strtolower(trim($nombre));
+            foreach ($r['filas'] as $f) { if (mb_strtolower(trim($f['nombre'])) === $nombre_norm) { $fila_encontrada = $f; break; } }
+        }
+        if (!$fila_encontrada) continue;
+
+        $bloque = null;
+        foreach ($r['bloquesLayout'] as $b) { if ($b['ym'] === $periodo) { $bloque = $b; break; } }
+        if (!$bloque || $bloque['layout']['kind'] !== 'cantidad') continue; // "WEB" como texto solo existe en este formato
+
+        $row = intval($fila_encontrada['_row']);
+        $met_actual = $valores[$row][$bloque['layout']['metodo']] ?? null;
+        if (!is_string($met_actual) || mb_strtoupper(trim($met_actual)) !== 'WEB') continue; // ya no está mal (o ya se corrigió)
+
+        $resultado[] = array(
+            'subId' => $sub_id, 'logId' => intval($fila['id']), 'cuando' => $fila['created_at'],
+            'nombre' => $nombre ?: $fila_encontrada['nombre'], 'telefono' => $telefono ?: $fila_encontrada['telefono'],
+            'pestana' => $pestana, 'fila' => $row + 1, 'mes' => $periodo,
+            'actual' => 'WEB', 'correcto' => blokes_sync_grupos_metodo_a_excel($metodo_real), 'metodoReal' => $metodo_real,
+            'orderId' => $order_id,
+        );
+    }
+    return $resultado;
+}
+
+// GET /superadmin/v1/sync-grupos/auditoria-web — informe de solo lectura (ver
+// blokes_sync_grupos_auditoria_web_incorrecto). Nunca escribe nada.
+function superadmin_sync_grupos_auditoria_web($request) {
+    $filas = blokes_sync_grupos_auditoria_web_incorrecto();
+    return rest_ensure_response(array('success' => true, 'total' => count($filas), 'filas' => $filas));
+}
+
+// POST /superadmin/v1/sync-grupos/corregir-web — corrige SOLO la celda de método (nunca
+// importe/fecha, que ya son los reales) de las filas exactas marcadas, de la lista del informe
+// de arriba. Igual que superadmin_sync_grupos_limpiar_celdas_escritas: exige la lista exacta
+// (`celdas: [{pestana, fila, mes}, ...]`) y vuelve a comprobar cada una contra la detección de
+// verdad justo antes de escribir — si alguna ya no coincide (alguien la corrigió a mano, o ya no
+// es de este bug), se salta sin tocarla. `simular=true` hace la misma comprobación sin escribir
+// nada, para revisar antes de confirmar (Ramiro, "con simulación primero").
+function superadmin_sync_grupos_corregir_web($request) {
+    $simular = (bool) $request->get_param('simular');
+    $celdas_pedidas = $request->get_param('celdas');
+    if (!is_array($celdas_pedidas) || !$celdas_pedidas) {
+        return new WP_Error('falta_lista', 'Pasa "celdas": [{pestana, fila, mes}, ...] — las filas exactas del informe que quieras corregir.', array('status' => 400));
+    }
+    $detectadas = blokes_sync_grupos_auditoria_web_incorrecto();
+    $celdas = array();
+    $detalle_simulado = array();
+    foreach ($celdas_pedidas as $pedida) {
+        $encontrada = null;
+        foreach ($detectadas as $d) {
+            if ($d['pestana'] === ($pedida['pestana'] ?? null) && $d['fila'] === intval($pedida['fila'] ?? 0) && $d['mes'] === ($pedida['mes'] ?? null)) {
+                $encontrada = $d;
+                break;
+            }
+        }
+        if ($encontrada) $celdas[] = $encontrada;
+        if ($simular) {
+            $detalle_simulado[] = array(
+                'pestana' => $pedida['pestana'] ?? null, 'fila' => intval($pedida['fila'] ?? 0), 'mes' => $pedida['mes'] ?? null,
+                'seCorregiria' => (bool) $encontrada,
+                'motivo' => $encontrada
+                    ? sprintf('Sigue en "WEB" — se cambiaría a "%s".', $encontrada['correcto'])
+                    : 'Ya no coincide (puede que ya se corrigiera, o ya no es de este bug) — no se tocaría.',
+                'nombre' => $encontrada['nombre'] ?? null, 'correcto' => $encontrada['correcto'] ?? null,
+            );
+        }
+    }
+    if ($simular) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'seCorregirian' => count($celdas), 'noSeTocarian' => count($celdas_pedidas) - count($celdas), 'detalle' => $detalle_simulado,
+        )));
+    }
+    $activa = blokes_sync_grupos_sheet_activa();
+    if (!$activa['id']) return new WP_Error('falta_config', 'No hay Hoja configurada.', array('status' => 400));
+    $cache_pestanas = array();
+    $corregidas = 0; $saltadas = count($celdas_pedidas) - count($celdas);
+    $u = wp_get_current_user();
+    foreach ($celdas as $c) {
+        $pestana = $c['pestana']; $fila_sheet = $c['fila']; $mes = $c['mes'];
+        if (!array_key_exists($pestana, $cache_pestanas)) {
+            $valores = blokes_sync_grupos_leer_valores($activa['id'], $pestana);
+            $cache_pestanas[$pestana] = is_wp_error($valores) ? null : blokes_sync_grupos_leer_pestana_filas($valores);
+        }
+        $rp = $cache_pestanas[$pestana];
+        if (!$rp) { $saltadas++; continue; }
+        $bloque = null;
+        foreach ($rp['bloquesLayout'] as $b) { if ($b['ym'] === $mes) { $bloque = $b; break; } }
+        if (!$bloque || $bloque['layout']['kind'] !== 'cantidad') { $saltadas++; continue; }
+        $prefijo = blokes_sync_grupos_a1_pestana($pestana) . '!';
+        $data = array(array(
+            'range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['metodo']) . $fila_sheet,
+            'values' => array(array($c['correcto'])),
+        ));
+        $res = blokes_sync_grupos_escribir_valores($activa['id'], $data);
+        if (is_wp_error($res)) { $saltadas++; continue; }
+        blokes_gestion_log($c['subId'], 'sync_grupos_web_corregido', array('metodo' => 'WEB'), array('metodo' => $c['correcto']), array(
+            'pestana' => $pestana, 'fila' => $fila_sheet, 'mes' => $mes, 'metodoReal' => $c['metodoReal'], 'orderId' => $c['orderId'], 'por' => $u ? $u->user_login : '',
+        ));
+        $corregidas++;
+    }
+    return rest_ensure_response(array('success' => true, 'data' => array('corregidas' => $corregidas, 'saltadas' => $saltadas)));
 }
 
 // ============================================================

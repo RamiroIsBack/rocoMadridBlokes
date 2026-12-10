@@ -302,6 +302,12 @@ export const syncGruposInformeCeldasEscritas = () => gestionCall('GET', '/gestio
 // simular=true (Ramiro, 19/11: "con simulación primero") nunca escribe nada, solo dice qué
 // pasaría con cada celda de la lista.
 export const syncGruposLimpiarCeldasEscritas = (celdas, simular = false) => gestionPost('/gestion/sync-grupos/limpiar-celdas-escritas', { celdas, simular })
+// 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): cobros manuales de Grupos desde el 9/12 que el
+// gancho automático dejó mal escritos como "WEB" en vez del método real (tarjeta/transferencia/
+// bizum/wellhub) — informe (solo lee) y corrección (solo la celda de método, nunca importe/fecha,
+// que ya son los reales). simular=true nunca escribe nada.
+export const syncGruposAuditoriaWeb = () => gestionCall('GET', '/gestion/sync-grupos/auditoria-web')
+export const syncGruposCorregirWeb = (celdas, simular = false) => gestionPost('/gestion/sync-grupos/corregir-web', { celdas, simular })
 export const syncGruposCambioDescartar = id        => gestionPost(`/gestion/sync-grupos/cambios/${id}/descartar`)
 // Limpieza única (17/11 16:20, cowork): descarta de golpe las propuestas pendientes de pestañas
 // Balance y los "pago nuevo" de meses viejos que ya estaban colgando ANTES de 589ab3a.

@@ -30,7 +30,7 @@ import {
   gestionExternoCrear, gestionExternoActualizar, gestionExternoBorrar, gestionExternoPago,
   histPagosImportar, histPagosEstadisticas,
   syncGruposSincronizar, syncGruposCambiosGet, syncGruposCambioAplicar, syncGruposCambioDescartar, syncGruposReintentarCobro,
-  syncGruposLimpiarPendientesViejos, syncGruposReevaluarSinFila, syncGruposReevaluarMetodoPago, syncGruposDiagnosticoPagoViejo, syncGruposLimpiarPagoNuevoMismoImporte, syncGruposDeshacerLimpiezaMismoImporte, syncGruposInformeAutoaplicados, syncGruposInformeCeldasEscritas, syncGruposLimpiarCeldasEscritas, syncGruposLimpiarPagoNuevoDuplicados,
+  syncGruposLimpiarPendientesViejos, syncGruposReevaluarSinFila, syncGruposReevaluarMetodoPago, syncGruposDiagnosticoPagoViejo, syncGruposLimpiarPagoNuevoMismoImporte, syncGruposDeshacerLimpiezaMismoImporte, syncGruposInformeAutoaplicados, syncGruposInformeCeldasEscritas, syncGruposLimpiarCeldasEscritas, syncGruposLimpiarPagoNuevoDuplicados, syncGruposAuditoriaWeb, syncGruposCorregirWeb,
   gestionFacturasPendientesGet,
   usePendientesCobro, gestionPendienteCobroViene, gestionPendienteCobroRecordado,
   gestionProfesTelefonosGet, gestionProfesTelefonoSet,
@@ -2800,6 +2800,45 @@ function SyncGruposCambiosPanel() {
     } catch (e) { setErr(e.message) } finally { setLimpiandoCeldas(false) }
   }
 
+  // 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): cobros manuales de Grupos desde el 9/12 que
+  // el gancho automático dejó mal escritos como "WEB" en vez del método real — informe (solo
+  // lee, cruza el log con lo que de verdad hay ahora en el Excel) y corrección (solo la celda de
+  // método, nunca importe/fecha, que ya son los reales). Mismo patrón de selección fila a fila +
+  // simulación primero que "Informe celdas escritas por error".
+  const [cargandoWeb, setCargandoWeb] = useState(false)
+  const [informeWeb, setInformeWeb] = useState(null)
+  const [corrigiendoWeb, setCorrigiendoWeb] = useState(false)
+  const [webSeleccionadas, setWebSeleccionadas] = useState(() => new Set())
+  async function cargarInformeWeb() {
+    setCargandoWeb(true); setErr(null)
+    try {
+      const r = await syncGruposAuditoriaWeb()
+      setInformeWeb(r)
+      setWebSeleccionadas(new Set())
+    } catch (e) { setErr(e.message) } finally { setCargandoWeb(false) }
+  }
+  function alternarWeb(f) {
+    setWebSeleccionadas(prev => {
+      const next = new Set(prev)
+      const k = claveCelda(f)
+      if (next.has(k)) next.delete(k); else next.add(k)
+      return next
+    })
+  }
+  async function corregirWeb() {
+    const celdas = (informeWeb?.filas || []).filter(f => webSeleccionadas.has(claveCelda(f))).map(f => ({ pestana: f.pestana, fila: f.fila, mes: f.mes }))
+    if (!celdas.length) { window.alert('Marca al menos una fila.'); return }
+    setCorrigiendoWeb(true); setErr(null)
+    try {
+      const sim = await syncGruposCorregirWeb(celdas, true)
+      const texto = sim.detalle.map(d => `· ${d.pestana} fila ${d.fila} ${d.mes}: ${d.seCorregiria ? `SE CAMBIARÍA a "${d.correcto}"` : 'NO (ya no coincide)'}`).join('\n')
+      if (!window.confirm(`Simulación (nada escrito todavía):\n${texto}\n\n¿Confirmas corregir las ${sim.seCorregirian} que sí coinciden? Solo se toca la celda de método (importe y fecha se dejan igual).`)) return
+      const r = await syncGruposCorregirWeb(celdas)
+      await cargarInformeWeb()
+      window.alert(`${r.corregidas} celda(s) corregida(s). ${r.saltadas} no coincidían o no estaban en la lista (no se han tocado).`)
+    } catch (e) { setErr(e.message) } finally { setCorrigiendoWeb(false) }
+  }
+
   return (
     <div>
       <p className="sv-note">
@@ -2842,6 +2881,14 @@ function SyncGruposCambiosPanel() {
           {informeCeldas && (
             <button className="sv-tests-remove" onClick={limpiarCeldas} disabled={limpiandoCeldas} title="Deja vacías SOLO las celdas marcadas con la casilla de la tabla de abajo">
               {limpiandoCeldas ? 'Limpiando…' : `Limpiar seleccionadas (${celdasSeleccionadas.size})`}
+            </button>
+          )}
+          <button className="sv-tests-select" onClick={cargarInformeWeb} disabled={cargandoWeb} title="Cobros manuales de Grupos desde el 9/12 que el gancho automático dejó escritos como «WEB» en vez de TA/TR/Bizum/Wellhub">
+            {cargandoWeb ? 'Cargando…' : 'Auditoría WEB → método real'}
+          </button>
+          {informeWeb && (
+            <button className="sv-tests-remove" onClick={corregirWeb} disabled={corrigiendoWeb} title="Corrige SOLO la celda de método de las filas marcadas (importe y fecha no se tocan)">
+              {corrigiendoWeb ? 'Corrigiendo…' : `Corregir seleccionadas (${webSeleccionadas.size})`}
             </button>
           )}
           <span className="sv-ot-muted">
@@ -2899,6 +2946,39 @@ function SyncGruposCambiosPanel() {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {informeWeb && (
+        <div className="sv-note" style={{ marginBottom: 14 }}>
+          <strong>{informeWeb.total}</strong> cobro(s) manual(es) de Grupos desde el 9/12 que siguen escritos como «WEB» en el Excel — método real en la columna «Correcto», tal y como quedó en el log de gestión. Marca las filas que revises y pulsa «Corregir seleccionadas»: solo se cambia la celda de método (importe y fecha se quedan igual).
+          <div style={{ margin: '8px 0' }}>
+            <button className="sv-tab-mini" onClick={() => setWebSeleccionadas(new Set((informeWeb.filas || []).map(claveCelda)))}>Marcar todas</button>{' '}
+            <button className="sv-tab-mini" onClick={() => setWebSeleccionadas(new Set())}>Marcar ninguna</button>
+          </div>
+          <div className="sv-tests-scroll" style={{ marginTop: 8 }}>
+            <table className="sv-tests-table">
+              <thead>
+                <tr><th>Corregir</th><th>Pestaña</th><th>Alumno</th><th>Mes</th><th>Actual</th><th>Correcto</th><th>Cuándo se cobró</th></tr>
+              </thead>
+              <tbody>
+                {informeWeb.filas?.map(f => (
+                  <tr key={claveCelda(f)}>
+                    <td><input type="checkbox" checked={webSeleccionadas.has(claveCelda(f))} onChange={() => alternarWeb(f)} /></td>
+                    <td className="sv-ot-muted">{f.pestana}</td>
+                    <td>{f.nombre || '—'} <span className="sv-ot-muted">(#{f.subId})</span></td>
+                    <td>{f.mes}</td>
+                    <td className="sv-ot-muted">{f.actual}</td>
+                    <td><strong>{f.correcto}</strong></td>
+                    <td className="sv-ot-muted">{f.cuando}</td>
+                  </tr>
+                ))}
+                {informeWeb.filas?.length === 0 && (
+                  <tr><td colSpan={7} className="sv-ot-muted">Nada pendiente de corregir.</td></tr>
+                )}
               </tbody>
             </table>
           </div>
