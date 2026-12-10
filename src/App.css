@@ -1563,13 +1563,6 @@
   background: var(--color-accent); color: #1d1d1b; font-size: 0.72rem; font-weight: 800; letter-spacing: 0;
 }
 
-/* «Diario» remarcado con un fondo suave mostaza (21/11) */
-.app-nav__link--diario {
-  background: rgba(208, 156, 1, 0.32);   /* mostaza más marcado (21/11) */
-  border-radius: 10px 10px 0 0;
-  color: var(--color-text-primary);
-}
-
 /* Botón «Mapa»: corto, en píldora; mostaza cuando el mapa está a la vista (22/11) */
 .app-header__mapa-toggle {
   display: inline-flex;

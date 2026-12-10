@@ -14733,6 +14733,79 @@ function superadmin_gestion_optin_whatsapp($request) {
     return rest_ensure_response(array('success' => true));
 }
 
+// 10/12 (Ramiro, caso Beatriz Gómez Vidal #7013, 219 € trimestral): calcula (sin escribir nada
+// todavía) el precio y la periodicidad de cobro si esta suscripción de clase semanal pasara al
+// plan mensual/trimestral/anual indicado — misma tabla de tarifas que el alta y "Cambiar de
+// grupo" (RocoMadrid_SF_Pricing), sobre el MISMO día/horario/edad que ya tiene: solo cambia cada
+// cuánto se cobra, nunca la clase. Si el plan pedido es el que ya tiene, no hay nada que cambiar
+// ('sinCambio' => true, con el precio/periodicidad actuales tal cual). Solo aplica a
+// suscripciones de clase semanal (Classes/Días sueltos) — Pilates, Yoga y abonos no tienen este
+// selector (cada plan de abono es un producto de WooCommerce distinto, no la misma suscripción).
+function blokes_gestion_calcular_cambio_plan($sub, $plan_nuevo) {
+    if (!class_exists('RocoMadrid_Step_Form') || !class_exists('RocoMadrid_SF_Pricing')) {
+        return new WP_Error('class_not_found', 'RocoMadrid Step Form no disponible — no se puede calcular el plan de pago.', array('status' => 503));
+    }
+    $product_classes_id = intval(RocoMadrid_Step_Form::product_tarifas_id());
+    $product_single_id  = intval(RocoMadrid_Step_Form::product_dias_sueltos_id());
+    $item = null;
+    foreach ($sub->get_items() as $it) {
+        $pid = intval($it->get_product_id());
+        if ($pid === $product_classes_id || $pid === $product_single_id) { $item = $it; break; }
+    }
+    if (!$item) {
+        return new WP_Error('no_aplica', 'Esta suscripción no es de una clase semanal (Classes/Días sueltos) — aquí no se puede cambiar el plan mensual/trimestral/anual.', array('status' => 400));
+    }
+    $clave_dia = (intval($item->get_product_id()) === $product_single_id) ? 'pa_dia-suelto' : 'pa_dias';
+    $selecciones = $item->get_meta('_step_form_selections', true);
+    $dia = $horario = $edad = '';
+    if (!empty($selecciones) && is_array($selecciones)) {
+        $dia = $selecciones[$clave_dia] ?? ''; $horario = $selecciones['pa_horario'] ?? ''; $edad = $selecciones['pa_edad'] ?? '';
+    }
+    if (empty($dia) || empty($horario) || empty($edad)) {
+        $variacion_actual = wc_get_product($item->get_variation_id());
+        if ($variacion_actual) {
+            foreach ($variacion_actual->get_variation_attributes() as $key => $value) {
+                $key_lower = strtolower($key);
+                if (empty($dia) && (strpos($key_lower, 'dia-suelto') !== false || strpos($key_lower, 'dias') !== false)) $dia = $value;
+                if (empty($horario) && strpos($key_lower, 'horario') !== false) $horario = $value;
+                if (empty($edad) && strpos($key_lower, 'edad') !== false) $edad = $value;
+            }
+        }
+    }
+    $dia = blokes_normalizar_dia($dia); $horario = blokes_normalizar_horario($horario); $edad = blokes_normalizar_edad($edad);
+    if (!$dia || !$horario) {
+        return new WP_Error('sin_datos', 'No se ha podido saber el día/horario de esta clase para calcular el plan nuevo.', array('status' => 409));
+    }
+
+    $periodo_actual  = $sub->get_billing_period();
+    $interval_actual = max(1, intval($sub->get_billing_interval()));
+    $plan_actual = ($periodo_actual === 'year') ? 'annual' : (($interval_actual >= 3) ? 'quarterly' : 'monthly');
+
+    if ($plan_nuevo === $plan_actual) {
+        return array(
+            'sinCambio' => true, 'item' => $item, 'planActual' => $plan_actual, 'planNuevo' => $plan_nuevo,
+            'edad' => $edad, 'precioNuevo' => floatval($sub->get_total()),
+            'billingPeriod' => $periodo_actual, 'billingInterval' => $interval_actual,
+        );
+    }
+
+    $encontrado = blokes_buscar_variacion_clase($dia, $horario, $edad);
+    if (!$encontrado) {
+        return new WP_Error('no_existe', 'No existe esa combinación de día, horario y edad en el catálogo de clases.', array('status' => 404));
+    }
+    $planes = RocoMadrid_SF_Pricing::calculate_plan_prices(array(
+        'pa_dias' => $dia, 'pa_horario' => $horario, 'pa_edad' => $edad, 'frequency' => $encontrado['frecuencia'],
+    ));
+    $precio_nuevo = floatval($planes[$plan_nuevo]['price'] ?? $planes['monthly']['price']);
+
+    return array(
+        'sinCambio' => false, 'item' => $item, 'planActual' => $plan_actual, 'planNuevo' => $plan_nuevo,
+        'edad' => $edad, 'precioNuevo' => $precio_nuevo,
+        'billingPeriod' => ($plan_nuevo === 'annual') ? 'year' : 'month',
+        'billingInterval' => ($plan_nuevo === 'quarterly') ? 3 : 1,
+    );
+}
+
 /**
  * Marcar cobrado.
  * - Efectivo: NO toca WooCommerce ni genera factura — se apunta en una tabla propia
@@ -14742,6 +14815,12 @@ function superadmin_gestion_optin_whatsapp($request) {
  *   igual que un cobro con tarjeta en la web. Bizum entra por el banco, así que se trata igual
  *   que transferencia (31/10, decisión de Ramiro). Rechaza las suscripciones de cobro automático
  *   por tarjeta/Redsys (409), para no duplicar el cobro.
+ * - 'plan' (opcional, 'monthly'|'quarterly'|'annual'): cambia cada cuánto se cobra esta clase
+ *   semanal, recalculando el importe con la tabla de tarifas (ver
+ *   blokes_gestion_calcular_cambio_plan) — el pedido pendiente se cobra por ese importe, la
+ *   suscripción pasa a esa periodicidad con ese precio recurrente, y el próximo pago se mueve en
+ *   consecuencia. Solo con un pedido pendiente de verdad (o si se crea el de este mes); no con
+ *   "efectivo"/"invitado" ni con pago parcial.
  */
 function superadmin_gestion_marcar_cobrado($request) {
     if (!function_exists('wcs_get_subscription')) {
@@ -14773,6 +14852,13 @@ function superadmin_gestion_marcar_cobrado($request) {
     $ajustar_precio = sanitize_key((string) $request->get_param('ajustarPrecio'));
     if (!in_array($ajustar_precio, array('', 'solo_este_mes', 'desde_ahora'), true)) $ajustar_precio = '';
     $motivo_excepcion = sanitize_text_field((string) $request->get_param('motivoExcepcion'));
+    // 10/12 (Ramiro, caso Beatriz Gómez Vidal #7013, 219 € trimestral): "Paga: Mensual / Trimestral
+    // / Anual" — cambia cada cuánto se cobra esta clase semanal (ver
+    // blokes_gestion_calcular_cambio_plan, misma tabla de tarifas que el alta y "Cambiar de
+    // grupo"). Vacío = sin cambios, comportamiento exacto de siempre (incluye todas las llamadas
+    // que no mandan este parámetro).
+    $plan_param = sanitize_key((string) $request->get_param('plan'));
+    if (!in_array($plan_param, array('', 'monthly', 'quarterly', 'annual'), true)) $plan_param = '';
 
     if (!$sub_id || !$metodo || ($importe <= 0 && !$es_invitado)) {
         return new WP_Error('bad_request', 'Faltan sub_id, importe o metodo.', array('status' => 400));
@@ -14794,6 +14880,20 @@ function superadmin_gestion_marcar_cobrado($request) {
     // verdad, el pago es de ESA, no de la cancelada.
     if ($sub->has_status(array('cancelled', 'trash'))) {
         return new WP_Error('sub_cancelada', 'Esta suscripción está cancelada — no se puede marcar cobrado. Si el alumno sigue viniendo, busca/crea su suscripción actual y aplica el pago ahí.', array('status' => 409));
+    }
+
+    // 10/12 (caso Beatriz #7013): el selector de plan no aplica a efectivo/invitado (ahí nunca
+    // hay pedido/factura que recalcular con la tabla de tarifas) ni a un pago parcial.
+    $cambio_plan = null;
+    if ($plan_param !== '') {
+        if ($es_efectivo || $es_invitado) {
+            return new WP_Error('bad_request', 'El selector de plan (Mensual/Trimestral/Anual) no aplica a efectivo ni invitado.', array('status' => 400));
+        }
+        if ($parcial) {
+            return new WP_Error('bad_request', 'No se puede cambiar el plan de pago en un pago parcial.', array('status' => 400));
+        }
+        $cambio_plan = blokes_gestion_calcular_cambio_plan($sub, $plan_param);
+        if (is_wp_error($cambio_plan)) return $cambio_plan;
     }
 
     // 18/11 (Ramiro, URGENTE): "hasta que Code lo confirme, mejor que Eva no cobre ninguno de
@@ -14980,7 +15080,15 @@ function superadmin_gestion_marcar_cobrado($request) {
     // ¿El importe escrito es distinto del total del pedido/suscripción? (excepción de precio —
     // Ramiro 06/11 16:00). No aplica a "efectivo" (ahí nunca hay pedido ni factura) ni a
     // "parcial" (eso ya es su propio camino: pedido a medias, sin factura completa).
-    $total_referencia = $order ? floatval($order->get_total()) : floatval($sub->get_total());
+    // 10/12 (caso Beatriz #7013): con cambio de plan activo, se compara contra el importe de ESE
+    // plan (tabla de tarifas), no contra el mensual actual — y se desactiva la excepción de
+    // precio manual, que ya no pinta nada aquí (el importe nuevo lo fija el plan elegido).
+    if ($cambio_plan && !$cambio_plan['sinCambio']) {
+        $total_referencia = $cambio_plan['precioNuevo'];
+        $ajustar_precio = '';
+    } else {
+        $total_referencia = $order ? floatval($order->get_total()) : floatval($sub->get_total());
+    }
     $importe_distinto = !$es_efectivo && !$parcial && abs($importe - $total_referencia) > 0.009;
 
     // Modo simulación: ni crea ni completa ningún pedido, ni toca la suscripción — para poder
@@ -15009,6 +15117,14 @@ function superadmin_gestion_marcar_cobrado($request) {
             'importeDistinto'      => $importe_distinto,
             'totalActual'          => $total_referencia,
             'ajustarPrecio'        => $ajustar_precio ?: null,
+            'cambioPlan'           => $cambio_plan ? array(
+                'planActual' => $cambio_plan['planActual'], 'planNuevo' => $cambio_plan['planNuevo'],
+                'sinCambio' => $cambio_plan['sinCambio'], 'precioNuevo' => $cambio_plan['precioNuevo'],
+                'proximoPagoDespues' => (!$cambio_plan['sinCambio']) ? date_i18n('d/m/Y', strtotime(
+                    '+' . ($cambio_plan['billingPeriod'] === 'year' ? '12' : $cambio_plan['billingInterval']) . ' months',
+                    $order ? ($order->get_date_created() ? $order->get_date_created()->getTimestamp() : $fecha_ts) : $fecha_ts
+                )) : null,
+            ) : null,
             'posibleDuplicadoSub'  => !empty($subs_en_vigor) ? $subs_en_vigor : null,
             'estaSub' => $esta_sub_info, 'recomendacionDuplicado' => $recomendacion,
             'bloqueadoBug1711'     => $bloqueado_bug_1711,
@@ -15070,6 +15186,42 @@ function superadmin_gestion_marcar_cobrado($request) {
         update_post_meta($sub_id, '_rm_precio_especial_desde', $fecha_txt);
         update_post_meta($sub_id, '_rm_precio_especial_por', $user ? $user->user_login : '');
         blokes_gestion_log($sub_id, 'precio_especial', array('total' => $total_referencia), array('total' => $importe, 'motivo' => $motivo_excepcion));
+    }
+
+    // 10/12 (caso Beatriz #7013): el cambio de plan (mensual/trimestral/anual) se aplica a la
+    // suscripción YA, antes de completar o crear ningún pedido — igual que "desde_ahora" arriba,
+    // así si hace falta crear el pedido de este mes más abajo, wcs_create_renewal_order() clona
+    // el precio/periodicidad ya actualizados en vez del precio mensual viejo.
+    if ($cambio_plan && !$cambio_plan['sinCambio']) {
+        // Misma secuencia que superadmin_gestion_cambiar_grupo(): meta visible (incluye la
+        // etiqueta "Plan de pago") ANTES de tocar el precio, un único ->save() de la línea con el
+        // precio nuevo, y recalcular/guardar la suscripción — blokes_gestion_ajustar_precio_linea()
+        // no sirve aquí porque vuelve a pedir get_items() ella misma (perdería la meta puesta en
+        // el objeto de línea que ya tenemos).
+        $items_sub = $sub->get_items();
+        if (count($items_sub) !== 1) {
+            return new WP_Error('varias_lineas', 'Esta suscripción tiene más de una línea de producto — no se puede cambiar el plan de pago a ciegas. Dímelo y lo reviso a mano.', array('status' => 409));
+        }
+        $item_sub_plan = reset($items_sub);
+        blokes_gestion_actualizar_meta_visible_grupo($item_sub_plan, $cambio_plan['edad'], $cambio_plan['billingPeriod'], $cambio_plan['billingInterval']);
+        $item_sub_plan->set_subtotal($cambio_plan['precioNuevo']);
+        $item_sub_plan->set_total($cambio_plan['precioNuevo']);
+        $item_sub_plan->save();
+        $sub->calculate_taxes();
+        $sub->calculate_totals(false);
+        $sub->set_billing_period($cambio_plan['billingPeriod']);
+        $sub->set_billing_interval($cambio_plan['billingInterval']);
+        $sub->save();
+        // Si ya existe el pedido pendiente de este mes (caso Beatriz #8115), es un objeto
+        // distinto de la suscripción — su línea/total también se ajustan al importe del plan
+        // nuevo, para que la factura salga por ese importe. Si todavía no existe, no hace falta:
+        // se crea más abajo clonando el precio de la suscripción, ya actualizado.
+        if ($order) {
+            $ok_pedido_plan = blokes_gestion_ajustar_precio_linea($order, $cambio_plan['precioNuevo']);
+            if (!$ok_pedido_plan) {
+                return new WP_Error('varias_lineas', 'Este pedido pendiente tiene más de una línea de producto — no se puede cambiar el plan de pago a ciegas. Dímelo y lo reviso a mano.', array('status' => 409));
+            }
+        }
     }
 
     if (!$order) {
@@ -15200,7 +15352,23 @@ function superadmin_gestion_marcar_cobrado($request) {
     }
 
     $sub = wcs_get_subscription($sub_id); // recarga tras el payment_complete (y la repausa, si toca)
+    // 10/12 (caso Beatriz #7013): red de seguridad — fija next_payment a +N meses desde el
+    // pedido que se acaba de cobrar (3 para trimestral, 12 para anual), por si
+    // wcs_create_renewal_order()/payment_complete() no lo hubiera adelantado ya ellos solos al
+    // guardar el billing_interval/billing_period nuevo.
+    if ($cambio_plan && !$cambio_plan['sinCambio'] && $sub) {
+        $meses_ciclo = ($cambio_plan['billingPeriod'] === 'year') ? 12 : $cambio_plan['billingInterval'];
+        $ancla_ts = ($order && $order->get_date_created()) ? $order->get_date_created()->getTimestamp() : $fecha_ts;
+        $sub->update_dates(array('next_payment' => gmdate('Y-m-d H:i:s', strtotime('+' . $meses_ciclo . ' months', $ancla_ts))));
+    }
     $despues = array('status' => $sub ? $sub->get_status() : null, 'order_id' => $order->get_id());
+    if ($cambio_plan && !$cambio_plan['sinCambio']) {
+        $despues['cambioPlan'] = array(
+            'planAntes' => $cambio_plan['planActual'], 'planDespues' => $cambio_plan['planNuevo'],
+            'precioNuevo' => $cambio_plan['precioNuevo'],
+            'proximoPago' => ($sub && $sub->get_date('next_payment')) ? date_i18n('d/m/Y', strtotime($sub->get_date('next_payment'))) : null,
+        );
+    }
     if ($parcial) {
         $order_recargado_parcial = wc_get_order($order->get_id());
         $despues['pedidoEstado'] = $order_recargado_parcial ? $order_recargado_parcial->get_status() : null;
@@ -15213,6 +15381,7 @@ function superadmin_gestion_marcar_cobrado($request) {
         'importe' => $importe, 'metodo' => $metodo, 'fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota,
         'mantuvo_pausa' => $estaba_pausada && $mantener_pausa,
         'precioEspecial' => ($importe_distinto && $ajustar_precio) ? array('totalAntes' => $total_referencia, 'modo' => $ajustar_precio, 'motivo' => $motivo_excepcion) : null,
+        'cambioPlan' => ($cambio_plan && !$cambio_plan['sinCambio']) ? $despues['cambioPlan'] : null,
     ));
     // Web → Excel (NOTAS_PARA_CODE_sync_grupos.md): el cobro también se apunta en la Hoja de
     // Eva, si se encuentra la pestaña/fila/mes de verdad — nunca bloquea esta respuesta (el

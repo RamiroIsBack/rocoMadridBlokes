@@ -1105,6 +1105,11 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
   // poder confirmar de verdad.
   const [ajustarPrecio, setAjustarPrecio] = useState('')
   const [motivoExcepcionPrecio, setMotivoExcepcionPrecio] = useState('')
+  // 10/12 (Ramiro, caso Beatriz Gómez Vidal #7013): "Paga: Mensual/Trimestral/Anual" en Marcar
+  // cobrado — '' = sin cambios (comportamiento de siempre). No se precarga con el plan actual de
+  // la suscripción (evita tocar la consulta grande de Grupos); Eva ve el importe calculado en
+  // cuanto simula y puede corregir el selector si no es el que esperaba.
+  const [plan, setPlan] = useState('')
   const [mantenerPausa, setMantenerPausa] = useState(true)
   const [modoBaja, setModoBaja] = useState('fin_mes')
   const [motivoBajaCategoria, setMotivoBajaCategoria] = useState('')
@@ -1192,6 +1197,7 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
         if (!sim && preview?.posibleDuplicadoSub && !confirmarDuplicado) throw new Error('Confirma qué pasa con la otra suscripción de la misma clase.')
         res = await gestionMarcarCobrado({
           sub_id: alumno.subId, importe: esInvitado ? 0 : Number(importe), metodo, fecha, parcial: esInvitado ? false : parcial, nota, mantener_pausa: mantenerPausa, simular: sim,
+          ...(!esInvitado && plan ? { plan } : {}),
           ...(preview?.importeDistinto ? { ajustarPrecio, motivoExcepcion: motivoExcepcionPrecio } : {}),
           ...(preview?.posibleDuplicadoSub ? { confirmarDuplicado } : {}),
           ...(preview?.bloqueadoBug1711 && puedeRevisarBug1711 ? { confirmarRevisionBug1711 } : {}),
@@ -1272,7 +1278,7 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
             <p className="sv-to-warn-txt">Simulación: no se ha escrito nada todavía.</p>
             <ul className="sv-grp-preview">
               {Object.entries(preview)
-                .filter(([k, v]) => !['aviso', 'importeDistinto', 'totalActual', 'ajustarPrecio', 'opciones', 'posibleDuplicadoSub', 'bloqueadoBug1711', 'pedidosPendientes', 'pedidosCancelados'].includes(k) && v !== null)
+                .filter(([k, v]) => !['aviso', 'importeDistinto', 'totalActual', 'ajustarPrecio', 'opciones', 'posibleDuplicadoSub', 'bloqueadoBug1711', 'pedidosPendientes', 'pedidosCancelados', 'cambioPlan'].includes(k) && v !== null)
                 .map(([k, v]) => (
                   <li key={k}><span>{previewLabel(k)}</span><span>{previewValor(v)}</span></li>
                 ))}
@@ -1312,6 +1318,15 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                 </label>
               </div>
             )}
+            {tipo === 'marcar_cobrado' && preview.cambioPlan && !preview.cambioPlan.sinCambio && (
+              <div className="sv-grp-field sv-to-warn-txt sv-dup-aviso">
+                <p>
+                  Cambia de <strong>{PLAN_LABEL[preview.cambioPlan.planActual]}</strong> a <strong>{PLAN_LABEL[preview.cambioPlan.planNuevo]}</strong> —
+                  importe {fmtEur(preview.cambioPlan.precioNuevo)}
+                  {preview.cambioPlan.proximoPagoDespues ? `, próximo pago ${preview.cambioPlan.proximoPagoDespues}` : ''}.
+                </p>
+              </div>
+            )}
             {tipo === 'marcar_cobrado' && preview.importeDistinto && (
               <div className="sv-grp-field sv-to-warn-txt">
                 <p>
@@ -1348,6 +1363,19 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                     <input type="checkbox" checked={mantenerPausa} onChange={e => setMantenerPausa(e.target.checked)} />
                     Mantener la pausa ({alumno.pausaMotivo}) aunque se marque cobrado
                   </label>
+                )}
+                {metodo !== 'invitado' && (
+                  <label className="sv-grp-field">Paga
+                    <select className="sv-tests-select" value={plan} onChange={e => setPlan(e.target.value)}>
+                      <option value="">Sin cambio (como está ahora)</option>
+                      <option value="monthly">Mensual</option>
+                      <option value="quarterly">Trimestral</option>
+                      <option value="annual">Anual</option>
+                    </select>
+                  </label>
+                )}
+                {plan && (
+                  <p className="sv-ot-muted">Al simular, el importe sugerido pasará a ser el de ese plan (tabla de tarifas) — compáralo contra ESE importe, no contra el mensual.</p>
                 )}
                 <label className="sv-grp-field">Importe (€)
                   <input className="sv-tests-input" type="number" step="0.01" min="0" value={metodo === 'invitado' ? '0' : importe} disabled={metodo === 'invitado'} onChange={e => setImporte(e.target.value)} />
@@ -1877,6 +1905,7 @@ const PREVIEW_LABEL = {
   reactivaLaSuscripcion: 'Reactiva la suscripción', pedidosACancelar: 'Pedidos sin pagar que se cancelan',
   estadoDespues: 'Estado después', fechaFin: 'Fecha fin', fechaVuelta: 'Fecha de vuelta',
 }
+const PLAN_LABEL = { monthly: 'Mensual', quarterly: 'Trimestral', annual: 'Anual' }
 const previewLabel = k => PREVIEW_LABEL[k] || k
 const previewValor = v => {
   if (v === null || v === undefined) return '—'
