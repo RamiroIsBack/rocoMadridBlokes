@@ -3269,6 +3269,25 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
   const [apCategoria, setApCategoria] = useState('')
   const [apEnviando, setApEnviando] = useState(false)
   const [apResumen, setApResumen] = useState(null) // [{numero, ok, mensaje}]
+  // 10/12 (Ramiro, caso Andrés García Seijas: completó bloques HOY en su Colección normal, pero
+  // no contó para la compe) — al elegir la persona, si tiene cuenta, se mira qué bloques de esta
+  // compe completó hoy y todavía no tiene apuntados, para no tener que adivinarlos a mano.
+  const [apSugeridosHoy, setApSugeridosHoy] = useState(null)
+
+  useEffect(() => {
+    if (!apPersona || apPersona.tipo !== 'user') { setApSugeridosHoy(null); return }
+    let cancelado = false
+    api('GET', `/compe/organizacion/completados-hoy-no-compe?competitionId=${compId}&participanteId=${apPersona.id}`)
+      .then(r => { if (!cancelado) setApSugeridosHoy(r.data || []) })
+      .catch(() => { if (!cancelado) setApSugeridosHoy([]) })
+    return () => { cancelado = true }
+  }, [apPersona, compId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const apMarcarSugeridos = () => {
+    if (!apSugeridosHoy || apSugeridosHoy.length === 0) return
+    setApBloques(new Set(apSugeridosHoy.map(s => s.compBlockId)))
+    setApResultado('top')
+  }
 
   useEffect(() => {
     if (!apAbierto || apQuery.trim().length < 2) { setApResultadosBusqueda(null); return }
@@ -3291,7 +3310,7 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
   }
   const apReset = () => {
     setApPersona(null); setApQuery(''); setApResultadosBusqueda(null); setApBloques(new Set())
-    setApResultado('top'); setApCategoria(''); setApResumen(null)
+    setApResultado('top'); setApCategoria(''); setApResumen(null); setApSugeridosHoy(null)
   }
   const apEnviar = async () => {
     if (!apPersona || apBloques.size === 0) return
@@ -3395,6 +3414,16 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
           ) : (
             <>
               <p><strong>{apPersona.nombre}</strong> <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apReset}>Cambiar</button></p>
+              {apSugeridosHoy === null && <p className="org__hint">Mirando qué completó hoy en su Colección…</p>}
+              {apSugeridosHoy && apSugeridosHoy.length > 0 && (
+                <p className="org__hint" style={{ background: 'rgba(255,200,0,0.15)', padding: '6px 10px', borderRadius: 6 }}>
+                  Hoy completó en su Colección y todavía no cuenta para esta compe: bloque{apSugeridosHoy.length > 1 ? 's' : ''}{' '}
+                  {apSugeridosHoy.map(s => `#${s.number}`).join(', ')}.{' '}
+                  <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apMarcarSugeridos}>
+                    Marcar como Top
+                  </button>
+                </p>
+              )}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '6px 0' }}>
                 {[...(blocks || [])].sort((a, b) => a.number - b.number).map(b => (
                   <label key={b.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #ccc', borderRadius: 6, padding: '2px 8px' }}>

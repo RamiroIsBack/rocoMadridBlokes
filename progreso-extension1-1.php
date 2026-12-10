@@ -1880,6 +1880,14 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/compe/organizacion/apuntar-resultado', array(
         'methods' => 'POST', 'callback' => 'progreso_compe_apuntar_resultado_organizacion', 'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 10/12 (Ramiro, caso Andrés García Seijas): al revés que el caso Chazarra — completó bloques
+    // de la compe HOY en su Colección normal, pero no se apuntaron como resultado de la compe.
+    // Solo lectura: lista qué bloques de esta compe completó hoy y todavía no tiene en
+    // comp_resultados, para poder apuntarlos con /compe/organizacion/apuntar-resultado sin tener
+    // que adivinar cuáles son.
+    register_rest_route('progreso/v1', '/compe/organizacion/completados-hoy-no-compe', array(
+        'methods' => 'GET', 'callback' => 'progreso_compe_organizacion_completados_hoy_no_compe', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     // 5/12 (Ramiro): corregir el nombre de un participante rápido ya creado (caso "hugo horn" →
     // "Hugo Horn") — solo socio, Organización → Compe → Participantes.
     register_rest_route('progreso/v1', '/compe/participante-rapido/renombrar', array(
@@ -26455,6 +26463,61 @@ function progreso_compe_apuntar_resultado_organizacion($request) {
         'estado' => 'validado', 'resultado' => $resultado_in, 'puntos' => $puntos,
         'numero' => intval($block['number']), 'categoriaAsignada' => $categoria_asignada, 'liga' => $liga,
     )));
+}
+
+// GET /progreso/v1/compe/organizacion/completados-hoy-no-compe?competitionId=X&participanteId=Y
+// (10/12, caso Andrés García Seijas) — al revés que el caso Chazarra: completó bloques de esta
+// compe HOY en su Colección normal (zona personal, fuera del flujo de compe), pero eso no
+// apunta ningún resultado en comp_resultados. Compara, para los bloques de esta compe con bloke
+// vinculado, su _blokes_completion_log de hoy contra lo que ya tiene en comp_resultados, y
+// devuelve solo los que le faltan — para apuntarlos después con
+// /compe/organizacion/apuntar-resultado sin tener que adivinar cuáles son. Solo 'user' (con
+// cuenta) — un 'placeholder'/'rapido' no tiene Colección personal donde buscar. Solo lectura.
+function progreso_compe_organizacion_completados_hoy_no_compe($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $participante_id = intval($request->get_param('participanteId'));
+    if (!$competition_id || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId o participanteId.', array('status' => 400));
+    }
+
+    $blocks = $wpdb->get_results($wpdb->prepare(
+        "SELECT id, number, bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d AND bloke_post_id > 0",
+        $competition_id
+    ), ARRAY_A);
+    if (!$blocks) return rest_ensure_response(array('success' => true, 'data' => array()));
+
+    $ya_tiene = array_map('intval', $wpdb->get_col($wpdb->prepare(
+        "SELECT comp_block_id FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND participante_tipo = 'user' AND participante_id = %d",
+        $competition_id, $participante_id
+    )));
+
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $log = get_user_meta($participante_id, '_blokes_completion_log', true);
+    if ($es_multisite) restore_current_blog();
+    if (!is_array($log)) $log = array();
+
+    $hoy = current_time('Y-m-d');
+    $completados_hoy = array();
+    foreach ($log as $entrada) {
+        $post_id = intval($entrada['postId'] ?? 0);
+        $ts = (string) ($entrada['timestamp'] ?? '');
+        if (!$post_id || substr($ts, 0, 10) !== $hoy) continue;
+        $completados_hoy[$post_id] = true;
+    }
+
+    $data = array();
+    foreach ($blocks as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        $comp_block_id = intval($b['id']);
+        if (!isset($completados_hoy[$post_id])) continue;
+        if (in_array($comp_block_id, $ya_tiene, true)) continue;
+        $data[] = array('compBlockId' => $comp_block_id, 'number' => intval($b['number']));
+    }
+    usort($data, function($a, $b) { return $a['number'] - $b['number']; });
+
+    return rest_ensure_response(array('success' => true, 'data' => $data));
 }
 
 // POST /progreso/v1/compe/participante-rapido/renombrar (5/12) — corregir el nombre de un
