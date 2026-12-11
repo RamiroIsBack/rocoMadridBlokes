@@ -26482,7 +26482,7 @@ function progreso_compe_organizacion_completados_hoy_no_compe($request) {
     }
 
     $blocks = $wpdb->get_results($wpdb->prepare(
-        "SELECT id, number, bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d AND bloke_post_id > 0",
+        "SELECT id, number, bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d AND bloke_post_id IS NOT NULL",
         $competition_id
     ), ARRAY_A);
     if (!$blocks) return rest_ensure_response(array('success' => true, 'data' => array()));
@@ -26986,10 +26986,15 @@ function progreso_compe_marcar_ventanas(&$filas) {
     unset($f);
     return $ventanas;
 }
-// Minutos restantes de una ventana "ahora mismo", o null si ya se cerró — mismo cálculo en los
-// 3 sitios que lo enseñan (mis-resultados, clasificación de la compe, aviso al apuntar).
-function progreso_compe_ventana_minutos_restantes($ventana) {
-    if (!$ventana) return null;
+// Minutos restantes de una ventana "ahora mismo", o null si ya se cerró O si la compe ya no está
+// activa — mismo cálculo en los 3 sitios que lo enseñan (mis-resultados, clasificación de la
+// compe, aviso al apuntar). 10/12 (caso Andrés García Seijas): un resultado apuntado con
+// /compe/organizacion/apuntar-resultado en una compe YA CERRADA abre su propia ventana de 2 h
+// "de verdad" a partir de su created_at (recién puesto = ahora), así que sin este segundo
+// parámetro saldría una cuenta atrás que no tiene ningún sentido con la compe parada — ninguna
+// ventana puede seguir "abierta" si la propia compe no lo está.
+function progreso_compe_ventana_minutos_restantes($ventana, $modo_activo = true) {
+    if (!$ventana || !$modo_activo) return null;
     $restante = $ventana['finTs'] - current_time('timestamp');
     return $restante > 0 ? max(1, (int) round($restante / 60)) : null;
 }
@@ -27269,6 +27274,7 @@ function progreso_compe_mis_resultados($request) {
     $participante_tipo = $subject_rapido_id ? 'rapido' : ($subject_placeholder_id ? 'placeholder' : 'user');
     $participante_id = $subject_rapido_id ?: ($subject_placeholder_id ?: ($subject_user_id ?: get_current_user_id()));
     if (!$competition_id) return new WP_Error('bad_request', 'Falta competitionId.', array('status' => 400));
+    $modo_activo = (bool) $wpdb->get_var($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id));
     $filas = $wpdb->get_results($wpdb->prepare(
         "SELECT r.comp_block_id, r.top, r.zona, r.intentos, r.estado, r.created_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
@@ -27317,7 +27323,7 @@ function progreso_compe_mis_resultados($request) {
     }
     $ventana = null;
     if ($ventana_calc) {
-        $minutos_restantes = progreso_compe_ventana_minutos_restantes($ventana_calc);
+        $minutos_restantes = progreso_compe_ventana_minutos_restantes($ventana_calc, $modo_activo);
         $ventana = array(
             'inicio' => $ventana_calc['inicio'], 'minutosRestantes' => $minutos_restantes ?? 0,
             'cerrada' => $minutos_restantes === null,
@@ -27346,6 +27352,7 @@ function progreso_compe_clasificacion($request) {
     global $wpdb;
     $competition_id = intval($request->get_param('competitionId'));
     if (!$competition_id) return new WP_Error('bad_request', 'Falta competitionId.', array('status' => 400));
+    $modo_activo = (bool) $wpdb->get_var($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id));
 
     // 23/11 06:50: todo resultado validado (top O bonus) cuenta para los puntos — ya no solo
     // "top = 1". Una fila de verdad siempre tiene zona=1 (top la pone igual, bonus también);
@@ -27507,7 +27514,7 @@ function progreso_compe_clasificacion($request) {
             '_tops' => $info['tops'], '_bloqueMasAlto' => $info['bloqueMasAlto'], '_ultimoTs' => $info['ultimoTs'],
             // 30/11: "⏱ te quedan X min" junto al nombre mientras su ventana siga abierta — null
             // en cuanto se cierra, no se enseña nada (igual que en mis-resultados).
-            'minutosRestantes' => progreso_compe_ventana_minutos_restantes($ventanas_por_clave[$clave] ?? null),
+            'minutosRestantes' => progreso_compe_ventana_minutos_restantes($ventanas_por_clave[$clave] ?? null, $modo_activo),
         );
     }
     // 23/11 06:50, punto 3 + 30/11 (Ramiro, orden de desempate): más puntos; si empatan, más
