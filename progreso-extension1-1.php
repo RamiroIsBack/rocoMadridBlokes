@@ -22179,7 +22179,12 @@ function progreso_equip_create_task_type($request) {
     $name = trim((string) $request->get_param('name'));
     if ($name === '') return new WP_Error('invalid_data', 'Falta el nombre.', array('status' => 400));
     $table = progreso_equip_table('task_types');
-    $slug = sanitize_title($name);
+    // 11/12 (Ramiro, bug real — "Dar grasa a los tornillos Allen y ordenarlos por tamaños" no se
+    // guardaba): task_types.id es varchar(40) pero sanitize_title($name) no recorta nada — con
+    // un nombre largo el slug entero no cabía, el wpdb->insert fallaba calladamente (sin
+    // comprobar el resultado) y la función devolvía success igual. Se recorta aquí a 36 (deja
+    // sitio de sobra para el "-NN" del bucle de abajo, hasta 3 cifras) y se comprueba el insert.
+    $slug = mb_substr(sanitize_title($name), 0, 36);
     $id = $slug ?: 'tarea';
     $n = 1;
     while ($wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE id = %s", $id))) { $id = $slug . '-' . (++$n); }
@@ -22187,7 +22192,7 @@ function progreso_equip_create_task_type($request) {
     $subzone = $request->get_param('subzone');
     $duration = $request->get_param('durationMin');
     $zona_id = $request->get_param('zonaId');
-    $wpdb->insert($table, array(
+    $insertado = $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
         'params' => '', 'lead_only' => $request->get_param('leadOnly') ? 1 : 0,
@@ -22198,6 +22203,9 @@ function progreso_equip_create_task_type($request) {
         'zona_id' => ($zona_id !== null && $zona_id !== '') ? intval($zona_id) : null,
         'recurring' => 1, 'active' => 1, 'sort_order' => $max_sort + 1,
     ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d'));
+    if ($insertado === false) {
+        return new WP_Error('db_error', 'No se ha podido crear el tipo: ' . $wpdb->last_error, array('status' => 500));
+    }
     return rest_ensure_response(array('success' => true, 'id' => $id));
 }
 
@@ -22234,7 +22242,10 @@ function progreso_equip_update_task_type($request) {
     // la interfaz manda `active: false`, que lo saca del reparto automático sin perder nada.
     if ($request->get_param('active') !== null) { $upd['active'] = $request->get_param('active') ? 1 : 0; $fmt[] = '%d'; }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
-    $wpdb->update(progreso_equip_table('task_types'), $upd, array('id' => $id), $fmt, array('%s'));
+    $resultado = $wpdb->update(progreso_equip_table('task_types'), $upd, array('id' => $id), $fmt, array('%s'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
+    }
     return rest_ensure_response(array('success' => true));
 }
 

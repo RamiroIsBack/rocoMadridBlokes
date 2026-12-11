@@ -1663,6 +1663,70 @@ function defaultTaskDate(defaultDate, weekStart) {
   return (hoy >= weekStart && hoy <= addDays(weekStart, 6)) ? hoy : weekStart
 }
 
+// 11/12 (Ramiro: "34 tipos en un <select> plano" costaba encontrar el que hacía falta) —
+// buscador por nombre mientras escribes, con los ~20 tipos "Compe: ..." (id empieza por
+// comp_, se usan pocas veces) agrupados bajo un desplegable plegado por defecto; el buscador
+// los encuentra igual, estén plegados o no (si hay texto, se enseñan sueltos, sin el grupo).
+function TaskTypePicker({ types, value, onChange, placeholder }) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const [compeAbierto, setCompeAbierto] = useState(false)
+  const boxRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onClick = e => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onClick)
+    return () => document.removeEventListener('mousedown', onClick)
+  }, [open])
+
+  const normales = (types || []).filter(t => !t.id?.startsWith('comp_'))
+  const compe = (types || []).filter(t => t.id?.startsWith('comp_'))
+  const q = query.trim().toLowerCase()
+  const filtra = list => q ? list.filter(t => t.name.toLowerCase().includes(q)) : list
+  const normalesFiltrados = filtra(normales)
+  const compeFiltrados = filtra(compe)
+  const seleccionado = (types || []).find(t => t.id === value)
+  const sinResultados = normalesFiltrados.length === 0 && compeFiltrados.length === 0
+
+  const elegir = t => { onChange(t ? t.id : ''); setQuery(''); setOpen(false) }
+
+  return (
+    <div className="org__type-picker" ref={boxRef}>
+      <input
+        type="text" className="org__type-picker-input"
+        value={open ? query : (seleccionado?.name || '')}
+        placeholder={placeholder || '— elige uno o escribe texto libre abajo —'}
+        onFocus={() => { setOpen(true); setQuery('') }}
+        onChange={e => { setQuery(e.target.value); setOpen(true) }}
+      />
+      {open && (
+        <div className="org__type-picker-dropdown">
+          <div className="org__type-picker-opt org__type-picker-opt--clear" onClick={() => elegir(null)}>— ninguno / texto libre —</div>
+          {normalesFiltrados.map(t => (
+            <div key={t.id} className="org__type-picker-opt" onClick={() => elegir(t)}>{t.name}</div>
+          ))}
+          {compeFiltrados.length > 0 && (q ? (
+            compeFiltrados.map(t => (
+              <div key={t.id} className="org__type-picker-opt" onClick={() => elegir(t)}>{t.name}</div>
+            ))
+          ) : (
+            <>
+              <div className="org__type-picker-opt org__type-picker-opt--group" onClick={() => setCompeAbierto(a => !a)}>
+                {compeAbierto ? '▾' : '▸'} Compe ({compeFiltrados.length})
+              </div>
+              {compeAbierto && compeFiltrados.map(t => (
+                <div key={t.id} className="org__type-picker-opt org__type-picker-opt--indent" onClick={() => elegir(t)}>{t.name}</div>
+              ))}
+            </>
+          ))}
+          {sinResultados && <div className="org__type-picker-opt org__type-picker-opt--empty">Nada coincide.</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerId, onDone, onCancel }) {
   const [taskTypeId, setTaskTypeId] = useState('')
   const [customText, setCustomText] = useState('')
@@ -1685,10 +1749,10 @@ function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerI
     <div className="org__add-form">
       <div className="org__add-row">
         <label>Tipo (del catálogo)</label>
-        <select value={taskTypeId} onChange={e => { setTaskTypeId(e.target.value); if (e.target.value) setCustomText('') }}>
-          <option value="">— elige uno o escribe texto libre abajo —</option>
-          {(config.taskTypes || []).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-        </select>
+        <TaskTypePicker
+          types={config.taskTypes || []} value={taskTypeId}
+          onChange={id => { setTaskTypeId(id); if (id) setCustomText('') }}
+        />
       </div>
       <div className="org__add-row">
         <label>O texto libre</label>
@@ -2183,6 +2247,32 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
     onConfigChanged(); reloadAll()
   }
   const [showInactive, setShowInactive] = useState(false)
+  // 11/12 (Ramiro): los ~20 tipos "Compe: ..." (id empieza por comp_) se usan pocas veces —
+  // plegados por defecto en vez de mezclados con el resto, igual que en el buscador de crear
+  // tareas (TaskTypePicker).
+  const [showCompe, setShowCompe] = useState(false)
+  const renderTipo = t => (
+    <li key={t.id} className="org__task">
+      {editing === t.id ? (
+        <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} zonas={zonas} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
+      ) : (
+        <>
+          <span className="org__task-name">{t.name}</span>
+          {t.description && <span className="org__task-params">{t.description}</span>}
+          <span className="org__task-params">cada {t.periodicityWeeks ?? 1} semana(s){t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}{t.durationMin ? ` · ${t.durationMin} min` : ''}{t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}</span>
+          {t.preferredWorkers?.length > 0 && (
+            <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
+          )}
+          {canManage && (
+            <span className="org__periodicity-edit">
+              <button className="org__link-btn" onClick={() => startEdit(t)}>Editar</button>
+              <button className="org__link-btn" onClick={() => toggleActive(t)}>Desactivar</button>
+            </span>
+          )}
+        </>
+      )}
+    </li>
+  )
   const toggleActive = async t => {
     try {
       if (t.active) {
@@ -2204,29 +2294,20 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           {canManage ? 'Puedes crear tareas nuevas, editarlas o desactivarlas (nunca se borran, para no perder el histórico).' : 'Solo un profe, gestión o un socio pueden crear o editar tareas del catálogo.'}
         </p>
         <ul className="org__task-list">
-          {types.filter(t => t.active !== false).map(t => (
-            <li key={t.id} className="org__task">
-              {editing === t.id ? (
-                <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} zonas={zonas} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
-              ) : (
-                <>
-                  <span className="org__task-name">{t.name}</span>
-                  {t.description && <span className="org__task-params">{t.description}</span>}
-                  <span className="org__task-params">cada {t.periodicityWeeks ?? 1} semana(s){t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}{t.durationMin ? ` · ${t.durationMin} min` : ''}{t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}</span>
-                  {t.preferredWorkers?.length > 0 && (
-                    <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
-                  )}
-                  {canManage && (
-                    <span className="org__periodicity-edit">
-                      <button className="org__link-btn" onClick={() => startEdit(t)}>Editar</button>
-                      <button className="org__link-btn" onClick={() => toggleActive(t)}>Desactivar</button>
-                    </span>
-                  )}
-                </>
-              )}
-            </li>
-          ))}
+          {types.filter(t => t.active !== false && !t.id?.startsWith('comp_')).map(renderTipo)}
         </ul>
+        {types.some(t => t.active !== false && t.id?.startsWith('comp_')) && (
+          <>
+            <button className="org__link-btn" onClick={() => setShowCompe(s => !s)}>
+              {showCompe ? '▾' : '▸'} Compe ({types.filter(t => t.active !== false && t.id?.startsWith('comp_')).length})
+            </button>
+            {showCompe && (
+              <ul className="org__task-list">
+                {types.filter(t => t.active !== false && t.id?.startsWith('comp_')).map(renderTipo)}
+              </ul>
+            )}
+          </>
+        )}
         {canManage && types.some(t => t.active === false) && (
           <>
             <button className="org__link-btn" onClick={() => setShowInactive(s => !s)}>

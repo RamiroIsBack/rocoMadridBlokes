@@ -198,6 +198,25 @@
   padding: 8px; border: 1.5px solid var(--color-border); background: var(--color-surface);
   color: var(--color-text-primary); font-size: 0.9rem;
 }
+/* 11/12: buscador de tipo de tarea (TaskTypePicker) — mismo look que .org__add-row select. */
+.org__type-picker { position: relative; }
+.org__type-picker-input {
+  width: 100%; box-sizing: border-box; padding: 8px; border: 1.5px solid var(--color-border);
+  background: var(--color-surface); color: var(--color-text-primary); font-size: 0.9rem;
+}
+.org__type-picker-dropdown {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 20;
+  max-height: 260px; overflow-y: auto;
+  background: var(--color-surface); border: 1.5px solid var(--color-border); border-top: none;
+  box-shadow: 0 6px 14px rgba(0,0,0,0.15);
+}
+.org__type-picker-opt { padding: 7px 10px; font-size: 0.85rem; cursor: pointer; color: var(--color-text-primary); }
+.org__type-picker-opt:hover { background: var(--color-border); }
+.org__type-picker-opt--clear { color: var(--color-text-secondary); font-style: italic; }
+.org__type-picker-opt--group { font-weight: 700; text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.05em; color: var(--color-text-secondary); }
+.org__type-picker-opt--indent { padding-left: 20px; }
+.org__type-picker-opt--empty { color: var(--color-text-secondary); cursor: default; }
+.org__type-picker-opt--empty:hover { background: none; }
 .org__holdset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .org__holdset-chip {
   padding: 6px 10px;
