@@ -448,6 +448,10 @@
 .org__worker-meta { font-size: 0.78rem; color: var(--color-text-secondary); }
 .org__blocks-range { display: flex; align-items: center; gap: 8px; }
 .org__blocks-range input { width: 60px; padding: 8px; border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text-primary); }
+/* 11/12 (bloque 3): horas/días de un equipador, solo de un socio. */
+.org__hours-editor { display: flex; flex-direction: column; gap: 6px; }
+.org__hours-day { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--color-text-secondary); }
+.org__hours-day input, .org__hours-editor input[type="number"] { width: 60px; padding: 6px; border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text-primary); }
 
 /* ── Compe: bandeja de números + mapa con burbujas ── */
 .org__comp-tray {

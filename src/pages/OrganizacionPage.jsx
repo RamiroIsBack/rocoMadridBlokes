@@ -324,6 +324,11 @@ export default function OrganizacionPage() {
   const userRole = window.blokesSiteData?.userRole
   const canEdit = ['profesor', 'gestion', 'socio'].includes(userRole)
   const canManage = !!config?.esJefeOSocio
+  // 11/12 (bloque 0, "tiempos, horas por equipador..."): tipos de tarea (tiempos, periodicidad,
+  // duración) y horas/días de cada equipador pasan a ser solo de un socio — ni Álvaro ni
+  // gestión, que sí entran en canManage. El backend lo vuelve a exigir por su cuenta (403 si no
+  // toca) en estos mismos endpoints — esto solo decide qué botones se pintan.
+  const isSocio = userRole === 'socio'
 
   if (loading) return <div className="org"><p className="org__hint">Cargando...</p></div>
 
@@ -360,8 +365,8 @@ export default function OrganizacionPage() {
             Semana — antes se pintaba después de SemanaView, con ningún motivo técnico para eso. */}
         {view === 'semana' && <MiParteCompesHoy config={config} />}
 
-        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} onWorkersChanged={reloadWorkers} />}
-        {view === 'normas' && <NormasView config={config} workers={workers} canManage={canEdit} onConfigChanged={reloadConfig} />}
+        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} />}
+        {view === 'normas' && <NormasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'compe' && <CompeView config={config} workers={workers} canManage={canManage} workerId={workerId} />}
       </div>
 
@@ -606,7 +611,7 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
 }
 
 // ─── Semana ───────────────────────────────────────────────────────────
-function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersChanged }) {
+function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, onWorkersChanged }) {
   const isMobile = useIsMobile()
   const [weeks, setWeeks] = useState([])
   const [detail, setDetail] = useState(null)
@@ -768,6 +773,16 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
   const saveAssignmentDays = async (assignmentId, days) => {
     try { await api('PUT', `/equipacion/assignments/${assignmentId}`, { workDays: days }) } catch (e) { window.alert(e.message); return }
     setEditingDaysFor(null)
+    await openWeek(detail.id)
+  }
+
+  // 11/12 (bloque 3): horas de ESTA semana para una persona, aparte de las "de siempre" del
+  // equipador — solo un socio (el backend lo exige igual). null = quitar el override.
+  const [editingHoursFor, setEditingHoursFor] = useState(null)
+  const [hoursForDraft, setHoursForDraft] = useState(null)
+  const saveAssignmentHours = async (assignmentId, workHoursOverride) => {
+    try { await api('PUT', `/equipacion/assignments/${assignmentId}`, { workHoursOverride: workHoursOverride || '' }) } catch (e) { window.alert(e.message); return }
+    setEditingHoursFor(null); setHoursForDraft(null)
     await openWeek(detail.id)
   }
 
@@ -960,6 +975,13 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
             filtroEquip={filtroEquip}
             onRemoveAssignment={removeAssignment}
             removingAssignmentId={removingAssignment}
+            isSocio={isSocio}
+            workerById={workerById}
+            editingHoursFor={editingHoursFor}
+            setEditingHoursFor={setEditingHoursFor}
+            hoursForDraft={hoursForDraft}
+            setHoursForDraft={setHoursForDraft}
+            saveAssignmentHours={saveAssignmentHours}
           />
         ) : (
         <>
@@ -1017,7 +1039,9 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
                 <p className="org__board-col-meta">
                   subzonas {a.subzones.map(s => `#${s}`).join(', ')} · bloques {a.blocksMin}-{a.blocksMax}
                   {a.workDays?.length > 0 && <> · días cambiados esta semana</>}
+                  {a.workHoursOverride && <> · horas cambiadas esta semana ({formatWorkHours(a.workHoursOverride)})</>}
                   {canManage && <>{' '}<button className="org__link-btn" onClick={() => setEditingDaysFor(cur => cur === a.id ? null : a.id)}>editar días</button></>}
+                  {isSocio && <>{' '}<button className="org__link-btn" onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}>editar horas</button></>}
                 </p>
                 {editingDaysFor === a.id && (
                   <div className="org__holdset-chips">
@@ -1029,6 +1053,16 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
                       >{DAY_LABEL[d]}</button>
                     ))}
                     <button className="org__link-btn" onClick={() => saveAssignmentDays(a.id, [])}>usar lo de siempre</button>
+                  </div>
+                )}
+                {editingHoursFor === a.id && (
+                  <div className="org__add-form">
+                    <WorkHoursEditor value={hoursForDraft} onChange={setHoursForDraft} />
+                    <div className="org__add-actions">
+                      <button className="org__btn org__btn--ghost" onClick={() => { setEditingHoursFor(null); setHoursForDraft(null) }}>Cancelar</button>
+                      <button className="org__link-btn" onClick={() => saveAssignmentHours(a.id, null)}>usar las de siempre</button>
+                      <button className="org__btn" onClick={() => saveAssignmentHours(a.id, hoursForDraft)}>Guardar horas de esta semana</button>
+                    </div>
                   </div>
                 )}
                 {canManage && (
@@ -1173,7 +1207,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
           </button>
         )}
       </div>
-      {showWorkers && <WorkersAdmin workers={workers} canManage={canManage} onChanged={onWorkersChanged} />}
+      {showWorkers && <WorkersAdmin workers={workers} canManage={canManage} isSocio={isSocio} onChanged={onWorkersChanged} />}
       {showCerrar && (
         <CerrarArrastradasForm onDone={() => { setShowCerrar(false); reloadWeeks() }} showToast={showToast} />
       )}
@@ -1377,8 +1411,49 @@ function HistoricoView() {
   )
 }
 
+// 11/12 (bloque 3, "tiempos, horas por equipador..."): horas/días de cada equipador, solo de
+// un socio. {"modo":"dias","dias":{"tue":120,...}} o {"modo":"total","minutos":240} (sin
+// separadores de día, p. ej. Edu) — ver progreso_equip_sanear_work_hours() en el backend.
+const ALL_DAYS_HOURS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+function formatWorkHours(wh) {
+  if (!wh) return 'sin horas puestas'
+  const horas = min => { const h = min / 60; return `${Number.isInteger(h) ? h : h.toFixed(1)}h`; }
+  if (wh.modo === 'total') return (wh.minutos > 0) ? `${horas(wh.minutos)} sin separar por día` : 'sin horas puestas'
+  const entries = Object.entries(wh.dias || {}).filter(([, min]) => min > 0)
+  if (!entries.length) return 'sin horas puestas'
+  return entries.map(([d, min]) => `${DAY_LABEL[d]} ${horas(min)}`).join(' / ')
+}
+function WorkHoursEditor({ value, onChange }) {
+  const modo = value?.modo === 'total' ? 'total' : 'dias'
+  const dias = value?.dias || {}
+  const minutos = value?.minutos ?? 0
+  return (
+    <div className="org__hours-editor">
+      <label><input type="radio" checked={modo === 'dias'} onChange={() => onChange({ modo: 'dias', dias })} /> Por días</label>
+      {' '}
+      <label><input type="radio" checked={modo === 'total'} onChange={() => onChange({ modo: 'total', minutos })} /> Un bloque sin separar por día</label>
+      {modo === 'dias' ? (
+        <div className="org__holdset-chips">
+          {ALL_DAYS_HOURS.map(d => (
+            <span key={d} className="org__hours-day">
+              <span>{DAY_LABEL[d]}</span>
+              <input
+                type="number" min="0" step="15" value={dias[d] || 0}
+                onChange={e => { const next = { ...dias }; const m = Number(e.target.value); if (m > 0) next[d] = m; else delete next[d]; onChange({ modo: 'dias', dias: next }) }}
+              />
+              <span>min</span>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <span><input type="number" min="0" step="15" value={minutos} onChange={e => onChange({ modo: 'total', minutos: Number(e.target.value) })} /> min/semana</span>
+      )}
+    </div>
+  )
+}
+
 // Crear/editar/borrar personas — "a veces participa más gente en las tareas".
-function WorkersAdmin({ workers, canManage, onChanged }) {
+function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
   const ALL_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
   const showToast = useToast()
   const [showAdd, setShowAdd] = useState(false)
@@ -1391,6 +1466,21 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const [vinculando, setVinculando] = useState(null)
+  const [newWorkHours, setNewWorkHours] = useState(null)
+
+  // 11/12 (bloque 3): editar las horas de un equipador ya existente — solo un socio.
+  const [editingHours, setEditingHours] = useState(null) // workerId
+  const [hoursDraft, setHoursDraft] = useState(null)
+  const [savingHours, setSavingHours] = useState(false)
+  const startEditHours = w => { setEditingHours(w.id); setHoursDraft(w.workHours || { modo: 'dias', dias: {} }) }
+  const saveHours = async workerId => {
+    setSavingHours(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { workHours: hoursDraft })
+      setEditingHours(null); setHoursDraft(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se han podido guardar las horas.') } finally { setSavingHours(false) }
+  }
 
   // 19/11 (Ramiro: "todos nos logueamos con nuestro email, ya sabes quién está editando") — la
   // propia persona vincula su fila de un clic, con el email de su sesión real; el servidor nunca
@@ -1425,8 +1515,11 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
     if (!name.trim()) { setError('Escribe un nombre'); return }
     setSaving(true); setError(null)
     try {
-      await api('POST', '/equipacion/workers', { name: name.trim(), workDays: days, blocksMin, blocksMax, isLead, eventual })
-      setName(''); setDays(['mon', 'tue', 'wed', 'thu', 'fri']); setBlocksMin(1); setBlocksMax(2); setIsLead(false); setEventual(false)
+      await api('POST', '/equipacion/workers', {
+        name: name.trim(), workDays: days, blocksMin, blocksMax, isLead, eventual,
+        ...(isSocio && newWorkHours ? { workHours: newWorkHours } : {}),
+      })
+      setName(''); setDays(['mon', 'tue', 'wed', 'thu', 'fri']); setBlocksMin(1); setBlocksMax(2); setIsLead(false); setEventual(false); setNewWorkHours(null)
       setShowAdd(false)
       onChanged()
     } catch (e) {
@@ -1456,6 +1549,19 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
           <li key={w.id} className="org__worker-row">
             <span className="org__worker-name">{w.name}{w.isLead ? ' · responsable' : ''}{w.eventual ? ' · eventual' : ''}</span>
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
+            <span className="org__worker-meta">{formatWorkHours(w.workHours)}</span>
+            {isSocio && (
+              <button className="org__link-btn" onClick={() => startEditHours(w)}>Editar horas</button>
+            )}
+            {editingHours === w.id && (
+              <div className="org__add-form">
+                <WorkHoursEditor value={hoursDraft} onChange={setHoursDraft} />
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => { setEditingHours(null); setHoursDraft(null) }} disabled={savingHours}>Cancelar</button>
+                  <button className="org__btn" onClick={() => saveHours(w.id)} disabled={savingHours}>{savingHours ? 'Guardando...' : 'Guardar horas'}</button>
+                </div>
+              </div>
+            )}
             {w.email ? (
               <>
                 <span className="org__worker-meta" title={w.email}>✓ vinculado</span>
@@ -1488,6 +1594,12 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
               ))}
             </div>
           </div>
+          {isSocio && (
+            <div className="org__add-row">
+              <label>Horas por semana (opcional — se puede poner luego con "Editar horas")</label>
+              <WorkHoursEditor value={newWorkHours || { modo: 'dias', dias: {} }} onChange={setNewWorkHours} />
+            </div>
+          )}
           <div className="org__add-row">
             <label>Bloques objetivo por semana (mín-máx)</label>
             <div className="org__blocks-range">
@@ -2154,6 +2266,7 @@ function MisTareasMovil({
   postponing, onPostpone, deletingTask, onDelete, editingTask, setEditingTask, onToggleDone,
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
+  isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -2172,6 +2285,23 @@ function MisTareasMovil({
             disabled={removingAssignmentId === a.id}
             onClick={() => onRemoveAssignment(a)}
           >{removingAssignmentId === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
+        )}
+        {isSocio && (
+          <button
+            type="button" className="org__link-btn"
+            onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}
+          >editar horas</button>
+        )}
+        {a.workHoursOverride && <p className="org__hint">horas cambiadas esta semana ({formatWorkHours(a.workHoursOverride)})</p>}
+        {editingHoursFor === a.id && (
+          <div className="org__add-form">
+            <WorkHoursEditor value={hoursForDraft} onChange={setHoursForDraft} />
+            <div className="org__add-actions">
+              <button className="org__btn org__btn--ghost" onClick={() => { setEditingHoursFor(null); setHoursForDraft(null) }}>Cancelar</button>
+              <button className="org__link-btn" onClick={() => saveAssignmentHours(a.id, null)}>usar las de siempre</button>
+              <button className="org__btn" onClick={() => saveAssignmentHours(a.id, hoursForDraft)}>Guardar horas de esta semana</button>
+            </div>
+          </div>
         )}
         {addingTaskFor === a.id && (
           <LooseTaskForm
@@ -2323,6 +2453,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
       name: t.name, description: t.description || '', periodicityWeeks: t.periodicityWeeks ?? 1,
       preferredDay: t.preferredDay || '', subzone: t.subzone ?? '', durationMin: t.durationMin ?? '',
       leadOnly: !!t.leadOnly, preferredWorkers: t.preferredWorkers || [], zonaId: t.zonaId ?? '',
+      tiempoAsignacionMin: t.tiempoAsignacionMin ?? 30, periodicidadModo: t.periodicidadModo || 'semanas',
     })
   }
   const save = async id => {
@@ -2345,7 +2476,12 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
         <>
           <span className="org__task-name">{t.name}</span>
           {t.description && <span className="org__task-params">{t.description}</span>}
-          <span className="org__task-params">cada {t.periodicityWeeks ?? 1} semana(s){t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}{t.durationMin ? ` · ${t.durationMin} min` : ''}{t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}</span>
+          <span className="org__task-params">
+            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
+            {t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}
+            {' · '}{t.tiempoAsignacionMin ?? 30} min por asignación{t.durationMin ? ` de ${t.durationMin} min totales` : ''}
+            {t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}
+          </span>
           {t.preferredWorkers?.length > 0 && (
             <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
           )}
@@ -2377,7 +2513,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           El sistema propone solo las tareas activas que tocan según su periodicidad. Si una tarea tiene
           "personas preferidas" puestas, se reparte entre ellas (la que menos lleve esta semana); si no,
           a quien más la haya hecho antes en esta app, o turno rotatorio sin historial.{' '}
-          {canManage ? 'Puedes crear tareas nuevas, editarlas o desactivarlas (nunca se borran, para no perder el histórico).' : 'Solo un profe, gestión o un socio pueden crear o editar tareas del catálogo.'}
+          {canManage ? 'Puedes crear tareas nuevas, editarlas o desactivarlas (nunca se borran, para no perder el histórico).' : 'Solo un socio puede crear o editar tareas del catálogo (tiempos, periodicidad, duración).'}
         </p>
         <ul className="org__task-list">
           {types.filter(t => t.active !== false && !t.id?.startsWith('comp_')).map(renderTipo)}
@@ -2454,8 +2590,16 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
       <div className="org__add-row"><label>Nombre</label><input type="text" value={form.name} onChange={e => set('name', e.target.value)} /></div>
       <div className="org__add-row"><label>Descripción / instrucciones</label><textarea value={form.description} onChange={e => set('description', e.target.value)} /></div>
       <div className="org__add-row"><label>Periodicidad</label>
-        <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s)</span>
+        <select value={form.periodicidadModo || 'semanas'} onChange={e => set('periodicidadModo', e.target.value)}>
+          <option value="semanas">Cada N semanas</option>
+          <option value="compe">Semana de compe y la siguiente</option>
+        </select>
       </div>
+      {(form.periodicidadModo || 'semanas') === 'semanas' && (
+        <div className="org__add-row"><label>Cada cuántas semanas</label>
+          <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s)</span>
+        </div>
+      )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
           <option value="">Cualquiera</option>
@@ -2477,7 +2621,14 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
           {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
         </select>
       </div>
-      <div className="org__add-row"><label>Duración estimada (min)</label><input type="number" min="0" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} /></div>
+      {/* 11/12 (bloque 1, "tiempos, horas por equipador..."): tiempo por asignación (siempre, en
+          pasos de 15) y duración total para completarla (vacío = cabe en una sola asignación). */}
+      <div className="org__add-row"><label>Tiempo por asignación (min)</label>
+        <input type="number" min="15" step="15" value={form.tiempoAsignacionMin ?? 30} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
+      </div>
+      <div className="org__add-row"><label>Duración total para completarla (min, opcional)</label>
+        <input type="number" min="0" step="15" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
+      </div>
       {workers?.length > 0 && (
         <div className="org__add-row org__add-row--holdsets">
           <label>Personas preferidas (vacío = reparto automático de siempre)</label>
@@ -2505,7 +2656,10 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
 }
 
 function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
-  const [form, setForm] = useState({ name: '', description: '', periodicityWeeks: 1, preferredDay: '', subzone: '', durationMin: '', leadOnly: false, zonaId: '' })
+  const [form, setForm] = useState({
+    name: '', description: '', periodicityWeeks: 1, periodicidadModo: 'semanas', preferredDay: '', subzone: '',
+    durationMin: '', tiempoAsignacionMin: 30, leadOnly: false, zonaId: '',
+  })
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
@@ -2522,8 +2676,16 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
       <div className="org__add-row"><label>Nombre</label><input type="text" value={form.name} onChange={e => set('name', e.target.value)} /></div>
       <div className="org__add-row"><label>Descripción / instrucciones</label><textarea value={form.description} onChange={e => set('description', e.target.value)} /></div>
       <div className="org__add-row"><label>Periodicidad</label>
-        <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s) (o deja «sola una vez» marcando la tarea a mano, sin pedirla aquí)</span>
+        <select value={form.periodicidadModo || 'semanas'} onChange={e => set('periodicidadModo', e.target.value)}>
+          <option value="semanas">Cada N semanas</option>
+          <option value="compe">Semana de compe y la siguiente</option>
+        </select>
       </div>
+      {(form.periodicidadModo || 'semanas') === 'semanas' && (
+        <div className="org__add-row"><label>Cada cuántas semanas</label>
+          <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s) (o deja «sola una vez» marcando la tarea a mano, sin pedirla aquí)</span>
+        </div>
+      )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
           <option value="">Cualquiera</option>
@@ -2542,7 +2704,12 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
           {(zonas || []).map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
         </select>
       </div>
-      <div className="org__add-row"><label>Duración estimada (min)</label><input type="number" min="0" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} /></div>
+      <div className="org__add-row"><label>Tiempo por asignación (min)</label>
+        <input type="number" min="15" step="15" value={form.tiempoAsignacionMin} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
+      </div>
+      <div className="org__add-row"><label>Duración total para completarla (min, opcional)</label>
+        <input type="number" min="0" step="15" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
+      </div>
       <label className="org__add-row org__add-row--check">
         <input type="checkbox" checked={form.leadOnly} onChange={e => set('leadOnly', e.target.checked)} />
         <span>Siempre al responsable (él la reparte)</span>

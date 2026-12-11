@@ -1610,6 +1610,12 @@ add_action('rest_api_init', function() {
     // 23/11 15:53 (Ramiro): Eva (gestión) tiene que poder cambiar lo mismo que Álvaro o un socio
     // en la compe — progreso_equip_puede_todo_compe() añade el rol gestion sin tocar lo de arriba.
     $equip_jefe_perm = function() { return progreso_equip_puede_todo_compe(); };
+    // 11/12 (Ramiro, "tiempos, horas por equipador..."): los tipos de tarea (tiempos,
+    // periodicidad, duración) y las horas/días de cada equipador pasan a ser SOLO de un socio
+    // — ni Álvaro ni gestión, que hasta ahora entraban por $equip_perm/$equip_jefe_perm. No
+    // basta con ocultar el botón: el backend tiene que devolver 403 también si llega directo a
+    // la API, igual que ya se exige para email/responsable en progreso_equip_update_worker().
+    $equip_socio_perm = function() { return blokes_es_socio(); };
 
     register_rest_route('progreso/v1', '/equipacion/config', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_config', 'permission_callback' => $equip_perm,
@@ -1618,13 +1624,13 @@ add_action('rest_api_init', function() {
         'methods' => 'GET', 'callback' => 'progreso_equip_get_all_task_types', 'permission_callback' => $equip_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/task-types', array(
-        'methods' => 'POST', 'callback' => 'progreso_equip_create_task_type', 'permission_callback' => $equip_perm,
+        'methods' => 'POST', 'callback' => 'progreso_equip_create_task_type', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/task-types/(?P<id>[a-z0-9_-]+)', array(
-        'methods' => 'PUT', 'callback' => 'progreso_equip_update_task_type', 'permission_callback' => $equip_perm,
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_task_type', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/task-types/(?P<id>[a-z0-9_-]+)', array(
-        'methods' => 'DELETE', 'callback' => 'progreso_equip_deactivate_task_type', 'permission_callback' => $equip_perm,
+        'methods' => 'DELETE', 'callback' => 'progreso_equip_deactivate_task_type', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/tasks', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_create_loose_task', 'permission_callback' => $equip_jefe_perm,
@@ -22157,7 +22163,12 @@ function progreso_equip_task_type_fila($r) {
         'periodicityWeeks' => intval($r['periodicity_weeks']),
         'preferredDay' => $r['preferred_day'] ?: null,
         'subzone' => $r['subzone'] !== null ? intval($r['subzone']) : null,
+        // 11/12 (bloque 1): duration_min pasa a significar "duración total para completarla"
+        // (null = cabe en una sola asignación, como hasta ahora); tiempoAsignacionMin es el
+        // trozo que se da cada vez que se asigna (siempre tiene valor, 30 por defecto).
         'durationMin' => $r['duration_min'] !== null ? intval($r['duration_min']) : null,
+        'tiempoAsignacionMin' => intval($r['tiempo_asignacion_min'] ?: 30),
+        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe'), true) ? $r['periodicidad_modo'] : 'semanas',
         // 5/12 (Ramiro): zona de la rotación semanal a la que está atado este tipo (null =
         // cualquiera) — distinto de subzone (1-8 dentro de una semana ya asignada).
         'zonaId' => isset($r['zona_id']) && $r['zona_id'] !== null ? intval($r['zona_id']) : null,
@@ -22197,6 +22208,10 @@ function progreso_equip_create_task_type($request) {
     $subzone = $request->get_param('subzone');
     $duration = $request->get_param('durationMin');
     $zona_id = $request->get_param('zonaId');
+    // 11/12 (bloque 1): tiempo por asignación, en pasos de 15 min (mínimo 15) — y periodicidad
+    // "semana de compe y la siguiente" como alternativa a cada N semanas.
+    $tiempo_asignacion = max(15, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 15) * 15);
+    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe'), true) ? $request->get_param('periodicidadModo') : 'semanas';
     $insertado = $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
@@ -22207,7 +22222,8 @@ function progreso_equip_create_task_type($request) {
         'duration_min' => ($duration !== null && $duration !== '') ? intval($duration) : null,
         'zona_id' => ($zona_id !== null && $zona_id !== '') ? intval($zona_id) : null,
         'recurring' => 1, 'active' => 1, 'sort_order' => $max_sort + 1,
-    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d'));
+        'tiempo_asignacion_min' => $tiempo_asignacion, 'periodicidad_modo' => $periodicidad_modo,
+    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d', '%d', '%s'));
     if ($insertado === false) {
         return new WP_Error('db_error', 'No se ha podido crear el tipo: ' . $wpdb->last_error, array('status' => 500));
     }
@@ -22236,6 +22252,15 @@ function progreso_equip_update_task_type($request) {
     if ($request->get_param('zonaId') !== null) {
         $zi = $request->get_param('zonaId');
         $upd['zona_id'] = ($zi === '' ? null : intval($zi)); $fmt[] = '%d';
+    }
+    if ($request->get_param('tiempoAsignacionMin') !== null) {
+        $upd['tiempo_asignacion_min'] = max(15, (int) round(intval($request->get_param('tiempoAsignacionMin')) / 15) * 15);
+        $fmt[] = '%d';
+    }
+    if ($request->get_param('periodicidadModo') !== null) {
+        $pm = $request->get_param('periodicidadModo');
+        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe'), true) ? $pm : 'semanas';
+        $fmt[] = '%s';
     }
     if ($request->get_param('leadOnly') !== null) { $upd['lead_only'] = $request->get_param('leadOnly') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('preferredWorkers') !== null) {
@@ -22586,7 +22611,19 @@ function progreso_equip_ensure_tables() {
     // columna activa, pero sigue intacta para Ver histórico. Las semanas nuevas (automáticas y
     // «Crear semana») dejan de meter a todo el que está active=1, y copian en su lugar quién
     // sigue con removed_at NULL en la semana anterior.
-    $version = '25';
+    // v26 (11/12, Ramiro — "tiempos, horas por equipador..."), fase 1 (solo base de datos y
+    // permisos, sin apilado todavía): workers.work_hours y assignments.work_hours_override —
+    // JSON {"modo":"dias","dias":{"tue":120,"thu":120}} o {"modo":"total","minutos":240} (Edu,
+    // sin separadores de día). Sustituye a work_days como fuente de horas/días; work_days se
+    // queda tal cual por ahora (lo sigue usando el reparto automático de siempre hasta que la
+    // fase de apilado por día lo reemplace de verdad). task_types.tiempo_asignacion_min (30 por
+    // defecto, el trozo que se da en cada asignación) y periodicidad_modo ('semanas', como
+    // hasta ahora, o 'compe' — la semana de la próxima competición real y la siguiente a ella,
+    // ver progreso_equip_semana_toca_tipo_compe()); duration_min (ya existía) pasa a significar
+    // "duración total para completarla" (null = cabe en una sola asignación). Editar estos tres
+    // sitios (tipos de tarea, horas de un equipador, horas de una semana concreta) pasa a ser
+    // solo de un socio — ni Álvaro ni gestión.
+    $version = '26';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22601,6 +22638,7 @@ function progreso_equip_ensure_tables() {
         is_lead    tinyint(1)          NOT NULL DEFAULT 0,
         active     tinyint(1)          NOT NULL DEFAULT 1,
         eventual   tinyint(1)          NOT NULL DEFAULT 0,
+        work_hours text                NULL,
         PRIMARY KEY (id)
     ) {$charset};");
 
@@ -22648,6 +22686,7 @@ function progreso_equip_ensure_tables() {
         work_days  varchar(50)         NOT NULL DEFAULT '',
         status     varchar(20)         NOT NULL DEFAULT 'pendiente',
         removed_at datetime            NULL,
+        work_hours_override text       NULL,
         PRIMARY KEY (id),
         KEY week_id (week_id),
         KEY worker_id (worker_id)
@@ -22841,6 +22880,8 @@ function progreso_equip_ensure_tables() {
         sort_order        tinyint(3)   NOT NULL DEFAULT 0,
         preferred_workers varchar(100) NOT NULL DEFAULT '',
         zona_id           tinyint(3)   NULL,
+        tiempo_asignacion_min smallint(5) NOT NULL DEFAULT 30,
+        periodicidad_modo varchar(10) NOT NULL DEFAULT 'semanas',
         PRIMARY KEY (id)
     ) {$charset};");
 
@@ -23298,6 +23339,36 @@ function progreso_equip_seed_if_empty() {
     }
 }
 
+// Horas/días de un equipador (bloque 3, Ramiro 11/12 — "tiempos, horas por equipador..."):
+// {"modo":"dias","dias":{"tue":120,"thu":120}} o {"modo":"total","minutos":240} (sin
+// separadores de día, p. ej. Edu). Minutos siempre en pasos de 15. Devuelve null si $raw no
+// tiene una forma válida — el llamador debe entonces no tocar la columna.
+function progreso_equip_sanear_work_hours($raw) {
+    if (!is_array($raw)) return null;
+    $modo = isset($raw['modo']) ? sanitize_key((string) $raw['modo']) : '';
+    $redondear = function($min) { return max(0, (int) round(intval($min) / 15) * 15); };
+    if ($modo === 'total') {
+        return wp_json_encode(array('modo' => 'total', 'minutos' => $redondear($raw['minutos'] ?? 0)));
+    }
+    if ($modo === 'dias' && is_array($raw['dias'] ?? null)) {
+        $dias_validos = array('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun');
+        $dias = array();
+        foreach ($raw['dias'] as $d => $min) {
+            $d = sanitize_key((string) $d);
+            if (!in_array($d, $dias_validos, true)) continue;
+            $m = $redondear($min);
+            if ($m > 0) $dias[$d] = $m;
+        }
+        return wp_json_encode(array('modo' => 'dias', 'dias' => $dias));
+    }
+    return null;
+}
+function progreso_equip_decodificar_work_hours($json) {
+    if (!$json) return null;
+    $v = json_decode($json, true);
+    return is_array($v) ? $v : null;
+}
+
 function progreso_equip_get_workers() {
     global $wpdb;
     progreso_equip_ensure_tables();
@@ -23308,6 +23379,7 @@ function progreso_equip_get_workers() {
             'workDays' => array_values(array_filter(explode(',', $r['work_days']))),
             'blocksMin' => intval($r['blocks_min']), 'blocksMax' => intval($r['blocks_max']),
             'isLead' => (bool) $r['is_lead'], 'active' => (bool) $r['active'], 'eventual' => (bool) $r['eventual'],
+            'workHours' => progreso_equip_decodificar_work_hours($r['work_hours'] ?? null),
         );
     }, $rows)));
 }
@@ -23317,8 +23389,14 @@ function progreso_equip_create_worker($request) {
     progreso_equip_ensure_tables();
     $name = trim((string) $request->get_param('name'));
     if ($name === '') return new WP_Error('invalid_data', 'Falta el nombre.', array('status' => 400));
+    // 11/12: las horas (workHours) son solo de un socio — el resto de este formulario (nombre,
+    // días "de siempre" work_days, bloques objetivo) sigue abierto a $equip_perm, como ya era.
+    if ($request->get_param('workHours') !== null && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas de un equipador solo las edita un socio.', array('status' => 403));
+    }
     $work_days = $request->get_param('workDays');
     $work_days = is_array($work_days) ? implode(',', array_map('sanitize_text_field', $work_days)) : '';
+    $work_hours = progreso_equip_sanear_work_hours($request->get_param('workHours'));
     $wpdb->insert(progreso_equip_table('workers'), array(
         'name'       => sanitize_text_field($name),
         'email'      => sanitize_email((string) $request->get_param('email')),
@@ -23328,7 +23406,8 @@ function progreso_equip_create_worker($request) {
         'is_lead'    => $request->get_param('isLead') ? 1 : 0,
         'active'     => 1,
         'eventual'   => $request->get_param('eventual') ? 1 : 0,
-    ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d'));
+        'work_hours' => $work_hours,
+    ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d', '%s'));
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
@@ -23341,6 +23420,10 @@ function progreso_equip_update_worker($request) {
     // escribir su propio email aquí y marcarse is_lead=1 para autonombrarse jefe.
     if (($request->get_param('email') !== null || $request->get_param('isLead') !== null) && !progreso_equip_puede_todo_compe()) {
         return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede cambiar el email o el responsable de un trabajador.', array('status' => 403));
+    }
+    // 11/12: igual que al crear — las horas son solo de un socio.
+    if ($request->get_param('workHours') !== null && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas de un equipador solo las edita un socio.', array('status' => 403));
     }
     $upd = array(); $fmt = array();
     if ($request->get_param('name') !== null)  { $upd['name']  = sanitize_text_field($request->get_param('name'));  $fmt[] = '%s'; }
@@ -23355,6 +23438,10 @@ function progreso_equip_update_worker($request) {
     if ($request->get_param('isLead') !== null)    { $upd['is_lead']    = $request->get_param('isLead') ? 1 : 0;    $fmt[] = '%d'; }
     if ($request->get_param('active') !== null)    { $upd['active']     = $request->get_param('active') ? 1 : 0;    $fmt[] = '%d'; }
     if ($request->get_param('eventual') !== null)  { $upd['eventual']   = $request->get_param('eventual') ? 1 : 0;  $fmt[] = '%d'; }
+    if ($request->get_param('workHours') !== null) {
+        $wh = progreso_equip_sanear_work_hours($request->get_param('workHours'));
+        if ($wh !== null) { $upd['work_hours'] = $wh; $fmt[] = '%s'; }
+    }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('workers'), $upd, array('id' => $id), $fmt, array('%d'));
     return rest_ensure_response(array('success' => true));
@@ -23672,6 +23759,23 @@ function progreso_equip_semana_es_de_compe($start_date) {
     return false;
 }
 
+// Periodicidad "semana de compe y la siguiente" (bloque 1, Ramiro 11/12) — distinto de
+// progreso_equip_semana_es_de_compe() de arriba (esa es para saltar la rotación de zonas y
+// también cuenta la precompe; esta es solo para saber si toca un tipo de tarea: la semana en
+// la que cae comp_date, o la semana justo después).
+function progreso_equip_semana_toca_tipo_compe($start_date) {
+    global $wpdb;
+    $fin = date('Y-m-d', strtotime($start_date) + 6 * 86400);
+    $semana_anterior_lunes = date('Y-m-d', strtotime($start_date) - 7 * 86400);
+    $semana_anterior_fin = date('Y-m-d', strtotime($start_date) - 86400);
+    $comps = $wpdb->get_col("SELECT comp_date FROM " . progreso_equip_table('competitions') . " WHERE is_test = 0");
+    foreach ($comps as $comp_date) {
+        if ($comp_date >= $start_date && $comp_date <= $fin) return true;
+        if ($comp_date >= $semana_anterior_lunes && $comp_date <= $semana_anterior_fin) return true;
+    }
+    return false;
+}
+
 function progreso_equip_zona_arranque() {
     $v = get_option('blokes_equip_zona_arranque');
     return (is_array($v) && !empty($v['zonaId']) && !empty($v['weekStart'])) ? $v : null;
@@ -23983,6 +24087,14 @@ function progreso_equip_create_week($request) {
         // afecta a lo que ya viene arrastrado (eso sigue cubriendo su semana da igual la zona).
         if ($type['zonaId'] !== null && $type['zonaId'] !== $zona_sugerida_id) continue;
         if (isset($rolled_type_ids[$type['id']])) continue;
+        // 11/12 (bloque 1): periodicidad "semana de compe y la siguiente" — distinta de "cada N
+        // semanas", usa la fecha de la próxima/última compe en vez de cuándo se hizo por última
+        // vez. No es de dónde parte lo de más abajo (progreso_equip_semana_toca_tipo_compe()
+        // decide por sí sola).
+        if (($type['periodicidadModo'] ?? 'semanas') === 'compe') {
+            if (progreso_equip_semana_toca_tipo_compe($start_date)) $due_types[] = $type;
+            continue;
+        }
         $weeks_n = max(1, intval($type['periodicityWeeks']));
         if ($weeks_n <= 1) { $due_types[] = $type; continue; }
         $last = $wpdb->get_var($wpdb->prepare(
@@ -24208,6 +24320,7 @@ function progreso_equip_get_week_detail($request) {
             'subzones' => array_values(array_filter(array_map('intval', explode(',', $a['subzones'])))),
             'blocksMin' => intval($a['blocks_min']), 'blocksMax' => intval($a['blocks_max']), 'status' => $a['status'],
             'workDays' => array_values(array_filter(explode(',', $a['work_days']))),
+            'workHoursOverride' => progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null),
             'tasks' => $tasks_by_assignment[$id] ?? array(), 'blocks' => $blocks_by_assignment[$id] ?? array(),
             'blokesRealesCreados' => intval($reales_por_assignment[$id] ?? 0),
         );
@@ -24244,6 +24357,15 @@ function progreso_equip_update_assignment($request) {
     }
     if ($request->get_param('blocksMin') !== null) { $upd['blocks_min'] = intval($request->get_param('blocksMin')); $fmt[] = '%d'; }
     if ($request->get_param('blocksMax') !== null) { $upd['blocks_max'] = intval($request->get_param('blocksMax')); $fmt[] = '%d'; }
+    // 11/12 (bloque 3, "Editar días" de una semana concreta pasa a poder tocar también las
+    // horas): solo un socio, igual que las horas "de siempre" del equipador. null (campo
+    // presente pero vacío) borra el override — vuelve a usar las horas del equipador.
+    if ($request->get_param('workHoursOverride') !== null) {
+        if (!blokes_es_socio()) return new WP_Error('forbidden', 'Las horas de una semana solo las edita un socio.', array('status' => 403));
+        $who = $request->get_param('workHoursOverride');
+        $upd['work_hours_override'] = ($who === '' || $who === false) ? null : progreso_equip_sanear_work_hours($who);
+        $fmt[] = '%s';
+    }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('assignments'), $upd, array('id' => $id), $fmt, array('%d'));
     return rest_ensure_response(array('success' => true));
