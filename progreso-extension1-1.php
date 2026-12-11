@@ -26466,17 +26466,23 @@ function progreso_compe_apuntar_resultado_organizacion($request) {
 }
 
 // GET /progreso/v1/compe/organizacion/completados-hoy-no-compe?competitionId=X&participanteId=Y
-// (10/12, caso Andrés García Seijas) — al revés que el caso Chazarra: completó bloques de esta
-// compe HOY en su Colección normal (zona personal, fuera del flujo de compe), pero eso no
-// apunta ningún resultado en comp_resultados. Compara, para los bloques de esta compe con bloke
-// vinculado, su _blokes_completion_log de hoy contra lo que ya tiene en comp_resultados, y
-// devuelve solo los que le faltan — para apuntarlos después con
-// /compe/organizacion/apuntar-resultado sin tener que adivinar cuáles son. Solo 'user' (con
-// cuenta) — un 'placeholder'/'rapido' no tiene Colección personal donde buscar. Solo lectura.
+// [&rango=hoy|cualquier_dia] (10/12, caso Andrés García Seijas) — al revés que el caso Chazarra:
+// completó bloques de esta compe en su Colección normal (zona personal, fuera del flujo de
+// compe), pero eso no apunta ningún resultado en comp_resultados. Compara, para los bloques de
+// esta compe con bloke vinculado, su _blokes_completion_log contra lo que ya tiene en
+// comp_resultados, y devuelve solo los que le faltan — para apuntarlos después con
+// /compe/organizacion/apuntar-resultado sin tener que adivinar cuáles son. `rango` (10/12,
+// Ramiro: "puede que completara los bloques otro día, no ayer") por defecto 'hoy'; con
+// 'cualquier_dia' no filtra por fecha — puede devolver bloques completados hace tiempo que
+// nunca llegaron a apuntarse en la compe, con la fecha de cada uno para poder juzgarlo. Solo
+// 'user' (con cuenta) — un 'placeholder'/'rapido' no tiene Colección personal donde buscar.
+// Solo lectura.
 function progreso_compe_organizacion_completados_hoy_no_compe($request) {
     global $wpdb;
     $competition_id = intval($request->get_param('competitionId'));
     $participante_id = intval($request->get_param('participanteId'));
+    $rango = sanitize_key((string) $request->get_param('rango'));
+    if (!in_array($rango, array('hoy', 'cualquier_dia'), true)) $rango = 'hoy';
     if (!$competition_id || !$participante_id) {
         return new WP_Error('bad_request', 'Faltan competitionId o participanteId.', array('status' => 400));
     }
@@ -26499,21 +26505,23 @@ function progreso_compe_organizacion_completados_hoy_no_compe($request) {
     if (!is_array($log)) $log = array();
 
     $hoy = current_time('Y-m-d');
-    $completados_hoy = array();
+    $completados = array(); // post_id => fecha (Y-m-d) de su completado más reciente
     foreach ($log as $entrada) {
         $post_id = intval($entrada['postId'] ?? 0);
         $ts = (string) ($entrada['timestamp'] ?? '');
-        if (!$post_id || substr($ts, 0, 10) !== $hoy) continue;
-        $completados_hoy[$post_id] = true;
+        if (!$post_id || !$ts) continue;
+        $fecha = substr($ts, 0, 10);
+        if ($rango === 'hoy' && $fecha !== $hoy) continue;
+        if (!isset($completados[$post_id]) || $fecha > $completados[$post_id]) $completados[$post_id] = $fecha;
     }
 
     $data = array();
     foreach ($blocks as $b) {
         $post_id = intval($b['bloke_post_id']);
         $comp_block_id = intval($b['id']);
-        if (!isset($completados_hoy[$post_id])) continue;
+        if (!isset($completados[$post_id])) continue;
         if (in_array($comp_block_id, $ya_tiene, true)) continue;
-        $data[] = array('compBlockId' => $comp_block_id, 'number' => intval($b['number']));
+        $data[] = array('compBlockId' => $comp_block_id, 'number' => intval($b['number']), 'fecha' => $completados[$post_id]);
     }
     usort($data, function($a, $b) { return $a['number'] - $b['number']; });
 

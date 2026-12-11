@@ -3269,19 +3269,22 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
   const [apCategoria, setApCategoria] = useState('')
   const [apEnviando, setApEnviando] = useState(false)
   const [apResumen, setApResumen] = useState(null) // [{numero, ok, mensaje}]
-  // 10/12 (Ramiro, caso Andrés García Seijas: completó bloques HOY en su Colección normal, pero
-  // no contó para la compe) — al elegir la persona, si tiene cuenta, se mira qué bloques de esta
-  // compe completó hoy y todavía no tiene apuntados, para no tener que adivinarlos a mano.
+  // 10/12 (Ramiro, caso Andrés García Seijas: completó bloques en su Colección normal, pero no
+  // contó para la compe) — al elegir la persona, si tiene cuenta, se mira qué bloques de esta
+  // compe completó y todavía no tiene apuntados, para no tener que adivinarlos a mano. Selector
+  // "hoy / cualquier día" (Ramiro: "puede que completara los bloques otro día, no ayer") para
+  // cubrir también el caso de hace más tiempo.
   const [apSugeridosHoy, setApSugeridosHoy] = useState(null)
+  const [apRangoSugeridos, setApRangoSugeridos] = useState('hoy')
 
   useEffect(() => {
     if (!apPersona || apPersona.tipo !== 'user') { setApSugeridosHoy(null); return }
     let cancelado = false
-    api('GET', `/compe/organizacion/completados-hoy-no-compe?competitionId=${compId}&participanteId=${apPersona.id}`)
+    api('GET', `/compe/organizacion/completados-hoy-no-compe?competitionId=${compId}&participanteId=${apPersona.id}&rango=${apRangoSugeridos}`)
       .then(r => { if (!cancelado) setApSugeridosHoy(r.data || []) })
       .catch(() => { if (!cancelado) setApSugeridosHoy([]) })
     return () => { cancelado = true }
-  }, [apPersona, compId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [apPersona, compId, apRangoSugeridos]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const apMarcarSugeridos = () => {
     if (!apSugeridosHoy || apSugeridosHoy.length === 0) return
@@ -3310,7 +3313,7 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
   }
   const apReset = () => {
     setApPersona(null); setApQuery(''); setApResultadosBusqueda(null); setApBloques(new Set())
-    setApResultado('top'); setApCategoria(''); setApResumen(null); setApSugeridosHoy(null)
+    setApResultado('top'); setApCategoria(''); setApResumen(null); setApSugeridosHoy(null); setApRangoSugeridos('hoy')
   }
   const apEnviar = async () => {
     if (!apPersona || apBloques.size === 0) return
@@ -3414,11 +3417,20 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
           ) : (
             <>
               <p><strong>{apPersona.nombre}</strong> <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apReset}>Cambiar</button></p>
-              {apSugeridosHoy === null && <p className="org__hint">Mirando qué completó hoy en su Colección…</p>}
+              <p className="org__hint" style={{ margin: '4px 0' }}>
+                Completados en:{' '}
+                <label style={{ marginRight: 10 }}>
+                  <input type="radio" name="apRangoSugeridos" checked={apRangoSugeridos === 'hoy'} onChange={() => setApRangoSugeridos('hoy')} /> Hoy
+                </label>
+                <label>
+                  <input type="radio" name="apRangoSugeridos" checked={apRangoSugeridos === 'cualquier_dia'} onChange={() => setApRangoSugeridos('cualquier_dia')} /> Cualquier día
+                </label>
+              </p>
+              {apSugeridosHoy === null && <p className="org__hint">Mirando qué completó en su Colección…</p>}
               {apSugeridosHoy && apSugeridosHoy.length > 0 && (
                 <p className="org__hint" style={{ background: 'rgba(255,200,0,0.15)', padding: '6px 10px', borderRadius: 6 }}>
-                  Hoy completó en su Colección y todavía no cuenta para esta compe: bloque{apSugeridosHoy.length > 1 ? 's' : ''}{' '}
-                  {apSugeridosHoy.map(s => `#${s.number}`).join(', ')}.{' '}
+                  Completó en su Colección y todavía no cuenta para esta compe: bloque{apSugeridosHoy.length > 1 ? 's' : ''}{' '}
+                  {apSugeridosHoy.map(s => `#${s.number}${apRangoSugeridos === 'cualquier_dia' ? ` (${s.fecha})` : ''}`).join(', ')}.{' '}
                   <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apMarcarSugeridos}>
                     Marcar como Top
                   </button>
