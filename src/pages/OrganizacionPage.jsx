@@ -687,7 +687,10 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // 23/11 06:40, punto 2/5: mismo selector de equipadores (y mismo localStorage) que el plan de
   // la compe — oculta columnas enteras del tablero, nunca tareas sueltas dentro de una visible.
   const myName = useMemo(() => workerById[workerId]?.name || null, [workerById, workerId])
-  const nombresEquipo = useMemo(() => (workers || []).filter(w => w.active).map(w => w.name).sort(), [workers])
+  // 11/12: los chips de "Semana" solo deben salir con quien tiene columna en ESTA semana (no
+  // con todos los activos del club) — si no, aparecen gente que no está en el tablero (Javi,
+  // Sigurd, Álvaro V...). El plan de la compe tiene su propio cálculo aparte y no se toca.
+  const nombresEquipo = useMemo(() => (detail?.assignments || []).map(a => a.workerName).sort(), [detail])
   const filtroEquip = useFiltroEquipadores(nombresEquipo, myName)
   const boardRef = useRef(null)
 
