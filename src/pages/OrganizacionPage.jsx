@@ -1854,6 +1854,11 @@ function TaskTile({
   // de que venía de antes (cowork, 11/11 05:40: en rojo a todo volumen parecía que Álvaro lo
   // lleva todo atrasado en la demo). El aviso llamativo solo es para lo que SIGUE sin hacer.
   const isRetrasada = task.status === 'retrasada' && !task.done
+  // 11/12 (Ramiro, comprobado en vivo): arrastrada automáticamente y aún sin hacer — el badge
+  // discreto "viene del..." ya avisa, pero sin ningún rastro visual aparte pasaba desapercibida.
+  // Solo borde (sin fondo, sin badge nuevo); si ya es --retrasada (movedAway) o --missed, esos
+  // ya tienen su propio tratamiento y esta no debe pisarlo.
+  const arrastradaSinHacer = !task.done && !movedAway && task.postponedCount > 0
   // Ramiro 12/11 11:35: mover a la semana siguiente, editar o quitar es solo de Álvaro o un
   // socio — antes estos tres no comprobaban ningún permiso (canPostpone) o usaban el `canEdit`
   // amplio (profesor/gestión/socio), así que Ana/Edu/Sara también los veían.
@@ -1886,7 +1891,7 @@ function TaskTile({
 
   return (
     <div
-      className={`org__tile${task.done ? ' org__tile--done' : ''}${isMissed ? ' org__tile--missed' : ''}${isRetrasada ? ' org__tile--retrasada' : ''}${dragging ? ' org__tile--dragging' : ''}`}
+      className={`org__tile${task.done ? ' org__tile--done' : ''}${isMissed ? ' org__tile--missed' : ''}${isRetrasada ? ' org__tile--retrasada' : ''}${arrastradaSinHacer ? ' org__tile--arrastrada' : ''}${dragging ? ' org__tile--dragging' : ''}`}
       onPointerDown={onPointerDown}
     >
       <label className="org__tile-check" onPointerDown={e => e.stopPropagation()}>
@@ -1983,11 +1988,16 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 // táctil al arrastre del escritorio — mismo reassignTask() de siempre, solo cambia cómo se elige
 // a quién.
 function TaskLineaMovil({
-  task, typeName, isMissed, isRetrasada, canManage, canPostpone, postponing, deleting,
+  task, typeName, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const rastro = rastroTarea(task)
+  // 11/12: el borde de "retrasada" (amarillo) es solo para movedAway, igual que en el
+  // tablero de escritorio — el isRetrasada que llega de tareaEsRetrasada() es más amplio
+  // (incluye postponedCount y días pasados) y es para ordenar/contar, no para este borde.
+  const retrasadaMovida = movedAway && !task.done
+  const arrastradaSinHacer = !task.done && !movedAway && task.postponedCount > 0
   let badge = null, badgeDiscreto = false
   if (task.status === 'descartada') {
     badge = 'cerrada (no se hizo)'
@@ -2002,7 +2012,7 @@ function TaskLineaMovil({
     badge = 'FALTÓ'
   }
   return (
-    <div className={`org__tm-linea${task.done ? ' org__tm-linea--done' : ''}${isRetrasada ? ' org__tm-linea--retrasada' : ''}`}>
+    <div className={`org__tm-linea${task.done ? ' org__tm-linea--done' : ''}${retrasadaMovida ? ' org__tm-linea--retrasada' : ''}${arrastradaSinHacer ? ' org__tm-linea--arrastrada' : ''}`}>
       <label className="org__tm-check">
         <input type="checkbox" checked={task.done} onChange={e => onToggleDone(task.id, e.target.checked)} />
       </label>
@@ -2107,7 +2117,6 @@ function MisTareasMovil({
             task={t}
             typeName={taskLabel(t, taskTypeById)}
             isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-            isRetrasada={tareaEsRetrasada(t, todayS)}
             canManage={canManage}
             canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
             postponing={postponing === t.id}

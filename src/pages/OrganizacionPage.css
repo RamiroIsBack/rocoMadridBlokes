@@ -677,6 +677,9 @@
 .org__tile--done { opacity: 0.55; }
 .org__tile--missed { border-color: #ef4444; background: #fef2f2; }
 .org__tile--retrasada { border-color: #c8961e; background: #fdf0d8; }
+/* 11/12: arrastrada automáticamente y aún sin hacer — solo un aviso discreto de borde, sin
+   fondo ni badge nuevo (el badge "viene del..." ya existe); nada que ver con --missed/--retrasada. */
+.org__tile--arrastrada { border-color: rgba(239, 68, 68, 0.5); }
 .org__tile--dragging { opacity: 0.3; }
 .org__tile-check { display: flex; align-items: center; padding-top: 1px; cursor: pointer; }
 .org__tile-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
@@ -781,6 +784,7 @@
 }
 .org__tm-linea--done { opacity: 0.55; }
 .org__tm-linea--retrasada { border-color: #c8961e; background: #fdf0d8; }
+.org__tm-linea--arrastrada { border-color: rgba(239, 68, 68, 0.5); }
 .org__tm-check { display: flex; align-items: center; cursor: pointer; flex: 0 0 auto; }
 .org__tm-check input { width: 20px; height: 20px; }
 .org__tm-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; cursor: pointer; }
