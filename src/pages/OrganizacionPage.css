@@ -649,7 +649,8 @@
   border-color: #c8961e;
   background: rgba(200, 150, 30, 0.16);
 }
-.org__board-col-title { font-weight: 700; color: var(--color-text-primary); margin: 0 0 2px; font-size: 0.95rem; }
+.org__board-col-title { font-weight: 700; color: var(--color-text-primary); margin: 0 0 2px; font-size: 0.95rem; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.org__board-col-quitar { font-weight: 400; font-size: 0.68rem; white-space: nowrap; }
 .org__board-col-meta { font-size: 0.72rem; color: var(--color-text-secondary); margin: 0 0 10px; }
 .org__board-day { margin-bottom: 10px; }
 .org__board-day-label {

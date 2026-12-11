@@ -771,6 +771,36 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
     await openWeek(detail.id)
   }
 
+  // "Quitar de la semana" (Ramiro 11/12): no borra nada — las tareas sin hacer pasan al
+  // responsable (o a quien quede, lo decide el backend), las hechas y los bloques se quedan en
+  // el histórico. Si no vuelve a hacer falta, no aparece sola en las próximas semanas (antes
+  // progreso_equip_autocrear_semanas() metía a todo el activo, así que volvía igual).
+  const [removingAssignment, setRemovingAssignment] = useState(null)
+  const removeAssignment = async a => {
+    const sinHacer = a.tasks.filter(t => !t.done && t.status !== 'retrasada' && t.status !== 'descartada').length
+    let msg = `¿Quitar a ${a.workerName} de esta semana?`
+    if (sinHacer > 0) msg += ` Tiene ${sinHacer} tarea${sinHacer === 1 ? '' : 's'} sin hacer — el backend las pasará al responsable (o a quien quede).`
+    msg += ' Lo ya hecho y sus bloques puestos se quedan en el histórico; puedes volver a añadirla luego con «+ Persona».'
+    if (!window.confirm(msg)) return
+
+    const nextMonday = date => { const d = new Date(date + 'T00:00:00'); d.setDate(d.getDate() + 7); return d.toISOString().slice(0, 10) }
+    const siguienteFecha = nextMonday(detail.startDate)
+    const siguienteExiste = weeks.some(w => w.startDate === siguienteFecha)
+    const removeFromNextWeek = siguienteExiste
+      ? window.confirm(`¿Quitarla también de la semana del ${weekLabel(siguienteFecha)} (si sigue en ella)?`)
+      : false
+
+    setRemovingAssignment(a.id)
+    try {
+      const res = await api('POST', `/equipacion/assignments/${a.id}/quitar`, { removeFromNextWeek })
+      const partes = [`Quitada de la semana${res.quitada?.reasignadoA ? ` — ${res.quitada.reasignadas} tarea(s) pasaron a ${res.quitada.reasignadoA}` : ''}.`]
+      if (res.siguienteSemana) partes.push(`También de la semana siguiente${res.siguienteSemana.reasignadoA ? ` (${res.siguienteSemana.reasignadas} tarea(s) a ${res.siguienteSemana.reasignadoA})` : ''}.`)
+      showToast(partes.join(' '))
+      await openWeek(detail.id)
+      reloadWeeks()
+    } catch (e) { window.alert(e.message) } finally { setRemovingAssignment(null) }
+  }
+
   // "Si van retrasados o adelantados": cambiar la zona de ESTA semana concreta ("esta semana
   // repetimos la #3-4", "saltamos a la Cueva") — las siguientes se recolocan solas, porque la
   // rotación siempre ancla en la semana puesta más reciente (ver progreso_equip_calcular_zona_
@@ -928,6 +958,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
             onReassign={reassignTask}
             nombresEquipo={nombresEquipo}
             filtroEquip={filtroEquip}
+            onRemoveAssignment={removeAssignment}
+            removingAssignmentId={removingAssignment}
           />
         ) : (
         <>
@@ -972,7 +1004,16 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
                 className={`org__board-col${overAssignmentId === a.id ? ' org__board-col--over' : ''}`}
                 data-assignment-id={a.id}
               >
-                <p className="org__board-col-title">{a.workerName}{a.isLead ? ' · responsable' : ''}</p>
+                <p className="org__board-col-title">
+                  {a.workerName}{a.isLead ? ' · responsable' : ''}
+                  {canManage && (
+                    <button
+                      type="button" className="org__link-btn org__link-btn--danger org__board-col-quitar"
+                      disabled={removingAssignment === a.id}
+                      onClick={() => removeAssignment(a)}
+                    >{removingAssignment === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
+                  )}
+                </p>
                 <p className="org__board-col-meta">
                   subzonas {a.subzones.map(s => `#${s}`).join(', ')} · bloques {a.blocksMin}-{a.blocksMax}
                   {a.workDays?.length > 0 && <> · días cambiados esta semana</>}
@@ -1138,7 +1179,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
       )}
       {showCreate && (
         <CreateWeekForm
-          config={config} workers={workers} initialDate={createDate}
+          config={config} workers={workers} initialDate={createDate} weeks={weeks}
           onDone={() => { setShowCreate(false); setCreateDate(null); reloadWeeks() }}
           onCancel={() => { setShowCreate(false); setCreateDate(null) }}
         />
@@ -1522,7 +1563,7 @@ function CerrarArrastradasForm({ onDone, showToast }) {
 const ALL_WEEK_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const ALL_WEEK_DAYS_5 = ['mon', 'tue', 'wed', 'thu', 'fri']
 
-function CreateWeekForm({ config, workers, onDone, onCancel, initialDate }) {
+function CreateWeekForm({ config, workers, onDone, onCancel, initialDate, weeks }) {
   const [startDate, setStartDate] = useState(initialDate || mondayOf(todayStr()))
   const [subzones, setSubzones] = useState([])
   const [included, setIncluded] = useState({})
@@ -1552,6 +1593,32 @@ function CreateWeekForm({ config, workers, onDone, onCancel, initialDate }) {
   const toggleSubzone = s => {
     subzonesManualRef.current = true
     setSubzones(cur => cur.includes(s) ? cur.filter(x => x !== s) : [...cur, s])
+  }
+
+  // 11/12 (Ramiro, "quitar equipadores de una semana"): sugiere quién sigue AHORA en la semana
+  // anterior (no todos los activos) — Álvaro puede seguir tocando los chips a mano, igual que
+  // con las subzonas de arriba; cambiar de fecha vuelve a sugerir desde cero.
+  const includedManualRef = useRef(false)
+  const [equipoSugeridoDe, setEquipoSugeridoDe] = useState(null)
+  useEffect(() => {
+    includedManualRef.current = false
+    setEquipoSugeridoDe(null)
+    let activo = true
+    const anterior = (weeks || [])
+      .filter(w => w.startDate < startDate)
+      .sort((a, b) => b.startDate.localeCompare(a.startDate))[0]
+    if (!anterior) return
+    api('GET', `/equipacion/weeks/${anterior.id}`).then(r => {
+      if (!activo || includedManualRef.current) return
+      const ids = (r.data?.assignments || []).map(a => a.workerId)
+      if (ids.length) { setIncluded(Object.fromEntries(ids.map(id => [id, true]))); setEquipoSugeridoDe(anterior.startDate) }
+    }).catch(() => {})
+    return () => { activo = false }
+  }, [startDate, weeks])
+
+  const toggleIncluded = workerId => {
+    includedManualRef.current = true
+    setIncluded(cur => ({ ...cur, [workerId]: !cur[workerId] }))
   }
   const chosenWorkers = workers.filter(w => included[w.id])
   const toggleDayOverride = (workerId, day) => setWorkDaysOverride(cur => {
@@ -1600,12 +1667,15 @@ function CreateWeekForm({ config, workers, onDone, onCancel, initialDate }) {
       </div>
       <div className="org__add-row org__add-row--holdsets">
         <label>Trabajadores</label>
+        {equipoSugeridoDe && (
+          <p className="org__hint">Equipo sugerido: el mismo de la semana del {weekLabel(equipoSugeridoDe)} — cámbialo si hace falta.</p>
+        )}
         <div className="org__holdset-chips">
           {workers.map(w => (
             <button
               key={w.id} type="button"
               className={`org__holdset-chip${included[w.id] ? ' org__holdset-chip--on' : ''}`}
-              onClick={() => setIncluded(cur => ({ ...cur, [w.id]: !cur[w.id] }))}
+              onClick={() => toggleIncluded(w.id)}
             >{w.name} ({(workDaysOverride[w.id] || w.workDays).map(d => DAY_LABEL[d]).join('/')})</button>
           ))}
         </div>
@@ -2083,7 +2153,7 @@ function MisTareasMovil({
   addingBlockFor, setAddingBlockFor, addingTaskFor, setAddingTaskFor, onReload,
   postponing, onPostpone, deletingTask, onDelete, editingTask, setEditingTask, onToggleDone,
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
-  onReassign, nombresEquipo, filtroEquip,
+  onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -2095,6 +2165,13 @@ function MisTareasMovil({
       <div className="org__tm-seccion">
         {canManage && (
           <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
+        )}
+        {canManage && (
+          <button
+            type="button" className="org__link-btn org__link-btn--danger"
+            disabled={removingAssignmentId === a.id}
+            onClick={() => onRemoveAssignment(a)}
+          >{removingAssignmentId === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
         )}
         {addingTaskFor === a.id && (
           <LooseTaskForm

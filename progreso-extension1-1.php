@@ -1700,6 +1700,11 @@ add_action('rest_api_init', function() {
         array('methods' => 'PUT',    'callback' => 'progreso_equip_update_assignment', 'permission_callback' => $equip_jefe_perm),
         array('methods' => 'DELETE', 'callback' => 'progreso_equip_delete_assignment',  'permission_callback' => $equip_jefe_perm),
     ));
+    // 11/12 (Ramiro): "Quitar de la semana" sin perder el histórico — distinto del DELETE de
+    // arriba (que solo borra una asignación vacía, sin tareas ni bloques).
+    register_rest_route('progreso/v1', '/equipacion/assignments/(?P<id>\d+)/quitar', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_quitar_assignment', 'permission_callback' => $equip_jefe_perm,
+    ));
 
     register_rest_route('progreso/v1', '/equipacion/today', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_today', 'permission_callback' => $equip_perm,
@@ -22454,10 +22459,33 @@ function progreso_equip_autocrear_semanas() {
         ));
         if ($existe) continue;
 
+        // 11/12 (Ramiro, "quitar equipadores de una semana"): la semana nueva copia quién sigue
+        // AHORA (removed_at NULL) en la semana anterior, no todo el active=1 — así quien se
+        // quitó con "Quitar de la semana" no vuelve a salir solo. Si esa semana anterior no
+        // existe (o se quedó sin nadie, p. ej. se borró a todos a mano), se cae al equipo activo
+        // de siempre — nunca una semana vacía por este cambio.
+        $equipo = $activos;
+        $prev_monday = date('Y-m-d', strtotime($monday) - 7 * 86400);
+        $prev_week_id = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM " . progreso_equip_table('weeks') . " WHERE start_date = %s", $prev_monday
+        ));
+        if ($prev_week_id) {
+            $prev_worker_ids = array_map('intval', $wpdb->get_col($wpdb->prepare(
+                "SELECT worker_id FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND removed_at IS NULL",
+                intval($prev_week_id)
+            )));
+            if ($prev_worker_ids) {
+                $equipo = array_values(array_filter($activos, function($w) use ($prev_worker_ids) {
+                    return in_array(intval($w['id']), $prev_worker_ids, true);
+                }));
+                if (!$equipo) $equipo = $activos;
+            }
+        }
+
         $req = new WP_REST_Request('POST', '/progreso/v1/equipacion/weeks');
         $req->set_param('startDate', $monday);
         $req->set_param('subzones', array());
-        $req->set_param('assignments', array_map(function($w) { return array('workerId' => intval($w['id'])); }, $activos));
+        $req->set_param('assignments', array_map(function($w) { return array('workerId' => intval($w['id'])); }, $equipo));
         $req->set_param('isAuto', true);
         $res = progreso_equip_create_week($req);
         if (is_wp_error($res)) continue;
@@ -22552,7 +22580,13 @@ function progreso_equip_ensure_tables() {
     // (1-8, dentro de una semana ya asignada). progreso_equip_create_week() (paso 3) solo
     // propone el tipo solo cuando la zona de esa semana coincide; null = como hasta ahora, en
     // cualquier zona.
-    $version = '24';
+    // v25 (11/12, Ramiro — "quitar equipadores de una semana"): assignments.removed_at — quitar
+    // a alguien de una semana ya no borra la fila (perdería sus tareas hechas/bloques del
+    // histórico): se marca aquí y progreso_equip_get_week_detail() deja de enseñarla como
+    // columna activa, pero sigue intacta para Ver histórico. Las semanas nuevas (automáticas y
+    // «Crear semana») dejan de meter a todo el que está active=1, y copian en su lugar quién
+    // sigue con removed_at NULL en la semana anterior.
+    $version = '25';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22613,6 +22647,7 @@ function progreso_equip_ensure_tables() {
         blocks_max tinyint(3)          NOT NULL DEFAULT 2,
         work_days  varchar(50)         NOT NULL DEFAULT '',
         status     varchar(20)         NOT NULL DEFAULT 'pendiente',
+        removed_at datetime            NULL,
         PRIMARY KEY (id),
         KEY week_id (week_id),
         KEY worker_id (worker_id)
@@ -24098,10 +24133,13 @@ function progreso_equip_get_week_detail($request) {
     $week = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id), ARRAY_A);
     if (!$week) return new WP_Error('not_found', 'Semana no encontrada.', array('status' => 404));
 
+    // 11/12: quitada de la semana (removed_at) ya no es una columna activa — sigue intacta
+    // para Ver histórico, pero no debe salir aquí (ni en "+Persona", que se calcula a partir
+    // de esta misma lista en el frontend).
     $assignments = $wpdb->get_results($wpdb->prepare(
         "SELECT a.*, w.name as worker_name, w.is_lead FROM " . progreso_equip_table('assignments') . " a
          JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
-         WHERE a.week_id = %d ORDER BY w.is_lead DESC, w.name ASC", $week_id
+         WHERE a.week_id = %d AND a.removed_at IS NULL ORDER BY w.is_lead DESC, w.name ASC", $week_id
     ), ARRAY_A);
 
     $assignment_ids = array_map(function($a) { return intval($a['id']); }, $assignments);
@@ -24229,19 +24267,118 @@ function progreso_equip_week_add_assignment($request) {
     $worker = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('workers') . " WHERE id = %d", $worker_id), ARRAY_A);
     if (!$worker) return new WP_Error('not_found', 'Trabajador no encontrado.', array('status' => 404));
 
-    $existe = $wpdb->get_var($wpdb->prepare(
-        "SELECT id FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND worker_id = %d", $week_id, $worker_id
-    ));
-    if ($existe) return new WP_Error('duplicate', 'Esa persona ya tiene una asignación esta semana.', array('status' => 409, 'assignmentId' => intval($existe)));
+    $existe = $wpdb->get_row($wpdb->prepare(
+        "SELECT id, removed_at FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND worker_id = %d", $week_id, $worker_id
+    ), ARRAY_A);
+    if ($existe && $existe['removed_at'] === null) {
+        return new WP_Error('duplicate', 'Esa persona ya tiene una asignación esta semana.', array('status' => 409, 'assignmentId' => intval($existe['id'])));
+    }
 
     $work_days_in = $request->get_param('workDays');
     $work_days = is_array($work_days_in) ? implode(',', array_map('sanitize_text_field', $work_days_in)) : '';
+    // 11/12: si ya se había quitado de esta semana (removed_at), se reactiva la misma fila en
+    // vez de crear otra — nada de lo de antes de quitarla (tareas hechas, bloques) se pierde ni
+    // se duplica.
+    if ($existe) {
+        $wpdb->update(progreso_equip_table('assignments'),
+            array('removed_at' => null, 'work_days' => $work_days),
+            array('id' => intval($existe['id'])), array('%s', '%s'), array('%d'));
+        return rest_ensure_response(array('success' => true, 'assignmentId' => intval($existe['id'])));
+    }
     $wpdb->insert(progreso_equip_table('assignments'), array(
         'week_id' => $week_id, 'worker_id' => $worker_id, 'subzones' => '',
         'blocks_min' => intval($worker['blocks_min']), 'blocks_max' => intval($worker['blocks_max']),
         'work_days' => $work_days, 'status' => 'pendiente',
     ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s'));
     return rest_ensure_response(array('success' => true, 'assignmentId' => $wpdb->insert_id));
+}
+
+// POST /equipacion/assignments/{id}/quitar — "Quitar de la semana" (Ramiro 11/12): a diferencia
+// del DELETE de abajo, aquí la persona puede tener tareas sin hacer y bloques puestos — nada se
+// pierde. Las tareas sin hacer de verdad (ni ya movidas -retrasada- ni cerradas -descartada-)
+// pasan al responsable de esta semana (o, si quien se quita ES el responsable o no hay
+// responsable, a cualquier otra persona que quede); las hechas y los bloques se quedan tal cual,
+// atados a esta misma fila, que nunca se borra — solo se marca removed_at para que
+// progreso_equip_get_week_detail() deje de enseñarla como columna activa (sigue intacta en Ver
+// histórico). removeFromNextWeek=1 hace lo mismo en la semana siguiente, si ya existe y la
+// persona sigue en ella.
+function progreso_equip_quitar_assignment($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $resultado = progreso_equip_quitar_assignment_una($id);
+    if (is_wp_error($resultado)) return $resultado;
+
+    $siguiente = null;
+    if ($request->get_param('removeFromNextWeek')) {
+        $semana = $wpdb->get_row($wpdb->prepare(
+            "SELECT a.worker_id, wk.start_date FROM " . progreso_equip_table('assignments') . " a
+             JOIN " . progreso_equip_table('weeks') . " wk ON wk.id = a.week_id
+             WHERE a.id = %d", $id
+        ), ARRAY_A);
+        if ($semana) {
+            $next_monday = date('Y-m-d', strtotime($semana['start_date']) + 7 * 86400);
+            $next_assignment_id = $wpdb->get_var($wpdb->prepare(
+                "SELECT a2.id FROM " . progreso_equip_table('assignments') . " a2
+                 JOIN " . progreso_equip_table('weeks') . " wk2 ON wk2.id = a2.week_id
+                 WHERE wk2.start_date = %s AND a2.worker_id = %d AND a2.removed_at IS NULL",
+                $next_monday, intval($semana['worker_id'])
+            ));
+            if ($next_assignment_id) {
+                $r2 = progreso_equip_quitar_assignment_una(intval($next_assignment_id));
+                if (!is_wp_error($r2)) $siguiente = $r2;
+            }
+        }
+    }
+
+    return rest_ensure_response(array('success' => true, 'quitada' => $resultado, 'siguienteSemana' => $siguiente));
+}
+
+// Lógica de una sola asignación — la función de arriba la llama dos veces cuando también hay
+// que quitar de la semana siguiente. Nunca borra la fila (para no perder tareas hechas/bloques).
+function progreso_equip_quitar_assignment_una($id) {
+    global $wpdb;
+    $assignments_table = progreso_equip_table('assignments');
+    $tasks_table = progreso_equip_table('tasks');
+    $a = $wpdb->get_row($wpdb->prepare(
+        "SELECT a.*, w.name as worker_name FROM {$assignments_table} a
+         JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
+         WHERE a.id = %d", $id
+    ), ARRAY_A);
+    if (!$a) return new WP_Error('not_found', 'Asignación no encontrada.', array('status' => 404));
+    if ($a['removed_at'] !== null) {
+        return array('workerName' => $a['worker_name'], 'reasignadas' => 0, 'reasignadoA' => null, 'yaEstaba' => true);
+    }
+
+    $pendientes = $wpdb->get_results($wpdb->prepare(
+        "SELECT id FROM {$tasks_table} WHERE assignment_id = %d AND done = 0 AND status NOT IN ('retrasada', 'descartada')",
+        $id
+    ), ARRAY_A);
+
+    $destino = null;
+    if ($pendientes) {
+        $destino = $wpdb->get_row($wpdb->prepare(
+            "SELECT a2.id AS id, w2.name AS name FROM {$assignments_table} a2
+             JOIN " . progreso_equip_table('workers') . " w2 ON w2.id = a2.worker_id
+             WHERE a2.week_id = %d AND a2.id != %d AND a2.removed_at IS NULL
+             ORDER BY w2.is_lead DESC, w2.name ASC LIMIT 1",
+            intval($a['week_id']), $id
+        ), ARRAY_A);
+        if (!$destino) {
+            return new WP_Error('sin_destino', "{$a['worker_name']} tiene " . count($pendientes) . " tarea(s) sin hacer y es la única persona de esta semana — no hay a quién pasárselas.", array('status' => 409));
+        }
+        $ids = array_map(function($t) { return intval($t['id']); }, $pendientes);
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        $wpdb->query($wpdb->prepare("UPDATE {$tasks_table} SET assignment_id = %d WHERE id IN ($ph)", intval($destino['id']), ...$ids));
+    }
+
+    $wpdb->update($assignments_table, array('removed_at' => current_time('mysql')), array('id' => $id), array('%s'), array('%d'));
+
+    return array(
+        'workerName' => $a['worker_name'],
+        'reasignadas' => count($pendientes),
+        'reasignadoA' => $destino['name'] ?? null,
+        'yaEstaba' => false,
+    );
 }
 
 // DELETE /equipacion/assignments/{id} — solo si está vacía (sin tareas, sin bloques): para
