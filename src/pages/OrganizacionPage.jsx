@@ -1177,12 +1177,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     </div>
                   </div>
                 )}
-                {a.hoursSummary && (
-                  <p className={`org__hours-counter${a.hoursSummary.remainingMin <= 0 ? ' org__hours-counter--negativo' : ''}`}>
-                    <span className="org__hours-counter-dot" />
-                    quedan {formatMinutosRestantes(a.hoursSummary.remainingMin)}
-                  </p>
-                )}
+                <HoursCounterGrande hoursSummary={a.hoursSummary} />
                 {canManage && (
                   <button className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
                 )}
@@ -1200,9 +1195,6 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                       <div key={dia.date} className="org__day-group" data-date={dia.date}>
                         <p className="org__day-group-title">
                           {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
-                          <span className={dia.remainingMin <= 0 ? 'org__day-group-remaining--negativo' : 'org__day-group-remaining'}>
-                            {' '}(quedan {formatMinutosRestantes(dia.remainingMin)})
-                          </span>
                         </p>
                         {dia.tareas.map(renderTarea)}
                         {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
@@ -1218,7 +1210,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 ) : (
                   tareasOrdenadas.map(renderTarea)
                 )}
-                {tareasOrdenadas.length === 0 && (
+                {!grupos && tareasOrdenadas.length === 0 && (
                   <p className="org__hint">{filtroTablero === 'todas' ? 'Sin tareas (no le tocó ninguna esta semana).' : 'Ninguna con este filtro.'}</p>
                 )}
                 {duplicandoTask && tareasOrdenadas.some(t => t.id === duplicandoTask) && (
@@ -1560,6 +1552,23 @@ function agruparPorDia(tareas, hoursSummary) {
     sueltas: tareas.filter(t => !fechasConocidas.has(t.date)),
   }
 }
+// 12/12 (arreglo, probado en vivo — "un ÚNICO contador general grande por persona, quita el
+// «quedan…» de cada día"): un solo contador en la cabecera de la columna/sección, con el total
+// de la semana ("quedan 3h 30min de 10h") — el número en rojo con un círculo animado alrededor
+// cuando llega a 0 o negativo, en vez del punto suelto de antes.
+function HoursCounterGrande({ hoursSummary }) {
+  if (!hoursSummary) return null
+  const negativo = hoursSummary.remainingMin <= 0
+  return (
+    <p className="org__hours-counter org__hours-counter--grande">
+      quedan{' '}
+      <span className={`org__hours-counter-num${negativo ? ' org__hours-counter-num--negativo' : ''}`}>
+        {formatMinutosRestantes(hoursSummary.remainingMin)}
+      </span>
+      {' '}de {formatMinutosRestantes(hoursSummary.totalMin)}
+    </p>
+  )
+}
 function WorkHoursEditor({ value, onChange }) {
   const modo = value?.modo === 'total' ? 'total' : 'dias'
   const dias = value?.dias || {}
@@ -1628,6 +1637,7 @@ function ProponerCambioForm({ kind, targetId, targetLabel, onDone, onCancel }) {
 const PROPUESTA_KIND_LABEL = {
   tipo_tarea_editar: 'Editar tipo de tarea', tipo_tarea_nuevo: 'Tipo de tarea nuevo',
   horas_equipador: 'Horas de un equipador', horas_semana: 'Horas de esta semana',
+  tiempo_bloque: 'Tiempo por bloque de un equipador',
 }
 // Lista de propuestas pendientes/resueltas — un socio las acepta/rechaza aquí; el resto solo ve
 // en qué quedaron las suyas (y las de los demás, para no duplicar la misma idea).
@@ -1714,6 +1724,22 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
     } catch (e) { showToast(e.message || 'No se han podido guardar las horas.') } finally { setSavingHours(false) }
   }
 
+  // 12/12 (bloque 8): tiempo por bloque de cada equipador (pasos de 15 min) — solo un socio lo
+  // edita; los bloques planificados de la semana restan horas antes que las tareas.
+  const [editingBlockTime, setEditingBlockTime] = useState(null) // workerId
+  const [blockTimeDraft, setBlockTimeDraft] = useState(60)
+  const [savingBlockTime, setSavingBlockTime] = useState(false)
+  const [proponiendoBloqueDe, setProponiendoBloqueDe] = useState(null) // workerId
+  const startEditBlockTime = w => { setEditingBlockTime(w.id); setBlockTimeDraft(w.timePerBlockMin || 60) }
+  const saveBlockTime = async workerId => {
+    setSavingBlockTime(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { timePerBlockMin: blockTimeDraft })
+      setEditingBlockTime(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se ha podido guardar el tiempo por bloque.') } finally { setSavingBlockTime(false) }
+  }
+
   // 19/11 (Ramiro: "todos nos logueamos con nuestro email, ya sabes quién está editando") — la
   // propia persona vincula su fila de un clic, con el email de su sesión real; el servidor nunca
   // se fía de un email escrito a mano aquí. Hace falta para que "responsable" (is_lead) se
@@ -1782,11 +1808,18 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
             <span className="org__worker-name">{w.name}{w.isLead ? ' · responsable' : ''}{w.eventual ? ' · eventual' : ''}</span>
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
             <span className="org__worker-meta">{formatWorkHours(w.workHours)}</span>
+            <span className="org__worker-meta">{w.timePerBlockMin ? `~${formatMinutosRestantes(w.timePerBlockMin)}/bloque` : 'sin tiempo/bloque'}</span>
             {isSocio && (
               <button className="org__link-btn" onClick={() => startEditHours(w)}>Editar horas</button>
             )}
             {!isSocio && (
               <button className="org__link-btn" onClick={() => setProponiendoHorasDe(cur => cur === w.id ? null : w.id)}>Proponer cambio</button>
+            )}
+            {isSocio && (
+              <button className="org__link-btn" onClick={() => startEditBlockTime(w)}>Editar tiempo/bloque</button>
+            )}
+            {!isSocio && (
+              <button className="org__link-btn" onClick={() => setProponiendoBloqueDe(cur => cur === w.id ? null : w.id)}>Proponer cambio (tiempo/bloque)</button>
             )}
             {editingHours === w.id && (
               <div className="org__add-form">
@@ -1804,6 +1837,30 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
                 targetLabel={w.name}
                 onDone={() => setProponiendoHorasDe(null)}
                 onCancel={() => setProponiendoHorasDe(null)}
+              />
+            )}
+            {editingBlockTime === w.id && (
+              <div className="org__add-form">
+                <label>
+                  Minutos por bloque{' '}
+                  <input
+                    type="number" min="0" step="15" value={blockTimeDraft}
+                    onChange={e => setBlockTimeDraft(Number(e.target.value))}
+                  />
+                </label>
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => setEditingBlockTime(null)} disabled={savingBlockTime}>Cancelar</button>
+                  <button className="org__btn" onClick={() => saveBlockTime(w.id)} disabled={savingBlockTime}>{savingBlockTime ? 'Guardando...' : 'Guardar'}</button>
+                </div>
+              </div>
+            )}
+            {proponiendoBloqueDe === w.id && (
+              <ProponerCambioForm
+                kind="tiempo_bloque"
+                targetId={w.id}
+                targetLabel={w.name}
+                onDone={() => setProponiendoBloqueDe(null)}
+                onCancel={() => setProponiendoBloqueDe(null)}
               />
             )}
             {w.email ? (
@@ -2569,12 +2626,7 @@ function MisTareasMovil({
     }
     return (
       <div className="org__tm-seccion">
-        {a.hoursSummary && (
-          <p className={`org__hours-counter${a.hoursSummary.remainingMin <= 0 ? ' org__hours-counter--negativo' : ''}`}>
-            <span className="org__hours-counter-dot" />
-            quedan {formatMinutosRestantes(a.hoursSummary.remainingMin)}
-          </p>
-        )}
+        <HoursCounterGrande hoursSummary={a.hoursSummary} />
         {canManage && (
           <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
         )}
@@ -2628,9 +2680,6 @@ function MisTareasMovil({
               <div key={dia.date} className="org__day-group">
                 <p className="org__day-group-title">
                   {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
-                  <span className={dia.remainingMin <= 0 ? 'org__day-group-remaining--negativo' : 'org__day-group-remaining'}>
-                    {' '}(quedan {formatMinutosRestantes(dia.remainingMin)})
-                  </span>
                 </p>
                 {dia.tareas.map(renderLinea)}
                 {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
@@ -2646,7 +2695,7 @@ function MisTareasMovil({
         ) : (
           tareas.map(renderLinea)
         )}
-        {tareas.length === 0 && <p className="org__hint">Sin tareas.</p>}
+        {!grupos && tareas.length === 0 && <p className="org__hint">Sin tareas.</p>}
         {duplicandoTask && tareas.some(t => t.id === duplicandoTask) && (
           <div className="org__add-form">
             <p className="org__hint">Duplicar a:</p>

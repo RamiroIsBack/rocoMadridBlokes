@@ -626,6 +626,7 @@ async function fetchPropuestasEquipacion() {
 const PROPUESTA_KIND_LABEL_CHF = {
   tipo_tarea_editar: 'editar un tipo de tarea', tipo_tarea_nuevo: 'un tipo de tarea nuevo',
   horas_equipador: 'las horas de un equipador', horas_semana: 'las horas de esta semana',
+  tiempo_bloque: 'el tiempo por bloque de un equipador',
 }
 function AvisoPropuestasEquipacion() {
   const [propuestas, setPropuestas] = useState(null)
@@ -647,7 +648,7 @@ function AvisoPropuestasEquipacion() {
         ))}
       </ul>
       {pendientes.length > 5 && <p className="chf-nota">y {pendientes.length - 5} más…</p>}
-      <Link className="dash-link" to="/progreso/organizacion?vista=normas&propuestas=1">Ver en Organización → Normas →</Link>
+      <Link className="dash-link" to="/tareas/organizacion?vista=normas&propuestas=1">Ver en Organización → Normas →</Link>
     </section>
   )
 }

@@ -22336,7 +22336,7 @@ function progreso_equip_crear_propuesta($request) {
     global $wpdb;
     progreso_equip_ensure_tables();
     $kind = sanitize_key((string) $request->get_param('kind'));
-    $kinds_validos = array('tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana');
+    $kinds_validos = array('tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana', 'tiempo_bloque');
     if (!in_array($kind, $kinds_validos, true)) return new WP_Error('invalid_data', 'Tipo de propuesta no válido.', array('status' => 400));
     $descripcion = trim((string) $request->get_param('descripcion'));
     if ($descripcion === '') return new WP_Error('invalid_data', 'Falta describir qué se propone cambiar.', array('status' => 400));
@@ -22719,22 +22719,29 @@ function progreso_equip_ensure_tables() {
     // por qué) para que un socio la acepte o la rechace — no aplica el cambio sola, es solo un
     // aviso con seguimiento (contador en Normas). Nada que ver con el historial de cambios con
     // deshacer, que sigue para el final de todo esto.
-    $version = '28';
+    // v29 (12/12, Ramiro — probado en vivo la fase 2, punto 8): workers.time_per_block_min —
+    // tiempo que le lleva a cada equipador poner UN bloque (pasos de 15 min, solo lo pone un
+    // socio, igual que work_hours). Los bloques YA PLANIFICADOS esta semana (progreso_equip_
+    // table('blocks'), no el rango blocks_min/blocks_max que es solo orientativo) restan de sus
+    // horas igual que una tarea, y ocupan sitio en la pila ANTES que las tareas sueltas — ver
+    // progreso_equip_recalcular_apilado_semana().
+    $version = '29';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
     dbDelta("CREATE TABLE " . progreso_equip_table('workers') . " (
-        id         bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-        name       varchar(100)        NOT NULL,
-        email      varchar(190)        NOT NULL DEFAULT '',
-        work_days  varchar(50)         NOT NULL DEFAULT '',
-        blocks_min tinyint(3)          NOT NULL DEFAULT 1,
-        blocks_max tinyint(3)          NOT NULL DEFAULT 2,
-        is_lead    tinyint(1)          NOT NULL DEFAULT 0,
-        active     tinyint(1)          NOT NULL DEFAULT 1,
-        eventual   tinyint(1)          NOT NULL DEFAULT 0,
-        work_hours text                NULL,
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        name                varchar(100)        NOT NULL,
+        email               varchar(190)        NOT NULL DEFAULT '',
+        work_days           varchar(50)         NOT NULL DEFAULT '',
+        blocks_min          tinyint(3)          NOT NULL DEFAULT 1,
+        blocks_max          tinyint(3)          NOT NULL DEFAULT 2,
+        is_lead             tinyint(1)          NOT NULL DEFAULT 0,
+        active              tinyint(1)          NOT NULL DEFAULT 1,
+        eventual            tinyint(1)          NOT NULL DEFAULT 0,
+        work_hours          text                NULL,
+        time_per_block_min  smallint(5) UNSIGNED NULL,
         PRIMARY KEY (id)
     ) {$charset};");
 
@@ -23486,6 +23493,13 @@ function progreso_equip_decodificar_work_hours($json) {
     $v = json_decode($json, true);
     return is_array($v) ? $v : null;
 }
+// v29, punto 8: tiempo por bloque de un equipador, en pasos de 15 min — null si no se manda
+// (deja la columna como estaba) o si llega 0/vacío (quita el valor puesto).
+function progreso_equip_sanear_minutos_bloque($raw) {
+    if ($raw === null || $raw === '') return null;
+    $min = max(0, (int) round(intval($raw) / 15) * 15);
+    return $min > 0 ? $min : null;
+}
 
 // Siguiente posición libre al final de la cola de una persona — para que una tarea añadida a
 // mano ("+ Tarea", duplicar) aparezca al final en vez de colarse delante por tener sort_order 0
@@ -23526,16 +23540,33 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
 
     $worker_ids = array_values(array_unique(array_map(function($a) { return intval($a['worker_id']); }, $assignments)));
     $work_hours_por_worker = array();
+    $tiempo_bloque_por_worker = array();
     if ($worker_ids) {
         $ph = implode(',', array_fill(0, count($worker_ids), '%d'));
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, work_hours FROM " . progreso_equip_table('workers') . " WHERE id IN ($ph)", ...$worker_ids
+            "SELECT id, work_hours, time_per_block_min FROM " . progreso_equip_table('workers') . " WHERE id IN ($ph)", ...$worker_ids
         ), ARRAY_A);
-        foreach ($rows as $r) $work_hours_por_worker[intval($r['id'])] = $r['work_hours'];
+        foreach ($rows as $r) {
+            $work_hours_por_worker[intval($r['id'])] = $r['work_hours'];
+            $tiempo_bloque_por_worker[intval($r['id'])] = $r['time_per_block_min'] !== null ? intval($r['time_per_block_min']) : 0;
+        }
     }
     $tipos = $wpdb->get_results("SELECT id, tiempo_asignacion_min FROM " . progreso_equip_table('task_types'), ARRAY_A);
     $tiempo_por_tipo = array();
     foreach ($tipos as $t) $tiempo_por_tipo[$t['id']] = intval($t['tiempo_asignacion_min'] ?: 30);
+
+    // 12/12 (punto 8): nº de bloques YA PLANIFICADOS esta semana por asignación (la lista real de
+    // progreso_equip_table('blocks'), no el rango blocks_min/blocks_max que solo es orientativo).
+    $assignment_ids_todos = array_map(function($a) { return intval($a['id']); }, $assignments);
+    $bloques_por_assignment = array();
+    if ($assignment_ids_todos) {
+        $ph2 = implode(',', array_fill(0, count($assignment_ids_todos), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT assignment_id, COUNT(*) AS n FROM " . progreso_equip_table('blocks') . "
+             WHERE assignment_id IN ($ph2) GROUP BY assignment_id", ...$assignment_ids_todos
+        ), ARRAY_A);
+        foreach ($rows as $r) $bloques_por_assignment[intval($r['assignment_id'])] = intval($r['n']);
+    }
 
     $resumenes = array();
     foreach ($assignments as $a) {
@@ -23543,6 +23574,10 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         $horas = progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null);
         if (!$horas) $horas = progreso_equip_decodificar_work_hours($work_hours_por_worker[intval($a['worker_id'])] ?? null);
         if (!$horas) { $resumenes[$assignment_id] = null; continue; }
+
+        // 12/12 (punto 8): minutos reservados por los bloques ya planificados esta semana — 0 si
+        // no hay tiempo por bloque puesto (sin cambios de comportamiento para quien no lo usa).
+        $bloques_min = ($bloques_por_assignment[$assignment_id] ?? 0) * ($tiempo_bloque_por_worker[intval($a['worker_id'])] ?? 0);
 
         $tasks = $wpdb->get_results($wpdb->prepare(
             "SELECT id, task_type_id, task_date, done, competition_id FROM " . progreso_equip_table('tasks') . "
@@ -23553,7 +23588,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
 
         if (($horas['modo'] ?? '') === 'total') {
             $total_cap = intval($horas['minutos'] ?? 0);
-            $usado = 0;
+            $usado = $bloques_min;
             foreach ($tasks as $t) $usado += progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
             $resumenes[$assignment_id] = array(
                 'totalMin' => $total_cap, 'usedMin' => $usado, 'remainingMin' => $total_cap - $usado, 'days' => null,
@@ -23590,7 +23625,24 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
             $resto[] = array('id' => intval($t['id']), 'dur' => $dur, 'fecha_actual' => $t['task_date']);
         }
 
+        // 12/12 (punto 8): los bloques planificados ocupan sitio en la pila ANTES que las tareas
+        // sueltas — se reparten como un bloque continuo de minutos (a diferencia de una tarea, sí
+        // se puede partir entre días) empezando por el lunes, dejando que el último día entre en
+        // negativo si no cabe (igual que ya pasa con el resto de tareas).
         $idx = 0;
+        $restante_bloques = $bloques_min;
+        while ($restante_bloques > 0 && $idx <= $last_idx) {
+            $hueco = max(0, $dias[$idx]['capacityMin'] - $dias[$idx]['usedMin']);
+            if ($idx === $last_idx || $restante_bloques <= $hueco) {
+                $dias[$idx]['usedMin'] += $restante_bloques;
+                $restante_bloques = 0;
+            } else {
+                $dias[$idx]['usedMin'] += $hueco;
+                $restante_bloques -= $hueco;
+                $idx++;
+            }
+        }
+
         foreach ($resto as $t) {
             if ($dias[$idx]['usedMin'] > 0 && $dias[$idx]['usedMin'] + $t['dur'] > $dias[$idx]['capacityMin'] && $idx < $last_idx) {
                 $idx++;
@@ -23624,6 +23676,7 @@ function progreso_equip_get_workers() {
             'blocksMin' => intval($r['blocks_min']), 'blocksMax' => intval($r['blocks_max']),
             'isLead' => (bool) $r['is_lead'], 'active' => (bool) $r['active'], 'eventual' => (bool) $r['eventual'],
             'workHours' => progreso_equip_decodificar_work_hours($r['work_hours'] ?? null),
+            'timePerBlockMin' => $r['time_per_block_min'] !== null ? intval($r['time_per_block_min']) : null,
         );
     }, $rows)));
 }
@@ -23635,23 +23688,26 @@ function progreso_equip_create_worker($request) {
     if ($name === '') return new WP_Error('invalid_data', 'Falta el nombre.', array('status' => 400));
     // 11/12: las horas (workHours) son solo de un socio — el resto de este formulario (nombre,
     // días "de siempre" work_days, bloques objetivo) sigue abierto a $equip_perm, como ya era.
-    if ($request->get_param('workHours') !== null && !blokes_es_socio()) {
-        return new WP_Error('forbidden', 'Las horas de un equipador solo las edita un socio.', array('status' => 403));
+    // 12/12 (punto 8): el tiempo por bloque es del mismo grupo que las horas — solo un socio.
+    if (($request->get_param('workHours') !== null || $request->get_param('timePerBlockMin') !== null) && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas y el tiempo por bloque de un equipador solo los edita un socio.', array('status' => 403));
     }
     $work_days = $request->get_param('workDays');
     $work_days = is_array($work_days) ? implode(',', array_map('sanitize_text_field', $work_days)) : '';
     $work_hours = progreso_equip_sanear_work_hours($request->get_param('workHours'));
+    $time_per_block = progreso_equip_sanear_minutos_bloque($request->get_param('timePerBlockMin'));
     $wpdb->insert(progreso_equip_table('workers'), array(
-        'name'       => sanitize_text_field($name),
-        'email'      => sanitize_email((string) $request->get_param('email')),
-        'work_days'  => $work_days,
-        'blocks_min' => intval($request->get_param('blocksMin')) ?: 1,
-        'blocks_max' => intval($request->get_param('blocksMax')) ?: 2,
-        'is_lead'    => $request->get_param('isLead') ? 1 : 0,
-        'active'     => 1,
-        'eventual'   => $request->get_param('eventual') ? 1 : 0,
-        'work_hours' => $work_hours,
-    ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d', '%s'));
+        'name'               => sanitize_text_field($name),
+        'email'              => sanitize_email((string) $request->get_param('email')),
+        'work_days'          => $work_days,
+        'blocks_min'         => intval($request->get_param('blocksMin')) ?: 1,
+        'blocks_max'         => intval($request->get_param('blocksMax')) ?: 2,
+        'is_lead'            => $request->get_param('isLead') ? 1 : 0,
+        'active'             => 1,
+        'eventual'           => $request->get_param('eventual') ? 1 : 0,
+        'work_hours'         => $work_hours,
+        'time_per_block_min' => $time_per_block,
+    ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d', '%s', '%d'));
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
@@ -23666,8 +23722,9 @@ function progreso_equip_update_worker($request) {
         return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede cambiar el email o el responsable de un trabajador.', array('status' => 403));
     }
     // 11/12: igual que al crear — las horas son solo de un socio.
-    if ($request->get_param('workHours') !== null && !blokes_es_socio()) {
-        return new WP_Error('forbidden', 'Las horas de un equipador solo las edita un socio.', array('status' => 403));
+    // 12/12 (punto 8): el tiempo por bloque es del mismo grupo que las horas — solo un socio.
+    if (($request->get_param('workHours') !== null || $request->get_param('timePerBlockMin') !== null) && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas y el tiempo por bloque de un equipador solo los edita un socio.', array('status' => 403));
     }
     $upd = array(); $fmt = array();
     if ($request->get_param('name') !== null)  { $upd['name']  = sanitize_text_field($request->get_param('name'));  $fmt[] = '%s'; }
@@ -23685,6 +23742,10 @@ function progreso_equip_update_worker($request) {
     if ($request->get_param('workHours') !== null) {
         $wh = progreso_equip_sanear_work_hours($request->get_param('workHours'));
         if ($wh !== null) { $upd['work_hours'] = $wh; $fmt[] = '%s'; }
+    }
+    if ($request->get_param('timePerBlockMin') !== null) {
+        $upd['time_per_block_min'] = progreso_equip_sanear_minutos_bloque($request->get_param('timePerBlockMin'));
+        $fmt[] = '%d';
     }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('workers'), $upd, array('id' => $id), $fmt, array('%d'));
