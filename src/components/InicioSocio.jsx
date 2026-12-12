@@ -1,7 +1,23 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import isotipo from '../assets/brand/isotipo-negro-2-tintas.png'
+import logotipo from '../assets/brand/logotipo-4-tintas-iso-negro.png'
 import './InicioSocio.css'
+
+// Iconos de línea blanca, a juego con los dibujos de la marca (12/12: sin emojis)
+const Linea = ({ children }) => (
+  <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+)
+const ICONOS = {
+  // Cuaderno con espiral
+  diario: <Linea><rect x="12" y="7" width="26" height="34" rx="3" /><path d="M18 16h14M18 23h14M18 30h9" /><path d="M8 13h6M8 21h6M8 29h6M8 37h6" /></Linea>,
+  // Estrella de cuatro puntas, como las ✶ de la pestaña Cherifs
+  cherifs: <Linea><path d="M24 5c1.6 9.6 4.4 12.4 14 14-9.6 1.6-12.4 4.4-14 14-1.6-9.6-4.4-12.4-14-14 9.6-1.6 12.4-4.4 14-14z" /><path d="M38 31c.6 3.6 1.6 4.6 5 5.2-3.4.6-4.4 1.6-5 5.2-.6-3.6-1.6-4.6-5-5.2 3.4-.6 4.4-1.6 5-5.2z" /></Linea>,
+  // Montañas con banderín: escalar, lo de todos
+  general: <Linea><path d="M4 40l13-20 7 10 6-8 14 18z" /><path d="M17 20V8l8 3-8 3" /><path d="M13 26l4 3 4-3" /></Linea>,
+  // Portapapeles con tick
+  gestion: <Linea><rect x="11" y="9" width="26" height="33" rx="3" /><rect x="18" y="5" width="12" height="7" rx="2" /><path d="M17 27l5 5 9-10" /></Linea>,
+}
 
 // Pantalla de inicio de los socios / Cherifs (12/12, Álvaro: «al entrar vemos muchas pestañas y
 // despista»). Al abrir la app sale una portada mostaza con el logotipo negro retroiluminado como
@@ -19,10 +35,10 @@ const SECCION_POR_RUTA = {
 export const seccionDe = pathname => SECCION_POR_RUTA[(pathname || '/').split('/')[1] || ''] || null
 
 const BOTONES = [
-  { key: 'diario',  to: '/diario',      icono: '📓', titulo: 'Diario',   sub: 'El día a día del roco' },
-  { key: 'cherifs', to: '/cherifs',     icono: '✶',  titulo: 'Cherifs',  sub: 'Dashboard, tareas, tesorería y nóminas' },
-  { key: 'general', to: '/',            icono: '🧗', titulo: 'General',  sub: 'Lo que ve cualquier usuario: blokes, progreso, ligas, compe' },
-  { key: 'gestion', to: '/supervision', icono: '🛠', titulo: 'Gestión',  sub: 'Lo de profes y Eva: entrenamientos, tareas y setter, supervisión, eventos' },
+  { key: 'diario',  to: '/diario',      titulo: 'Diario',   sub: 'El día a día del roco' },
+  { key: 'cherifs', to: '/cherifs',     titulo: 'Cherifs',  sub: 'Dashboard, tareas, tesorería y nóminas' },
+  { key: 'general', to: '/',            titulo: 'General',  sub: 'Lo que ve cualquier usuario: blokes, progreso, ligas, compe' },
+  { key: 'gestion', to: '/supervision', titulo: 'Gestión',  sub: 'Lo de profes y Eva: entrenamientos, tareas y setter, supervisión, eventos' },
 ]
 
 const VISTO = 'blokes_inicio_visto'
@@ -86,12 +102,16 @@ export default function InicioSocio({ sd, diarioAvisos = 0 }) {
         <span className="inicio-socio__halo" aria-hidden="true" />
         <img src={isotipo} alt="RocoMadrid" className="inicio-socio__logo" />
       </div>
-      <p className="inicio-socio__marca">ROCOMADRID</p>
+      {/* Palabra «ROCOMADRID · Escuela de escalada» recortada del logotipo oficial (su tipografía
+          no es la de la web), en negro para que se lea sobre el mostaza */}
+      <div className="inicio-socio__marca" role="img" aria-label="RocoMadrid · Escuela de escalada">
+        <img src={logotipo} alt="" />
+      </div>
       {nombre && <p className="inicio-socio__hola">Hola, {nombre}. ¿Adónde vamos?</p>}
       <nav className="inicio-socio__botones">
         {BOTONES.map(b => (
           <button key={b.key} type="button" className={`inicio-socio__btn inicio-socio__btn--${b.key}`} onClick={() => ir(b.to)}>
-            <span className="inicio-socio__icono" aria-hidden="true">{b.icono}</span>
+            <span className="inicio-socio__icono">{ICONOS[b.key]}</span>
             <span className="inicio-socio__titulo">
               {b.titulo}
               {b.key === 'diario' && diarioAvisos > 0 && <span className="inicio-socio__burbuja">{diarioAvisos}</span>}
