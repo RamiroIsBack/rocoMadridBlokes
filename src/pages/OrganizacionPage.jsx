@@ -815,6 +815,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     setEditingHoursFor(null); setHoursForDraft(null)
     await openWeek(detail.id)
   }
+  // 12/12 (bloque 0): Álvaro puede reordenar/reasignar pero no es socio — no edita horas, propone.
+  const [proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe] = useState(null)
 
   // "Quitar de la semana" (Ramiro 11/12): no borra nada — las tareas sin hacer pasan al
   // responsable (o a quien quede, lo decide el backend), las hechas y los bloques se quedan en
@@ -1022,6 +1024,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             setHoursForDraft={setHoursForDraft}
             saveAssignmentHours={saveAssignmentHours}
             moverTarea={moverTarea}
+            proponiendoHorasSemanaDe={proponiendoHorasSemanaDe}
+            setProponiendoHorasSemanaDe={setProponiendoHorasSemanaDe}
           />
         ) : (
         <>
@@ -1110,7 +1114,14 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                   {a.workHoursOverride && <> · horas cambiadas esta semana ({formatWorkHours(a.workHoursOverride)})</>}
                   {canManage && <>{' '}<button className="org__link-btn" onClick={() => setEditingDaysFor(cur => cur === a.id ? null : a.id)}>editar días</button></>}
                   {isSocio && <>{' '}<button className="org__link-btn" onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}>editar horas</button></>}
+                  {!isSocio && canManage && <>{' '}<button className="org__link-btn" onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}>Proponer cambio</button></>}
                 </p>
+                {proponiendoHorasSemanaDe === a.id && (
+                  <ProponerCambioForm
+                    kind="horas_semana" targetId={a.id} targetLabel={a.workerName}
+                    onDone={() => setProponiendoHorasSemanaDe(null)} onCancel={() => setProponiendoHorasSemanaDe(null)}
+                  />
+                )}
                 {editingDaysFor === a.id && (
                   <div className="org__holdset-chips">
                     {ALL_WEEK_DAYS.map(d => (
@@ -1545,6 +1556,92 @@ function WorkHoursEditor({ value, onChange }) {
   )
 }
 
+// 12/12 (bloque 0, "Proponer cambio"): quien no es socio no puede tocar tipos de tarea ni horas
+// directamente, pero puede dejar una propuesta (qué, por qué) para que un socio la acepte o la
+// rechace a mano — no aplica nada sola. kind: 'tipo_tarea_editar' | 'tipo_tarea_nuevo' |
+// 'horas_equipador' | 'horas_semana'.
+function ProponerCambioForm({ kind, targetId, targetLabel, onDone, onCancel }) {
+  const [descripcion, setDescripcion] = useState('')
+  const [motivo, setMotivo] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const submit = async () => {
+    if (!descripcion.trim()) { setError('Describe qué te gustaría cambiar.'); return }
+    setSaving(true); setError(null)
+    try {
+      await api('POST', '/equipacion/propuestas', { kind, targetId, targetLabel, descripcion: descripcion.trim(), motivo: motivo.trim() })
+      onDone()
+    } catch (e) { setError(e.message) } finally { setSaving(false) }
+  }
+  return (
+    <div className="org__add-form">
+      <p className="org__hint">Proponer cambio{targetLabel ? ` — ${targetLabel}` : ''}: un socio la verá aquí y la acepta o la rechaza.</p>
+      <div className="org__add-row">
+        <label>Qué cambiarías</label>
+        <textarea value={descripcion} onChange={e => setDescripcion(e.target.value)} rows={2} />
+      </div>
+      <div className="org__add-row">
+        <label>Por qué (opcional)</label>
+        <textarea value={motivo} onChange={e => setMotivo(e.target.value)} rows={2} />
+      </div>
+      {error && <p className="org__error">{error}</p>}
+      <div className="org__add-actions">
+        <button className="org__btn org__btn--ghost" onClick={onCancel} disabled={saving}>Cancelar</button>
+        <button className="org__btn" onClick={submit} disabled={saving}>{saving ? 'Enviando...' : 'Enviar propuesta'}</button>
+      </div>
+    </div>
+  )
+}
+const PROPUESTA_KIND_LABEL = {
+  tipo_tarea_editar: 'Editar tipo de tarea', tipo_tarea_nuevo: 'Tipo de tarea nuevo',
+  horas_equipador: 'Horas de un equipador', horas_semana: 'Horas de esta semana',
+}
+// Lista de propuestas pendientes/resueltas — un socio las acepta/rechaza aquí; el resto solo ve
+// en qué quedaron las suyas (y las de los demás, para no duplicar la misma idea).
+function PropuestasPanel({ isSocio }) {
+  const [propuestas, setPropuestas] = useState(null)
+  const [resolviendo, setResolviendo] = useState(null)
+  const [abierto, setAbierto] = useState(false)
+  const showToast = useToast()
+  const reload = () => { api('GET', '/equipacion/propuestas').then(r => setPropuestas(r.data || [])).catch(() => {}) }
+  useEffect(() => { reload() }, [])
+  const resolver = async (id, decision) => {
+    setResolviendo(id)
+    try { await api('POST', `/equipacion/propuestas/${id}/resolver`, { decision }); reload() }
+    catch (e) { showToast(e.message) } finally { setResolviendo(null) }
+  }
+  if (!propuestas || propuestas.length === 0) return null
+  const pendientes = propuestas.filter(p => p.status === 'pendiente')
+  return (
+    <section className="org__section">
+      <h3 className="org__section-title">Propuestas de cambio</h3>
+      <button type="button" className="org__link-btn" onClick={() => setAbierto(a => !a)}>
+        {abierto ? '▾' : '▸'} {pendientes.length} pendiente{pendientes.length === 1 ? '' : 's'} de {propuestas.length} en total
+      </button>
+      {abierto && (
+        <ul className="org__task-list">
+          {propuestas.map(p => (
+            <li key={p.id} className="org__task">
+              <span className="org__task-name">{PROPUESTA_KIND_LABEL[p.kind] || p.kind}{p.targetLabel ? ` — ${p.targetLabel}` : ''}</span>
+              <span className="org__task-params">{p.descripcion}</span>
+              {p.motivo && <span className="org__task-params">Por qué: {p.motivo}</span>}
+              <span className="org__task-params">
+                Propuesto por {p.proposedBy || '—'} · {p.status === 'pendiente' ? 'pendiente' : p.status === 'aceptada' ? `aceptada por ${p.resolvedBy || '—'}` : `rechazada por ${p.resolvedBy || '—'}`}
+              </span>
+              {isSocio && p.status === 'pendiente' && (
+                <span className="org__periodicity-edit">
+                  <button className="org__link-btn" disabled={resolviendo === p.id} onClick={() => resolver(p.id, 'aceptada')}>Aceptar</button>
+                  <button className="org__link-btn org__link-btn--danger" disabled={resolviendo === p.id} onClick={() => resolver(p.id, 'rechazada')}>Rechazar</button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 // Crear/editar/borrar personas — "a veces participa más gente en las tareas".
 function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
   const ALL_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -1565,6 +1662,8 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
   const [editingHours, setEditingHours] = useState(null) // workerId
   const [hoursDraft, setHoursDraft] = useState(null)
   const [savingHours, setSavingHours] = useState(false)
+  // 12/12 (bloque 0): quien no es socio no puede "Editar horas" directamente — puede proponerlo.
+  const [proponiendoHorasDe, setProponiendoHorasDe] = useState(null) // workerId
   const startEditHours = w => { setEditingHours(w.id); setHoursDraft(w.workHours || { modo: 'dias', dias: {} }) }
   const saveHours = async workerId => {
     setSavingHours(true)
@@ -1646,6 +1745,9 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
             {isSocio && (
               <button className="org__link-btn" onClick={() => startEditHours(w)}>Editar horas</button>
             )}
+            {!isSocio && (
+              <button className="org__link-btn" onClick={() => setProponiendoHorasDe(cur => cur === w.id ? null : w.id)}>Proponer cambio</button>
+            )}
             {editingHours === w.id && (
               <div className="org__add-form">
                 <WorkHoursEditor value={hoursDraft} onChange={setHoursDraft} />
@@ -1654,6 +1756,15 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
                   <button className="org__btn" onClick={() => saveHours(w.id)} disabled={savingHours}>{savingHours ? 'Guardando...' : 'Guardar horas'}</button>
                 </div>
               </div>
+            )}
+            {proponiendoHorasDe === w.id && (
+              <ProponerCambioForm
+                kind="horas_equipador"
+                targetId={w.id}
+                targetLabel={w.name}
+                onDone={() => setProponiendoHorasDe(null)}
+                onCancel={() => setProponiendoHorasDe(null)}
+              />
             )}
             {w.email ? (
               <>
@@ -2376,7 +2487,7 @@ function MisTareasMovil({
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
-  moverTarea,
+  moverTarea, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -2439,6 +2550,18 @@ function MisTareasMovil({
             type="button" className="org__link-btn"
             onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}
           >editar horas</button>
+        )}
+        {!isSocio && canManage && (
+          <button
+            type="button" className="org__link-btn"
+            onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}
+          >Proponer cambio</button>
+        )}
+        {proponiendoHorasSemanaDe === a.id && (
+          <ProponerCambioForm
+            kind="horas_semana" targetId={a.id} targetLabel={a.workerName}
+            onDone={() => setProponiendoHorasSemanaDe(null)} onCancel={() => setProponiendoHorasSemanaDe(null)}
+          />
         )}
         {a.workHoursOverride && <p className="org__hint">horas cambiadas esta semana ({formatWorkHours(a.workHoursOverride)})</p>}
         {editingHoursFor === a.id && (
@@ -2614,6 +2737,8 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
   // plegados por defecto en vez de mezclados con el resto, igual que en el buscador de crear
   // tareas (TaskTypePicker).
   const [showCompe, setShowCompe] = useState(false)
+  // 12/12 (bloque 0): quien no es socio no puede editar el catálogo, pero puede proponer un cambio.
+  const [proponiendo, setProponiendo] = useState(null) // { kind, targetId, targetLabel }
   const renderTipo = t => (
     <li key={t.id} className="org__task">
       {editing === t.id ? (
@@ -2637,6 +2762,17 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
               <button className="org__link-btn" onClick={() => toggleActive(t)}>Desactivar</button>
             </span>
           )}
+          {!canManage && (
+            <span className="org__periodicity-edit">
+              <button className="org__link-btn" onClick={() => setProponiendo(cur => cur?.targetId === t.id ? null : { kind: 'tipo_tarea_editar', targetId: t.id, targetLabel: t.name })}>Proponer cambio</button>
+            </span>
+          )}
+          {proponiendo?.targetId === t.id && (
+            <ProponerCambioForm
+              kind={proponiendo.kind} targetId={proponiendo.targetId} targetLabel={proponiendo.targetLabel}
+              onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+            />
+          )}
         </>
       )}
     </li>
@@ -2653,6 +2789,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
 
   return (
     <div>
+      <PropuestasPanel isSocio={canManage} />
       <section className="org__section">
         <h3 className="org__section-title">Catálogo de tareas</h3>
         <p className="org__hint">
@@ -2660,7 +2797,16 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           "personas preferidas" puestas, se reparte entre ellas (la que menos lleve esta semana); si no,
           a quien más la haya hecho antes en esta app, o turno rotatorio sin historial.{' '}
           {canManage ? 'Puedes crear tareas nuevas, editarlas o desactivarlas (nunca se borran, para no perder el histórico).' : 'Solo un socio puede crear o editar tareas del catálogo (tiempos, periodicidad, duración).'}
+          {!canManage && (
+            <>{' '}<button className="org__link-btn" onClick={() => setProponiendo(cur => cur?.kind === 'tipo_tarea_nuevo' && !cur.targetId ? null : { kind: 'tipo_tarea_nuevo', targetId: null, targetLabel: 'tipo de tarea nuevo' })}>Proponer cambio</button></>
+          )}
         </p>
+        {proponiendo?.kind === 'tipo_tarea_nuevo' && !proponiendo.targetId && (
+          <ProponerCambioForm
+            kind="tipo_tarea_nuevo" targetId={null} targetLabel="tipo de tarea nuevo"
+            onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+          />
+        )}
         <ul className="org__task-list">
           {types.filter(t => t.active !== false && !t.id?.startsWith('comp_')).map(renderTipo)}
         </ul>

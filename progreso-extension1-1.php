@@ -1636,6 +1636,16 @@ add_action('rest_api_init', function() {
         'methods' => 'POST', 'callback' => 'progreso_equip_create_loose_task', 'permission_callback' => $equip_jefe_perm,
     ));
 
+    // 12/12 (bloque 0, "Proponer cambio"): cualquiera con acceso a Organización puede proponer;
+    // solo un socio ve todas y las acepta/rechaza de verdad.
+    register_rest_route('progreso/v1', '/equipacion/propuestas', array(
+        array('methods' => 'GET',  'callback' => 'progreso_equip_get_propuestas', 'permission_callback' => $equip_perm),
+        array('methods' => 'POST', 'callback' => 'progreso_equip_crear_propuesta', 'permission_callback' => $equip_perm),
+    ));
+    register_rest_route('progreso/v1', '/equipacion/propuestas/(?P<id>\d+)/resolver', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_resolver_propuesta', 'permission_callback' => $equip_socio_perm,
+    ));
+
     register_rest_route('progreso/v1', '/equipacion/workers', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_workers', 'permission_callback' => $equip_perm,
     ));
@@ -22319,6 +22329,70 @@ function progreso_equip_actor($request) {
     return ($user && $user->ID) ? ($user->display_name ?: $user->user_login) : '';
 }
 
+// Bloque 0 (12/12): "Proponer cambio" — quien no es socio no puede editar tipos de tarea ni
+// horas, pero puede dejar constancia de qué querría cambiar y por qué, para que un socio lo
+// vea y decida. No aplica nada solo: el socio hace el cambio de verdad a mano si lo acepta.
+function progreso_equip_crear_propuesta($request) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $kind = sanitize_key((string) $request->get_param('kind'));
+    $kinds_validos = array('tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana');
+    if (!in_array($kind, $kinds_validos, true)) return new WP_Error('invalid_data', 'Tipo de propuesta no válido.', array('status' => 400));
+    $descripcion = trim((string) $request->get_param('descripcion'));
+    if ($descripcion === '') return new WP_Error('invalid_data', 'Falta describir qué se propone cambiar.', array('status' => 400));
+    $target_id = $request->get_param('targetId');
+    $target_label = trim((string) $request->get_param('targetLabel'));
+    $motivo = trim((string) $request->get_param('motivo'));
+
+    $wpdb->insert(progreso_equip_table('cambio_propuestas'), array(
+        'kind' => $kind,
+        'target_id' => $target_id !== null ? sanitize_text_field((string) $target_id) : null,
+        'target_label' => $target_label !== '' ? sanitize_text_field($target_label) : null,
+        'descripcion' => sanitize_textarea_field($descripcion),
+        'motivo' => $motivo !== '' ? sanitize_textarea_field($motivo) : null,
+        'status' => 'pendiente',
+        'proposed_by' => progreso_equip_actor($request),
+        'proposed_at' => current_time('mysql'),
+    ), array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'));
+    return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
+}
+
+function progreso_equip_get_propuestas($request) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $rows = $wpdb->get_results(
+        "SELECT * FROM " . progreso_equip_table('cambio_propuestas') . "
+         ORDER BY (status = 'pendiente') DESC, proposed_at DESC", ARRAY_A
+    );
+    return rest_ensure_response(array('success' => true, 'data' => array_map(function($r) {
+        return array(
+            'id' => intval($r['id']), 'kind' => $r['kind'], 'targetId' => $r['target_id'], 'targetLabel' => $r['target_label'],
+            'descripcion' => $r['descripcion'], 'motivo' => $r['motivo'], 'status' => $r['status'],
+            'proposedBy' => $r['proposed_by'], 'proposedAt' => $r['proposed_at'],
+            'resolvedBy' => $r['resolved_by'], 'resolvedAt' => $r['resolved_at'], 'notaResolucion' => $r['nota_resolucion'],
+        );
+    }, $rows)));
+}
+
+function progreso_equip_resolver_propuesta($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $decision = sanitize_key((string) $request->get_param('decision'));
+    if (!in_array($decision, array('aceptada', 'rechazada'), true)) {
+        return new WP_Error('invalid_data', 'Decisión no válida.', array('status' => 400));
+    }
+    $existe = $wpdb->get_var($wpdb->prepare("SELECT id FROM " . progreso_equip_table('cambio_propuestas') . " WHERE id = %d", $id));
+    if (!$existe) return new WP_Error('not_found', 'Propuesta no encontrada.', array('status' => 404));
+    $nota = trim((string) $request->get_param('nota'));
+    $wpdb->update(progreso_equip_table('cambio_propuestas'), array(
+        'status' => $decision,
+        'resolved_by' => progreso_equip_actor($request),
+        'resolved_at' => current_time('mysql'),
+        'nota_resolucion' => $nota !== '' ? sanitize_textarea_field($nota) : null,
+    ), array('id' => $id), array('%s', '%s', '%s', '%s'), array('%d'));
+    return rest_ensure_response(array('success' => true));
+}
+
 // Ramiro 12/11 11:35: "no pueden editar alguien que no sea Álvaro o los socios las tareas, ni
 // Ana ni Edu ni Sara" — ni en la interfaz ni en la API. Un socio siempre vale; para "Álvaro" (el
 // jefe de equipación) no se hardcodea el nombre — se mira qué worker tiene is_lead=1 y se
@@ -22639,7 +22713,13 @@ function progreso_equip_ensure_tables() {
     // horas puestas, sigue sin apilar, como hasta ahora) y persiste la fecha resultante — por
     // eso "task_date" pasa a ser una vista derivada para quien tiene horas puestas, no el dato
     // de verdad (que es el orden + las horas). Ver progreso_equip_recalcular_apilado_semana().
-    $version = '27';
+    // v28 (12/12, Ramiro — probado en vivo la fase 1, "falta el botón Proponer cambio"): tabla
+    // blokes_equip_cambio_propuestas — bloque 0, la parte que faltaba. Quien no es socio (Álvaro
+    // incluido) no puede editar tipos de tarea ni horas, pero sí puede dejar una propuesta (qué,
+    // por qué) para que un socio la acepte o la rechace — no aplica el cambio sola, es solo un
+    // aviso con seguimiento (contador en Normas). Nada que ver con el historial de cambios con
+    // deshacer, que sigue para el final de todo esto.
+    $version = '28';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22731,6 +22811,27 @@ function progreso_equip_ensure_tables() {
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id),
         KEY task_date (task_date)
+    ) {$charset};");
+
+    // v28 — bloque 0: propuesta de cambio de quien no es socio (tipo de tarea, horas de un
+    // equipador, horas de una semana concreta). target_id es un id en texto porque según el
+    // `kind` es un task_type_id (texto), un worker_id o un assignment_id (números) — nunca se
+    // usa para hacer un JOIN de verdad, solo para que el socio sepa a qué se refiere.
+    dbDelta("CREATE TABLE " . progreso_equip_table('cambio_propuestas') . " (
+        id               bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        kind             varchar(30)          NOT NULL,
+        target_id        varchar(40)          NULL,
+        target_label     varchar(150)         NULL,
+        descripcion      text                 NOT NULL,
+        motivo           text                 NULL,
+        status           varchar(12)          NOT NULL DEFAULT 'pendiente',
+        proposed_by      varchar(100)         NULL,
+        proposed_at      datetime             NULL,
+        resolved_by      varchar(100)         NULL,
+        resolved_at      datetime             NULL,
+        nota_resolucion  text                 NULL,
+        PRIMARY KEY (id),
+        KEY status (status)
     ) {$charset};");
 
     dbDelta("CREATE TABLE " . progreso_equip_table('blocks') . " (
