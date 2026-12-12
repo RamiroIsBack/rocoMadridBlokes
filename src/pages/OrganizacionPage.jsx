@@ -76,6 +76,31 @@ function taskLabel(t, taskTypeById) {
   if (t.taskTypeId === 'custom') return t.params?.texto || 'Tarea'
   return taskTypeById[t.taskTypeId]?.name || t.taskTypeId
 }
+// 12/12 (punto 8, ronda 2): el objetivo de "Poner bloques" puede venir como rango "1-2" (el
+// valor por defecto al crear la semana) o como un número suelto (si se ha editado) — se lee el
+// mayor de los dos en el rango, igual que hace el backend (progreso_equip_objetivo_bloques_numero).
+function parseObjetivoBloques(raw) {
+  if (raw === null || raw === undefined || raw === '') return 0
+  const s = String(raw)
+  const rango = s.match(/(\d+)\s*-\s*(\d+)/)
+  if (rango) return Math.max(Number(rango[1]), Number(rango[2]))
+  const num = s.match(/\d+/)
+  return num ? Number(num[0]) : 0
+}
+// "Poner bloques" dura N bloques (el objetivo, o los ya creados si son más) por el tiempo por
+// bloque del equipador — mismo cálculo que progreso_equip_recalcular_apilado_semana(), para que
+// la tarjeta enseñe las horas reales que va a restar.
+function bloquesEfectivos(t, bloquesCreados) {
+  return Math.max(parseObjetivoBloques(t.params?.objetivo), bloquesCreados)
+}
+function taskFullLabel(t, taskTypeById, worker, bloquesCreados) {
+  const base = taskLabel(t, taskTypeById)
+  if (t.taskTypeId === 'poner_bloques' && worker?.timePerBlockMin) {
+    const n = bloquesEfectivos(t, bloquesCreados)
+    return `${base} · ${n} bloque${n === 1 ? '' : 's'} · ${formatMinutosRestantes(n * worker.timePerBlockMin)}`
+  }
+  return base
+}
 const MES_LABEL_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 // "lun 30 nov" o, con fecha de fin distinta, "lun 30 nov – vie 4 dic" — en vez de ISO
 // (Ramiro, 4/11 05:48, encargo "refina compe": las fechas en 2026-11-30 no se entienden de un vistazo).
@@ -1098,7 +1123,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 <TaskTile
                   key={t.id}
                   task={t}
-                  typeName={taskLabel(t, taskTypeById)}
+                  typeName={taskFullLabel(t, taskTypeById, worker, a.blocks?.length || 0)}
                   isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
                   dragging={dragTaskId === t.id}
                   postponing={postponing === t.id}
@@ -2263,9 +2288,13 @@ function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerI
 // y, desde el tablero de Semana, persona. Solo manda lo que ha cambiado.
 function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onCancel }) {
   const esLibre = task.taskTypeId === 'custom'
+  const esPonerBloques = task.taskTypeId === 'poner_bloques'
   const [texto, setTexto] = useState(task.params?.texto || '')
   const [notas, setNotas] = useState(task.params?.notas || '')
   const [subzona, setSubzona] = useState(task.params?.subzona || '')
+  // 12/12 (punto 8, ronda 2): el objetivo de bloques de ESTA semana, editable aquí (incluido a 0,
+  // para "esta semana no toca poner bloques" sin tener que borrar la tarea).
+  const [objetivo, setObjetivo] = useState(() => esPonerBloques ? String(parseObjetivoBloques(task.params?.objetivo)) : '')
   const [date, setDate] = useState(task.date)
   const [persona, setPersona] = useState(assignmentId)
   const [error, setError] = useState(null)
@@ -2279,6 +2308,7 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
     }
     if (notas.trim() !== (task.params?.notas || '')) body.notas = notas.trim()
     if (subzona !== (task.params?.subzona || '')) body.subzona = subzona || null
+    if (esPonerBloques && Number(objetivo) !== parseObjetivoBloques(task.params?.objetivo)) body.objetivo = Number(objetivo) || 0
     if (date !== task.date) body.date = date
     if (assignments && persona !== assignmentId) body.assignmentId = persona
     if (Object.keys(body).length === 1) { onCancel(); return }
@@ -2300,6 +2330,12 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
           {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>#{n}</option>)}
         </select>
       </div>
+      {esPonerBloques && (
+        <div className="org__add-row">
+          <label>Objetivo de bloques esta semana</label>
+          <input type="number" min="0" value={objetivo} onChange={e => setObjetivo(e.target.value)} />
+        </div>
+      )}
       <div className="org__add-row"><label>Día</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
       {assignments && (
         <div className="org__add-row">
@@ -2331,7 +2367,9 @@ function TaskTile({
   // el móvil y el ordenador hagan lo mismo" — alternativa de un clic al arrastre (que sigue
   // intacto), mismo reassignTask() de siempre.
   const [reasignando, setReasignando] = useState(false)
-  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto').map(([k, v]) => `${k}: ${v}`).join(' · ')
+  // "objetivo" ya sale dentro de typeName (taskFullLabel, "Poner bloques · N bloques · Xh") —
+  // no se repite aquí.
+  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo').map(([k, v]) => `${k}: ${v}`).join(' · ')
   const movedAway = task.status === 'retrasada' && task.movedToTaskId
   // Una tarea ya hecha no es "un atraso visible" — solo importa que quede constancia discreta
   // de que venía de antes (cowork, 11/11 05:40: en rojo a todo volumen parecía que Álvaro lo
@@ -2606,7 +2644,7 @@ function MisTareasMovil({
         <TaskLineaMovil
           key={t.id}
           task={t}
-          typeName={taskLabel(t, taskTypeById)}
+          typeName={taskFullLabel(t, taskTypeById, workerById[a.workerId], a.blocks?.length || 0)}
           isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
           canManage={canManage}
           canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}

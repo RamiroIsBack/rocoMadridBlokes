@@ -23500,6 +23500,16 @@ function progreso_equip_sanear_minutos_bloque($raw) {
     $min = max(0, (int) round(intval($raw) / 15) * 15);
     return $min > 0 ? $min : null;
 }
+// v29, punto 8 (ronda 2): el objetivo de "Poner bloques" llega como rango "1-2" (valor por
+// defecto al crear la semana, blocks_min-blocks_max) o como un número suelto si se ha editado
+// a mano — se queda con el mayor de los dos en el rango.
+function progreso_equip_objetivo_bloques_numero($raw) {
+    if ($raw === null || $raw === '') return 0;
+    if (is_numeric($raw)) return max(0, intval($raw));
+    if (preg_match('/(\d+)\s*-\s*(\d+)/', (string) $raw, $m)) return max(intval($m[1]), intval($m[2]));
+    if (preg_match('/\d+/', (string) $raw, $m)) return intval($m[0]);
+    return 0;
+}
 
 // Siguiente posición libre al final de la cola de una persona — para que una tarea añadida a
 // mano ("+ Tarea", duplicar) aparezca al final en vez de colarse delante por tener sort_order 0
@@ -23575,12 +23585,25 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         if (!$horas) $horas = progreso_equip_decodificar_work_hours($work_hours_por_worker[intval($a['worker_id'])] ?? null);
         if (!$horas) { $resumenes[$assignment_id] = null; continue; }
 
-        // 12/12 (punto 8): minutos reservados por los bloques ya planificados esta semana — 0 si
-        // no hay tiempo por bloque puesto (sin cambios de comportamiento para quien no lo usa).
-        $bloques_min = ($bloques_por_assignment[$assignment_id] ?? 0) * ($tiempo_bloque_por_worker[intval($a['worker_id'])] ?? 0);
+        // 12/12 (punto 8, ronda 2 — probado en vivo, "no quiero reservar siempre el objetivo, hay
+        // semanas que no se ponen bloques"): "Poner bloques" ya no reserva un hueco aparte de las
+        // demás tareas — dura N bloques (el objetivo que lleva la propia tarea esta semana, o los
+        // ya creados en progreso_equip_table('blocks') si son más) por el tiempo por bloque del
+        // equipador, y ocupa su sitio en la pila como cualquier otra tarea (se puede
+        // arrastrar/reordenar). Si esta semana no tiene esa tarea, no se reserva nada.
+        $tiempo_bloque = $tiempo_bloque_por_worker[intval($a['worker_id'])] ?? 0;
+        $bloques_creados = $bloques_por_assignment[$assignment_id] ?? 0;
+        $duracion_tarea = function($t) use ($tiempo_por_tipo, $tiempo_bloque, $bloques_creados) {
+            if ($t['task_type_id'] === 'poner_bloques' && $tiempo_bloque > 0) {
+                $params_t = json_decode($t['params'], true) ?: array();
+                $n = progreso_equip_objetivo_bloques_numero($params_t['objetivo'] ?? null);
+                return max($n, $bloques_creados) * $tiempo_bloque;
+            }
+            return progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
+        };
 
         $tasks = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, task_type_id, task_date, done, competition_id FROM " . progreso_equip_table('tasks') . "
+            "SELECT id, task_type_id, task_date, done, competition_id, params FROM " . progreso_equip_table('tasks') . "
              WHERE assignment_id = %d AND status != 'descartada' AND moved_to_task_id IS NULL
              ORDER BY sort_order ASC, id ASC",
             $assignment_id
@@ -23588,8 +23611,8 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
 
         if (($horas['modo'] ?? '') === 'total') {
             $total_cap = intval($horas['minutos'] ?? 0);
-            $usado = $bloques_min;
-            foreach ($tasks as $t) $usado += progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
+            $usado = 0;
+            foreach ($tasks as $t) $usado += $duracion_tarea($t);
             $resumenes[$assignment_id] = array(
                 'totalMin' => $total_cap, 'usedMin' => $usado, 'remainingMin' => $total_cap - $usado, 'days' => null,
             );
@@ -23613,7 +23636,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
 
         $resto = array();
         foreach ($tasks as $t) {
-            $dur = progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
+            $dur = $duracion_tarea($t);
             // 12/12 (arreglo, probado en vivo — "las hechas consumen horas desde el lunes en vez
             // de contar en su fecha real"): una tarea de competición nunca se mueve, y una ya
             // hecha tampoco (su fecha queda congelada desde que se marcó) — las dos solo restan
@@ -23625,24 +23648,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
             $resto[] = array('id' => intval($t['id']), 'dur' => $dur, 'fecha_actual' => $t['task_date']);
         }
 
-        // 12/12 (punto 8): los bloques planificados ocupan sitio en la pila ANTES que las tareas
-        // sueltas — se reparten como un bloque continuo de minutos (a diferencia de una tarea, sí
-        // se puede partir entre días) empezando por el lunes, dejando que el último día entre en
-        // negativo si no cabe (igual que ya pasa con el resto de tareas).
         $idx = 0;
-        $restante_bloques = $bloques_min;
-        while ($restante_bloques > 0 && $idx <= $last_idx) {
-            $hueco = max(0, $dias[$idx]['capacityMin'] - $dias[$idx]['usedMin']);
-            if ($idx === $last_idx || $restante_bloques <= $hueco) {
-                $dias[$idx]['usedMin'] += $restante_bloques;
-                $restante_bloques = 0;
-            } else {
-                $dias[$idx]['usedMin'] += $hueco;
-                $restante_bloques -= $hueco;
-                $idx++;
-            }
-        }
-
         foreach ($resto as $t) {
             if ($dias[$idx]['usedMin'] > 0 && $dias[$idx]['usedMin'] + $t['dur'] > $dias[$idx]['capacityMin'] && $idx < $last_idx) {
                 $idx++;
@@ -25141,7 +25147,7 @@ function progreso_equip_update_task($request) {
     // pero editarla, moverla de persona, cambiarle el día, el texto o la subzona es solo de
     // Álvaro o un socio — esos campos SÍ llegan por este mismo endpoint, así que el filtro va
     // aquí dentro, no en el permission_callback de la ruta (que tiene que dejar pasar "done").
-    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona');
+    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona', 'objetivo');
     foreach ($campos_restringidos as $campo) {
         if ($request->get_param($campo) !== null && !progreso_equip_puede_todo_compe()) {
             return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede editar, mover o cambiar de día una tarea.', array('status' => 403));
@@ -25201,7 +25207,7 @@ function progreso_equip_update_task($request) {
     }
     // Editar el texto (tareas de texto libre), las notas (Ramiro, 5/11 06:54) o la subzona
     // (cowork, 11/11 05:40: "+ Tarea" ya admitía subzona al crear, pero editarla no se podía).
-    if ($request->get_param('customText') !== null || $request->get_param('notas') !== null || $request->get_param('subzona') !== null) {
+    if ($request->get_param('customText') !== null || $request->get_param('notas') !== null || $request->get_param('subzona') !== null || $request->get_param('objetivo') !== null) {
         $row = $wpdb->get_row($wpdb->prepare("SELECT task_type_id, params FROM " . progreso_equip_table('tasks') . " WHERE id = %d", $id), ARRAY_A);
         if (!$row) return new WP_Error('not_found', 'Tarea no encontrada.', array('status' => 404));
         $params = json_decode($row['params'], true) ?: array();
@@ -25217,6 +25223,12 @@ function progreso_equip_update_task($request) {
         if ($request->get_param('subzona') !== null) {
             $subzona = intval($request->get_param('subzona'));
             if ($subzona < 1 || $subzona > 8) unset($params['subzona']); else $params['subzona'] = $subzona;
+        }
+        // 12/12 (punto 8, ronda 2): el objetivo de "Poner bloques" de ESTA semana — se guarda
+        // como número plano (0 incluido, "esta semana no toca poner bloques") en vez del rango
+        // "min-max" que trae por defecto al crearse.
+        if ($request->get_param('objetivo') !== null && $row['task_type_id'] === 'poner_bloques') {
+            $params['objetivo'] = (string) max(0, intval($request->get_param('objetivo')));
         }
         $upd['params'] = wp_json_encode($params ?: new stdClass()); $fmt[] = '%s';
     }
