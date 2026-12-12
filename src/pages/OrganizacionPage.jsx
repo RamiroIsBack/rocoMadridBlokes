@@ -707,15 +707,17 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // tarjeta encima de otra la coloca justo delante; las flechas del móvil intercambian con la
   // vecina. Mismo endpoint para las dos — persiste sort_order, nunca la fecha (eso lo recalcula
   // solo progreso_equip_get_week_detail() la próxima vez que se lea la semana).
-  const reorderTaskTo = async (assignmentId, taskId, beforeTaskId) => {
+  const reorderTaskTo = async (assignmentId, taskId, targetTaskId, after = false) => {
     const assignment = detail.assignments.find(a => a.id === assignmentId)
     if (!assignment) return
     const ids = [...assignment.tasks].sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date)).map(t => t.id)
     const from = ids.indexOf(taskId)
     if (from === -1) return
     ids.splice(from, 1)
-    const to = ids.indexOf(beforeTaskId)
-    ids.splice(to === -1 ? ids.length : to, 0, taskId)
+    let to = ids.indexOf(targetTaskId)
+    if (to === -1) to = ids.length
+    else if (after) to += 1
+    ids.splice(to, 0, taskId)
     try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { taskIds: ids }) } catch (e) { showToast(e.message); return }
     await openWeek(detail.id)
   }
@@ -885,6 +887,11 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   const [dragTaskId, setDragTaskId] = useState(null)
   const [dragPos, setDragPos] = useState(null)
   const [overAssignmentId, setOverAssignmentId] = useState(null)
+  // 12/12 (arreglo, probado en vivo — "al soltar sobre otra tarea a veces cae delante y a veces
+  // detrás, sin avisar"): mitad de arriba de la tarjeta = insertar delante, mitad de abajo =
+  // detrás — y se pinta una línea mientras se arrastra para que no haya que adivinarlo.
+  const [dragOverTaskId, setDragOverTaskId] = useState(null)
+  const [dragInsertAfter, setDragInsertAfter] = useState(false)
   const dragInfoRef = useRef(null)
 
   const onTileDown = (taskId, originalDate, originalAssignmentId) => e => {
@@ -898,8 +905,18 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   const onBoardMove = e => {
     if (dragInfoRef.current == null) return
     setDragPos({ x: e.clientX, y: e.clientY })
-    const col = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-assignment-id]')
+    const el = document.elementFromPoint(e.clientX, e.clientY)
+    const col = el?.closest('[data-assignment-id]')
     setOverAssignmentId(col ? Number(col.dataset.assignmentId) : null)
+    const targetTile = el?.closest('[data-task-id]')
+    const targetTaskId = targetTile ? Number(targetTile.dataset.taskId) : null
+    if (targetTaskId != null && targetTaskId !== dragInfoRef.current.taskId) {
+      const rect = targetTile.getBoundingClientRect()
+      setDragOverTaskId(targetTaskId)
+      setDragInsertAfter(e.clientY > rect.top + rect.height / 2)
+    } else {
+      setDragOverTaskId(null)
+    }
   }
   const onBoardUp = async e => {
     const info = dragInfoRef.current
@@ -907,18 +924,22 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     setDragTaskId(null)
     setDragPos(null)
     setOverAssignmentId(null)
+    setDragOverTaskId(null)
     if (!info) return
     const el = document.elementFromPoint(e.clientX, e.clientY)
     const col = el?.closest('[data-assignment-id]')
     if (!col) return
     const targetAssignmentId = Number(col.dataset.assignmentId)
     if (targetAssignmentId === info.assignmentId) {
-      // Misma persona: soltar encima de otra tarjeta reordena (bloque 6) — la fecha la decide
-      // sola el apilado la próxima vez que se lea la semana, nunca se fuerza aquí.
+      // Misma persona: soltar encima de otra tarjeta reordena (bloque 6) — delante o detrás
+      // según la mitad de la tarjeta donde se suelta — la fecha la decide sola el apilado la
+      // próxima vez que se lea la semana, nunca se fuerza aquí.
       const targetTile = el?.closest('[data-task-id]')
       const targetTaskId = targetTile ? Number(targetTile.dataset.taskId) : null
       if (targetTaskId != null && targetTaskId !== info.taskId) {
-        await reorderTaskTo(info.assignmentId, info.taskId, targetTaskId)
+        const rect = targetTile.getBoundingClientRect()
+        const after = e.clientY > rect.top + rect.height / 2
+        await reorderTaskTo(info.assignmentId, info.taskId, targetTaskId, after)
       }
       return
     }
@@ -1065,33 +1086,45 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
               .filter(t => filtroTablero === 'todas' ? true : filtroTablero === 'pendientes' ? !t.done : tareaEsRetrasada(t, todayS))
               .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
             const grupos = agruparPorDia(tareasOrdenadas, a.hoursSummary)
-            const renderTarea = t => editingTask === t.id ? (
-              <TaskEditForm
-                key={t.id} task={t} byWorkerId={workerId}
-                assignments={detail.assignments} assignmentId={a.id}
-                onDone={() => { setEditingTask(null); openWeek(detail.id) }}
-                onCancel={() => setEditingTask(null)}
-              />
-            ) : (
-              <TaskTile
-                key={t.id}
-                task={t}
-                typeName={taskLabel(t, taskTypeById)}
-                isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-                dragging={dragTaskId === t.id}
-                postponing={postponing === t.id}
-                onPointerDown={onTileDown(t.id, t.date, a.id)}
-                onToggleDone={toggleTaskDone}
-                onPostpone={postponeTask}
-                canManage={canManage}
-                onEdit={() => setEditingTask(t.id)}
-                onDelete={deleteTask}
-                deleting={deletingTask === t.id}
-                onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
-                otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
-                onReassign={reassignTask}
-              />
-            )
+            const renderTarea = t => {
+              const tile = editingTask === t.id ? (
+                <TaskEditForm
+                  key={t.id} task={t} byWorkerId={workerId}
+                  assignments={detail.assignments} assignmentId={a.id}
+                  onDone={() => { setEditingTask(null); openWeek(detail.id) }}
+                  onCancel={() => setEditingTask(null)}
+                />
+              ) : (
+                <TaskTile
+                  key={t.id}
+                  task={t}
+                  typeName={taskLabel(t, taskTypeById)}
+                  isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
+                  dragging={dragTaskId === t.id}
+                  postponing={postponing === t.id}
+                  onPointerDown={onTileDown(t.id, t.date, a.id)}
+                  onToggleDone={toggleTaskDone}
+                  onPostpone={postponeTask}
+                  canManage={canManage}
+                  onEdit={() => setEditingTask(t.id)}
+                  onDelete={deleteTask}
+                  deleting={deletingTask === t.id}
+                  onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
+                  otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
+                  onReassign={reassignTask}
+                />
+              )
+              if (dragTaskId == null || dragTaskId === t.id || dragOverTaskId !== t.id) return tile
+              // Línea de inserción (bloque 6, arreglo): muestra delante o detrás según en qué
+              // mitad de la tarjeta está el cursor mientras se arrastra.
+              return (
+                <div key={`drop-${t.id}`} className="org__tile-drop-wrap">
+                  {!dragInsertAfter && <div className="org__tile-drop-line" />}
+                  {tile}
+                  {dragInsertAfter && <div className="org__tile-drop-line" />}
+                </div>
+              )
+            }
             return (
               <div
                 key={a.id}

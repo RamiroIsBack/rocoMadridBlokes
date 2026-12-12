@@ -23579,13 +23579,15 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         $resto = array();
         foreach ($tasks as $t) {
             $dur = progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
-            if (!empty($t['competition_id'])) {
-                // Nunca se mueve: solo resta de la capacidad del día en el que ya está (si cae
-                // dentro de los días con horas puestas de esta persona).
+            // 12/12 (arreglo, probado en vivo — "las hechas consumen horas desde el lunes en vez
+            // de contar en su fecha real"): una tarea de competición nunca se mueve, y una ya
+            // hecha tampoco (su fecha queda congelada desde que se marcó) — las dos solo restan
+            // de la capacidad del día en el que YA están, nunca entran en el reparto por orden.
+            if (!empty($t['competition_id']) || $t['done']) {
                 if (isset($fecha_por_dia[$t['task_date']])) $dias[$fecha_por_dia[$t['task_date']]]['usedMin'] += $dur;
                 continue;
             }
-            $resto[] = array('id' => intval($t['id']), 'dur' => $dur, 'done' => (bool) $t['done'], 'fecha_actual' => $t['task_date']);
+            $resto[] = array('id' => intval($t['id']), 'dur' => $dur, 'fecha_actual' => $t['task_date']);
         }
 
         $idx = 0;
@@ -23595,7 +23597,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
             }
             $fecha_calculada = $dias[$idx]['date'];
             $dias[$idx]['usedMin'] += $t['dur'];
-            if (!$t['done'] && $fecha_calculada !== $t['fecha_actual']) {
+            if ($fecha_calculada !== $t['fecha_actual']) {
                 $wpdb->update(progreso_equip_table('tasks'), array('task_date' => $fecha_calculada), array('id' => $t['id']), array('%s'), array('%d'));
             }
         }
@@ -23839,15 +23841,17 @@ function progreso_equip_get_weeks_historico() {
 function progreso_equip_merge_rolled_task($week_id, $assignment_id, $type_id, $target_date, $params, $max_postponed, $earliest_original, $original_worker_id) {
     global $wpdb;
     $tasks_table = progreso_equip_table('tasks');
-    $assignments_table = progreso_equip_table('assignments');
 
+    // 12/12 (arreglo, probado en vivo — "la arrastrada de Ana apareció en la columna de Álvaro"):
+    // antes se buscaba "ya hay una tarjeta de este tipo en la semana" (a.week_id), sin mirar de
+    // quién — así que si dos personas arrastraban el mismo tipo, la segunda se fundía en la de
+    // la primera. Ahora se busca por assignment_id (de la PERSONA destino), nunca por semana.
     $existing = $wpdb->get_row($wpdb->prepare(
-        "SELECT t.* FROM {$tasks_table} t
-         JOIN {$assignments_table} a ON a.id = t.assignment_id
-         WHERE a.week_id = %d AND t.task_type_id = %s AND t.done = 0 AND t.moved_to_task_id IS NULL
-           AND t.status != 'descartada'
-         ORDER BY t.id ASC LIMIT 1",
-        $week_id, $type_id
+        "SELECT * FROM {$tasks_table}
+         WHERE assignment_id = %d AND task_type_id = %s AND done = 0 AND moved_to_task_id IS NULL
+           AND status != 'descartada'
+         ORDER BY id ASC LIMIT 1",
+        $assignment_id, $type_id
     ), ARRAY_A);
 
     if ($existing) {
@@ -23922,48 +23926,67 @@ function progreso_equip_sweep_overdue_into_current_week() {
          WHERE a.week_id = %d", $week_id
     ), ARRAY_A);
     if (!$assignments) return;
-    $target = null;
-    foreach ($assignments as $a) { if ($a['is_lead']) { $target = $a; break; } }
-    if (!$target) $target = $assignments[0];
+    $assignments_by_worker = array();
+    foreach ($assignments as $a) $assignments_by_worker[intval($a['worker_id'])] = $a;
+    $lead = null;
+    foreach ($assignments as $a) { if ($a['is_lead']) { $lead = $a; break; } }
+    if (!$lead) $lead = $assignments[0];
 
     $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
     $cerrados = blokes_club_days_cerrados($week['start_date'], date('Y-m-d', strtotime($week['start_date']) + 6 * 86400));
-    $work_days = array_filter(explode(',', $target['work_days'] !== '' ? $target['work_days'] : $target['worker_work_days']));
-    $dates = array();
-    foreach ($work_days as $wd) {
-        if (!isset($day_offset[$wd])) continue;
-        $d = date('Y-m-d', strtotime($week['start_date']) + $day_offset[$wd] * 86400);
-        if ($d >= $today && !isset($cerrados[$d])) $dates[] = $d;
-    }
-    sort($dates);
-    if (empty($dates)) $dates[] = $today;
-    $n = count($dates);
-
-    $pending_by_type = array();
-    foreach ($pending as $old) { $pending_by_type[$old['task_type_id']][] = $old; }
-
-    $i = 0;
-    foreach ($pending_by_type as $type_id => $olds) {
-        $max_postponed = 0; $earliest_original = null; $original_worker_id = null;
-        foreach ($olds as $old) {
-            $max_postponed = max($max_postponed, intval($old['postponed_count']));
-            $od = $old['original_date'] ?: $old['task_date'];
-            if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
-            if ($original_worker_id === null) {
-                $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
-            }
+    // 12/12 (arreglo, probado en vivo — "la arrastrada apareció en la columna del responsable en
+    // vez de en la de quien la tenía"): antes esto se calculaba UNA vez para el responsable y
+    // todo el mundo se arrastraba ahí; ahora cada persona recoge lo suyo, en sus propios días.
+    $dates_cache = array();
+    $dates_for = function($a) use (&$dates_cache, $day_offset, $cerrados, $week, $today) {
+        $aid = intval($a['id']);
+        if (isset($dates_cache[$aid])) return $dates_cache[$aid];
+        $work_days = array_filter(explode(',', $a['work_days'] !== '' ? $a['work_days'] : $a['worker_work_days']));
+        $dates = array();
+        foreach ($work_days as $wd) {
+            if (!isset($day_offset[$wd])) continue;
+            $d = date('Y-m-d', strtotime($week['start_date']) + $day_offset[$wd] * 86400);
+            if ($d >= $today && !isset($cerrados[$d])) $dates[] = $d;
         }
-        $target_date = $dates[$i % $n];
-        $i++;
-        $new_task_id = progreso_equip_merge_rolled_task(
-            $week_id, intval($target['id']), $type_id, $target_date, $olds[0]['params'],
-            $max_postponed, $earliest_original, $original_worker_id
-        );
-        foreach ($olds as $old) {
-            $wpdb->update($tasks_table,
-                array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
-                array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+        sort($dates);
+        if (empty($dates)) $dates[] = $today;
+        $dates_cache[$aid] = $dates;
+        return $dates;
+    };
+
+    $pending_by_worker_type = array();
+    foreach ($pending as $old) {
+        $origen = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+        $pending_by_worker_type[$origen][$old['task_type_id']][] = $old;
+    }
+
+    foreach ($pending_by_worker_type as $origen_worker_id => $por_tipo) {
+        $destino = isset($assignments_by_worker[$origen_worker_id]) ? $assignments_by_worker[$origen_worker_id] : $lead;
+        $dates = $dates_for($destino);
+        $n = count($dates);
+        $i = 0;
+        foreach ($por_tipo as $type_id => $olds) {
+            $max_postponed = 0; $earliest_original = null; $original_worker_id = null;
+            foreach ($olds as $old) {
+                $max_postponed = max($max_postponed, intval($old['postponed_count']));
+                $od = $old['original_date'] ?: $old['task_date'];
+                if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
+                if ($original_worker_id === null) {
+                    $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+                }
+            }
+            $target_date = $dates[$i % $n];
+            $i++;
+            $new_task_id = progreso_equip_merge_rolled_task(
+                $week_id, intval($destino['id']), $type_id, $target_date, $olds[0]['params'],
+                $max_postponed, $earliest_original, $original_worker_id
             );
+            foreach ($olds as $old) {
+                $wpdb->update($tasks_table,
+                    array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
+                    array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+                );
+            }
         }
     }
 }
@@ -24257,14 +24280,22 @@ function progreso_equip_create_week($request) {
         ? $crew[$lead_worker_id]
         : (!empty($crew) ? reset($crew) : null);
 
-    // 2. Nada se pierde: cualquier tarea sin hacer de una semana anterior que
-    //    todavía no se movió a mano (postpone) pasa sola a esta semana nueva,
-    //    asignada al responsable, y queda marcada "retrasada" en su semana de
-    //    origen. Una sola tarjeta por tipo de tarea (si hay varias sueltas del
-    //    mismo tipo esperando, se juntan en una, con el recuento de retrasos
-    //    más alto) para no acumular duplicados semana tras semana.
+    // 2. Nada se pierde: cualquier tarea sin hacer de una semana anterior que todavía no se
+    //    movió a mano (postpone) pasa sola a esta semana nueva, a LA MISMA PERSONA que la tenía
+    //    si sigue en el equipo esta semana (si no, al responsable), y queda marcada "retrasada"
+    //    en su semana de origen. Una sola tarjeta por tipo de tarea y persona (si hay varias
+    //    sueltas del mismo tipo esperando, se juntan en una, con el recuento de retrasos más
+    //    alto) para no acumular duplicados semana tras semana.
+    // 12/12 (arreglo, probado en vivo — "la arrastrada de Ana apareció en la columna de Álvaro,
+    // saltándose la semana del 14 y cayendo en la del 21"): (a) antes todo se juntaba en el
+    // responsable sin mirar de quién era la tarea — ahora cada persona recoge la suya; (b) si ya
+    // existe una semana anterior a esta (creada pero que todavía no ha empezado) que debería
+    // recogerla primero, se le deja a ella — progreso_equip_sweep_overdue_into_current_week() la
+    // recoge sola en cuanto le toque ser "la semana actual" — para no saltársela al crear una
+    // semana más adelante por adelantado (cowork probando varias semanas de golpe).
     $rolled_type_ids = array();
-    if ($rollover_target) {
+    $rolled_by_worker = array(); // worker_id => nº de tareas arrastradas, para el aviso del paso 4
+    if (!empty($crew)) {
         // Solo se arrastran tareas cuyo día ya ha pasado (no las de la
         // semana en curso que todavía no han llegado a su fecha): una
         // semana nueva puede crearse mientras la anterior aún no termina.
@@ -24280,39 +24311,52 @@ function progreso_equip_create_week($request) {
              JOIN " . progreso_equip_table('weeks') . " wk ON wk.id = a.week_id
              WHERE t.task_date < %s AND t.done = 0 AND t.moved_to_task_id IS NULL
                AND t.status != 'descartada'
-               AND wk.start_date < %s AND wk.id != %d AND wk.is_test = %d",
-            $today, $start_date, $week_id, $is_test
+               AND wk.start_date < %s AND wk.id != %d AND wk.is_test = %d
+               AND NOT EXISTS (
+                   SELECT 1 FROM " . progreso_equip_table('weeks') . " wk2
+                   WHERE wk2.archived = 0 AND wk2.is_test = %d
+                     AND wk2.start_date > wk.start_date AND wk2.start_date < %s
+               )",
+            $today, $start_date, $week_id, $is_test, $is_test, $start_date
         ), ARRAY_A);
-        $pending_by_type = array();
-        foreach ($pending as $old) { $pending_by_type[$old['task_type_id']][] = $old; }
+        $pending_by_worker_type = array();
+        foreach ($pending as $old) {
+            $origen = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+            $pending_by_worker_type[$origen][$old['task_type_id']][] = $old;
+        }
 
-        $dates = $rollover_target['dates'];
-        $n = count($dates);
-        $i = 0;
-        foreach ($pending_by_type as $type_id => $olds) {
-            $rolled_type_ids[$type_id] = true;
-            $max_postponed = 0;
-            $earliest_original = null;
-            $original_worker_id = null;
-            foreach ($olds as $old) {
-                $max_postponed = max($max_postponed, intval($old['postponed_count']));
-                $od = $old['original_date'] ?: $old['task_date'];
-                if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
-                if ($original_worker_id === null) {
-                    $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+        foreach ($pending_by_worker_type as $origen_worker_id => $por_tipo) {
+            $destino = isset($crew[$origen_worker_id]) ? $crew[$origen_worker_id] : $rollover_target;
+            if (!$destino) continue;
+            $dates = $destino['dates'];
+            $n = count($dates);
+            $i = 0;
+            foreach ($por_tipo as $type_id => $olds) {
+                $rolled_type_ids[$type_id] = true;
+                $max_postponed = 0;
+                $earliest_original = null;
+                $original_worker_id = null;
+                foreach ($olds as $old) {
+                    $max_postponed = max($max_postponed, intval($old['postponed_count']));
+                    $od = $old['original_date'] ?: $old['task_date'];
+                    if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
+                    if ($original_worker_id === null) {
+                        $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+                    }
                 }
-            }
-            $target_date = $n > 0 ? $dates[$i % $n] : $start_date;
-            $i++;
-            $new_task_id = progreso_equip_merge_rolled_task(
-                $week_id, $rollover_target['assignment_id'], $type_id, $target_date, $olds[0]['params'],
-                $max_postponed, $earliest_original, $original_worker_id
-            );
-            foreach ($olds as $old) {
-                $wpdb->update($tasks_table,
-                    array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
-                    array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+                $target_date = $n > 0 ? $dates[$i % $n] : $start_date;
+                $i++;
+                $new_task_id = progreso_equip_merge_rolled_task(
+                    $week_id, $destino['assignment_id'], $type_id, $target_date, $olds[0]['params'],
+                    $max_postponed, $earliest_original, $original_worker_id
                 );
+                $rolled_by_worker[intval($destino['worker']['id'])] = ($rolled_by_worker[intval($destino['worker']['id'])] ?? 0) + 1;
+                foreach ($olds as $old) {
+                    $wpdb->update($tasks_table,
+                        array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
+                        array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+                    );
+                }
             }
         }
     }
@@ -24322,7 +24366,6 @@ function progreso_equip_create_week($request) {
     //    toca ya (no hace falta esperar a que pasen las N semanas de una
     //    tarea que nunca se llegó a hacer). Si ya viene una retrasada de ese
     //    tipo (paso 2), no se genera otra — la retrasada ya cubre esta semana.
-    $rolled_count = count($rolled_type_ids);
 
     $due_types = array();
     foreach ($task_types as $type) {
@@ -24372,8 +24415,9 @@ function progreso_equip_create_week($request) {
     //      hecho en el histórico de la propia app; sin historial, turno rotatorio — igual que
     //      antes.
     $warnings = array();
-    if ($rolled_count > 0 && $rollover_target) {
-        $warnings[] = "{$rolled_count} tarea(s) retrasada(s) asignada(s) a {$rollover_target['worker']['name']} para repartir.";
+    foreach ($rolled_by_worker as $wid => $n) {
+        if (!isset($crew[$wid])) continue;
+        $warnings[] = "{$n} tarea(s) retrasada(s) asignada(s) a {$crew[$wid]['worker']['name']} para repartir.";
     }
     $rr_cursor = 0;
     foreach ($due_types as $type) {
@@ -25190,9 +25234,9 @@ function progreso_equip_cerrar_arrastradas($request) {
 // Las tareas no se cancelan: solo se mueven a la semana siguiente. La
 // original se queda en su semana marcada "retrasada" (histórico de lo que
 // se fue quedando atrás) y se crea una copia en la semana siguiente para
-// el responsable, que la reparte. Si esa semana siguiente no existe
-// todavía, la tarea queda "retrasada" sin copia — progreso_equip_create_week
-// la recoge sola en cuanto se cree esa semana.
+// la MISMA persona (si ya no está esa semana, al responsable). Si esa
+// semana siguiente no existe todavía, la tarea queda "retrasada" sin copia
+// — progreso_equip_create_week la recoge sola en cuanto se cree esa semana.
 function progreso_equip_postpone_task($request) {
     global $wpdb;
     $id = intval($request['id']);
@@ -25222,23 +25266,34 @@ function progreso_equip_postpone_task($request) {
         return rest_ensure_response(array('success' => true, 'queued' => true));
     }
 
-    $lead_assignment = $wpdb->get_row($wpdb->prepare(
-        "SELECT a.id FROM " . progreso_equip_table('assignments') . " a
-         JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
-         WHERE a.week_id = %d ORDER BY w.is_lead DESC, a.id ASC LIMIT 1", intval($next_week['id'])
+    // 12/12 (arreglo, probado en vivo — "tiene que ir a la misma persona, no al responsable"):
+    // primero se busca la asignación de la MISMA persona que tenía la tarea en la semana
+    // siguiente; solo si ya no está en el equipo esa semana se cae al responsable.
+    $origen_worker_id = $task['original_worker_id'] ? intval($task['original_worker_id']) : intval($task['worker_id']);
+    $destino_assignment = $wpdb->get_row($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND worker_id = %d LIMIT 1",
+        intval($next_week['id']), $origen_worker_id
     ), ARRAY_A);
-    if (!$lead_assignment) {
+    if (!$destino_assignment) {
+        $destino_assignment = $wpdb->get_row($wpdb->prepare(
+            "SELECT a.id FROM " . progreso_equip_table('assignments') . " a
+             JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
+             WHERE a.week_id = %d ORDER BY w.is_lead DESC, a.id ASC LIMIT 1", intval($next_week['id'])
+        ), ARRAY_A);
+    }
+    if (!$destino_assignment) {
         $wpdb->update($tasks_table, array('status' => 'retrasada'), array('id' => $id), array('%s'), array('%d'));
         return rest_ensure_response(array('success' => true, 'queued' => true));
     }
 
     // Igual que el barrido y el arrastre al crear semana: si en la semana siguiente ya hay una
-    // tarjeta pendiente de este mismo tipo, se junta con ella (sube su ×n) en vez de crear una
-    // segunda tarjeta del mismo tipo esa semana (cowork, 1/11 17:20 — «regar» salía duplicada).
+    // tarjeta pendiente de este mismo tipo PARA ESA MISMA PERSONA, se junta con ella (sube su
+    // ×n) en vez de crear una segunda tarjeta del mismo tipo esa semana (cowork, 1/11 17:20 —
+    // «regar» salía duplicada).
     $new_task_id = progreso_equip_merge_rolled_task(
-        intval($next_week['id']), intval($lead_assignment['id']), $task['task_type_id'], $next_start, $task['params'],
+        intval($next_week['id']), intval($destino_assignment['id']), $task['task_type_id'], $next_start, $task['params'],
         intval($task['postponed_count']), $task['original_date'] ?: $task['task_date'],
-        $task['original_worker_id'] ? intval($task['original_worker_id']) : intval($task['worker_id'])
+        $origen_worker_id
     );
 
     $wpdb->update($tasks_table,
