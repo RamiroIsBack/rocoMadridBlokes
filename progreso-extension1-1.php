@@ -1711,6 +1711,12 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/assignments/(?P<id>\d+)/quitar', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_quitar_assignment', 'permission_callback' => $equip_jefe_perm,
     ));
+    // 12/12 (fase 2, bloque 6): orden de "hacerlo" dentro de la columna de una persona —
+    // arrastrar en escritorio, flechas arriba/abajo en móvil. Álvaro puede reordenar aunque no
+    // pueda editar tipos/horas (bloque 0: "Álvaro SÍ puede reordenar/reasignar tareas").
+    register_rest_route('progreso/v1', '/equipacion/assignments/(?P<id>\d+)/orden', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_reordenar_tareas', 'permission_callback' => $equip_jefe_perm,
+    ));
 
     register_rest_route('progreso/v1', '/equipacion/today', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_today', 'permission_callback' => $equip_perm,
@@ -22377,7 +22383,8 @@ function progreso_equip_create_loose_task($request) {
         'assignment_id' => $assignment_id, 'task_type_id' => $task_type_id, 'task_date' => $date,
         'params' => wp_json_encode($params), 'done' => 0, 'status' => 'pendiente', 'original_date' => $date,
         'created_by' => progreso_equip_actor($request), 'created_at' => current_time('mysql'),
-    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s'));
+        'sort_order' => progreso_equip_siguiente_sort_order($assignment_id),
+    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%d'));
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
@@ -22623,7 +22630,16 @@ function progreso_equip_ensure_tables() {
     // "duración total para completarla" (null = cabe en una sola asignación). Editar estos tres
     // sitios (tipos de tarea, horas de un equipador, horas de una semana concreta) pasa a ser
     // solo de un socio — ni Álvaro ni gestión.
-    $version = '26';
+    // v27 (12/12, Ramiro — "tiempos, horas... reparto por días y orden de tareas"), fase 2
+    // (apilado por día + orden): tasks.sort_order — orden de "hacerlo" dentro de la columna de
+    // una persona, editable a mano (arrastrar/flechas) y propuesto por el auto-reparto (compe
+    // primero, luego arrastradas, luego el resto). progreso_equip_get_week_detail() recalcula,
+    // en cada lectura, en qué día de la semana cae cada tarea apilando por orden sobre las horas
+    // efectivas de esa persona esa semana (work_hours_override > workers.work_hours; si no hay
+    // horas puestas, sigue sin apilar, como hasta ahora) y persiste la fecha resultante — por
+    // eso "task_date" pasa a ser una vista derivada para quien tiene horas puestas, no el dato
+    // de verdad (que es el orden + las horas). Ver progreso_equip_recalcular_apilado_semana().
+    $version = '27';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22707,6 +22723,7 @@ function progreso_equip_ensure_tables() {
         original_worker_id bigint(20) UNSIGNED NULL,
         competition_id    bigint(20) UNSIGNED NULL,
         manual             tinyint(1)          NOT NULL DEFAULT 0,
+        sort_order        smallint(5)         NOT NULL DEFAULT 0,
         created_by        varchar(100)        NULL,
         created_at        datetime            NULL,
         updated_by        varchar(100)        NULL,
@@ -23369,6 +23386,130 @@ function progreso_equip_decodificar_work_hours($json) {
     return is_array($v) ? $v : null;
 }
 
+// Siguiente posición libre al final de la cola de una persona — para que una tarea añadida a
+// mano ("+ Tarea", duplicar) aparezca al final en vez de colarse delante por tener sort_order 0
+// por defecto. 200 es la banda del "resto" que usa progreso_equip_create_week() (compe=0,
+// arrastradas=100, resto=200+), así que una tarea nueva cae ahí o más atrás todavía.
+function progreso_equip_siguiente_sort_order($assignment_id) {
+    global $wpdb;
+    $max = $wpdb->get_var($wpdb->prepare(
+        "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
+    ));
+    return $max !== null ? intval($max) + 1 : 200;
+}
+
+// Cuánto dura una asignación de este tipo de tarea (bloque 1: "tiempo por asignación", 30 min
+// por defecto si el tipo no lo tiene puesto o es una tarea de texto libre "custom").
+function progreso_equip_duracion_tarea_tipo($task_type_id, $tiempo_por_tipo) {
+    return isset($tiempo_por_tipo[$task_type_id]) ? $tiempo_por_tipo[$task_type_id] : 30;
+}
+
+// 12/12 (fase 2, bloque 4/5): recalcula en qué día de la semana cae cada tarea SIN HACER de
+// cada persona, apilando por orden (tasks.sort_order) sobre sus horas EFECTIVAS de esta semana
+// — work_hours_override de la asignación si lo hay, si no workers.work_hours; si ninguna de las
+// dos existe, esa persona sigue sin apilar (como hasta ahora, el reparto de siempre manda). Las
+// tareas de una competición (competition_id) nunca cambian de fecha aquí — el plan de la compe
+// sigue como está — pero SÍ restan de la capacidad del día en el que ya caen, para que el resto
+// de tareas cuente bien cuánto hueco les queda de verdad. Una vez hecha, la fecha de una tarea
+// queda congelada (no se vuelve a mover al releer la semana). Devuelve, por assignment_id, el
+// resumen de horas para el contador del bloque 5 (null = esa persona no tiene horas puestas).
+function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
+    global $wpdb;
+    $week = $wpdb->get_row($wpdb->prepare(
+        "SELECT start_date FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id
+    ), ARRAY_A);
+    if (!$week) return array();
+    $week_start = $week['start_date'];
+    $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+    $dias_orden = array('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun');
+
+    $worker_ids = array_values(array_unique(array_map(function($a) { return intval($a['worker_id']); }, $assignments)));
+    $work_hours_por_worker = array();
+    if ($worker_ids) {
+        $ph = implode(',', array_fill(0, count($worker_ids), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, work_hours FROM " . progreso_equip_table('workers') . " WHERE id IN ($ph)", ...$worker_ids
+        ), ARRAY_A);
+        foreach ($rows as $r) $work_hours_por_worker[intval($r['id'])] = $r['work_hours'];
+    }
+    $tipos = $wpdb->get_results("SELECT id, tiempo_asignacion_min FROM " . progreso_equip_table('task_types'), ARRAY_A);
+    $tiempo_por_tipo = array();
+    foreach ($tipos as $t) $tiempo_por_tipo[$t['id']] = intval($t['tiempo_asignacion_min'] ?: 30);
+
+    $resumenes = array();
+    foreach ($assignments as $a) {
+        $assignment_id = intval($a['id']);
+        $horas = progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null);
+        if (!$horas) $horas = progreso_equip_decodificar_work_hours($work_hours_por_worker[intval($a['worker_id'])] ?? null);
+        if (!$horas) { $resumenes[$assignment_id] = null; continue; }
+
+        $tasks = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, task_type_id, task_date, done, competition_id FROM " . progreso_equip_table('tasks') . "
+             WHERE assignment_id = %d AND status != 'descartada' AND moved_to_task_id IS NULL
+             ORDER BY sort_order ASC, id ASC",
+            $assignment_id
+        ), ARRAY_A);
+
+        if (($horas['modo'] ?? '') === 'total') {
+            $total_cap = intval($horas['minutos'] ?? 0);
+            $usado = 0;
+            foreach ($tasks as $t) $usado += progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
+            $resumenes[$assignment_id] = array(
+                'totalMin' => $total_cap, 'usedMin' => $usado, 'remainingMin' => $total_cap - $usado, 'days' => null,
+            );
+            continue;
+        }
+
+        $dias = array();
+        foreach ($dias_orden as $code) {
+            $min = intval($horas['dias'][$code] ?? 0);
+            if ($min <= 0) continue;
+            $dias[] = array(
+                'code' => $code,
+                'date' => date('Y-m-d', strtotime($week_start) + $day_offset[$code] * 86400),
+                'capacityMin' => $min, 'usedMin' => 0,
+            );
+        }
+        if (!$dias) { $resumenes[$assignment_id] = null; continue; }
+        $last_idx = count($dias) - 1;
+        $fecha_por_dia = array();
+        foreach ($dias as $i => $d) $fecha_por_dia[$d['date']] = $i;
+
+        $resto = array();
+        foreach ($tasks as $t) {
+            $dur = progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo);
+            if (!empty($t['competition_id'])) {
+                // Nunca se mueve: solo resta de la capacidad del día en el que ya está (si cae
+                // dentro de los días con horas puestas de esta persona).
+                if (isset($fecha_por_dia[$t['task_date']])) $dias[$fecha_por_dia[$t['task_date']]]['usedMin'] += $dur;
+                continue;
+            }
+            $resto[] = array('id' => intval($t['id']), 'dur' => $dur, 'done' => (bool) $t['done'], 'fecha_actual' => $t['task_date']);
+        }
+
+        $idx = 0;
+        foreach ($resto as $t) {
+            if ($dias[$idx]['usedMin'] > 0 && $dias[$idx]['usedMin'] + $t['dur'] > $dias[$idx]['capacityMin'] && $idx < $last_idx) {
+                $idx++;
+            }
+            $fecha_calculada = $dias[$idx]['date'];
+            $dias[$idx]['usedMin'] += $t['dur'];
+            if (!$t['done'] && $fecha_calculada !== $t['fecha_actual']) {
+                $wpdb->update(progreso_equip_table('tasks'), array('task_date' => $fecha_calculada), array('id' => $t['id']), array('%s'), array('%d'));
+            }
+        }
+
+        $total_cap = array_sum(array_column($dias, 'capacityMin'));
+        $total_usado = array_sum(array_column($dias, 'usedMin'));
+        foreach ($dias as &$d) $d['remainingMin'] = $d['capacityMin'] - $d['usedMin'];
+        unset($d);
+        $resumenes[$assignment_id] = array(
+            'totalMin' => $total_cap, 'usedMin' => $total_usado, 'remainingMin' => $total_cap - $total_usado, 'days' => $dias,
+        );
+    }
+    return $resumenes;
+}
+
 function progreso_equip_get_workers() {
     global $wpdb;
     progreso_equip_ensure_tables();
@@ -23612,11 +23753,14 @@ function progreso_equip_merge_rolled_task($week_id, $assignment_id, $type_id, $t
         $existing_original = $existing['original_date'] ?: $existing['task_date'];
         $new_original = ($earliest_original !== null && $earliest_original < $existing_original) ? $earliest_original : $existing_original;
         $new_original_worker = $existing['original_worker_id'] ? intval($existing['original_worker_id']) : $original_worker_id;
+        // 12/12 (fase 2, bloque 6): las arrastradas van en su propia banda de orden (100 — detrás
+        // de compe, delante del resto) aunque la tarjeta ya existiera con otro sort_order.
         $wpdb->update($tasks_table, array(
             'postponed_count'    => max(intval($existing['postponed_count']), $max_postponed + 1),
             'original_date'      => $new_original,
             'original_worker_id' => $new_original_worker,
-        ), array('id' => intval($existing['id'])), array('%d', '%s', '%d'), array('%d'));
+            'sort_order'         => 100,
+        ), array('id' => intval($existing['id'])), array('%d', '%s', '%d', '%d'), array('%d'));
         return intval($existing['id']);
     }
 
@@ -23630,7 +23774,8 @@ function progreso_equip_merge_rolled_task($week_id, $assignment_id, $type_id, $t
         'original_date'       => $earliest_original,
         'postponed_count'     => $max_postponed + 1,
         'original_worker_id'  => $original_worker_id,
-    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d'));
+        'sort_order'          => 100,
+    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d', '%d'));
     return $wpdb->insert_id;
 }
 
@@ -24103,6 +24248,16 @@ function progreso_equip_create_week($request) {
         $gap = $weeks_n * 7 * 86400 - 86400; // un día de margen por redondeo
         if (!$last || (strtotime($start_date) - strtotime($last)) >= $gap) $due_types[] = $type;
     }
+    // 12/12 (fase 2, bloque 6): "el auto-reparto propone un orden inicial (primero compe, luego
+    // arrastradas, luego el resto)" — las arrastradas ya se insertaron en el paso 2 con
+    // sort_order 100; aquí solo hace falta que, dentro de $due_types, compe vaya antes que el
+    // resto (banda 0 vs 200 en el paso 5) — usort es estable desde PHP 8, así que el orden
+    // relativo dentro de cada banda no cambia.
+    usort($due_types, function($a, $b) {
+        $pa = (($a['periodicidadModo'] ?? 'semanas') === 'compe') ? 0 : 1;
+        $pb = (($b['periodicidadModo'] ?? 'semanas') === 'compe') ? 0 : 1;
+        return $pa <=> $pb;
+    });
 
     // 4. ¿Quién recibe cada tarea que toca?
     //    - "lead_only": siempre al responsable (se marca a mano para lo que de verdad solo
@@ -24170,6 +24325,9 @@ function progreso_equip_create_week($request) {
             $default_params = array();
             if (in_array('subzona', $type['params'], true))  $default_params['subzona']  = $info['subzones'][0] ?? null;
             if (in_array('objetivo', $type['params'], true)) $default_params['objetivo'] = "{$info['blocks_min']}-{$info['blocks_max']}";
+            // Bloque 6: orden inicial propuesto — compe (0) antes que el resto (200) — $i ya
+            // refleja esa prioridad porque $due_types/$queue quedó ordenado arriba.
+            $banda = (($type['periodicidadModo'] ?? 'semanas') === 'compe') ? 0 : 200;
             $wpdb->insert($tasks_table, array(
                 'assignment_id'      => $info['assignment_id'],
                 'task_type_id'       => $type['id'],
@@ -24179,7 +24337,8 @@ function progreso_equip_create_week($request) {
                 'status'             => 'pendiente',
                 'original_date'      => $date,
                 'original_worker_id' => $info['worker']['id'],
-            ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d'));
+                'sort_order'         => $banda + $i,
+            ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d'));
         }
     }
 
@@ -24254,6 +24413,11 @@ function progreso_equip_get_week_detail($request) {
          WHERE a.week_id = %d AND a.removed_at IS NULL ORDER BY w.is_lead DESC, w.name ASC", $week_id
     ), ARRAY_A);
 
+    // 12/12 (fase 2, bloque 4/5): antes de leer las tareas, recalcula en qué día cae cada una
+    // (apilado por orden sobre las horas efectivas) para quien ya tiene horas puestas — persiste
+    // la fecha que resulte, así que la SELECT de abajo ya la lee actualizada.
+    $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
+
     $assignment_ids = array_map(function($a) { return intval($a['id']); }, $assignments);
     $tasks_by_assignment  = array();
     $blocks_by_assignment = array();
@@ -24263,7 +24427,7 @@ function progreso_equip_get_week_detail($request) {
         // equipo (contaba como pendiente/retrasada en Semana y en la tira) — se queda solo en
         // Ver histórico (progreso_equip_get_weeks_historico() no filtra por status).
         $tasks = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM " . progreso_equip_table('tasks') . " WHERE assignment_id IN ($ph) AND status != 'descartada' ORDER BY task_date ASC, id ASC",
+            "SELECT * FROM " . progreso_equip_table('tasks') . " WHERE assignment_id IN ($ph) AND status != 'descartada' ORDER BY task_date ASC, sort_order ASC, id ASC",
             ...$assignment_ids
         ), ARRAY_A);
         $moved_to_ids = array_values(array_filter(array_map(function($t) { return intval($t['moved_to_task_id']); }, $tasks)));
@@ -24291,6 +24455,7 @@ function progreso_equip_get_week_detail($request) {
                 // necesita saber qué tareas son de compe para ponerlas primero — antes no se
                 // mandaba, aunque la columna ya existe desde que se generan los planes de compe.
                 'competitionId' => $t['competition_id'] ? intval($t['competition_id']) : null,
+                'sortOrder' => intval($t['sort_order']),
             );
         }
         $blocks = $wpdb->get_results($wpdb->prepare(
@@ -24313,7 +24478,7 @@ function progreso_equip_get_week_detail($request) {
     foreach ($assignments as $a) $nombres_por_assignment[intval($a['id'])] = $a['worker_name'];
     $reales_por_assignment = progreso_equip_contar_blokes_reales_semana($week['start_date'], $nombres_por_assignment);
 
-    $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment) {
+    $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment, $hours_summary_por_assignment) {
         $id = intval($a['id']);
         return array(
             'id' => $id, 'workerId' => intval($a['worker_id']), 'workerName' => $a['worker_name'], 'isLead' => (bool) $a['is_lead'],
@@ -24321,6 +24486,7 @@ function progreso_equip_get_week_detail($request) {
             'blocksMin' => intval($a['blocks_min']), 'blocksMax' => intval($a['blocks_max']), 'status' => $a['status'],
             'workDays' => array_values(array_filter(explode(',', $a['work_days']))),
             'workHoursOverride' => progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null),
+            'hoursSummary' => $hours_summary_por_assignment[$id] ?? null,
             'tasks' => $tasks_by_assignment[$id] ?? array(), 'blocks' => $blocks_by_assignment[$id] ?? array(),
             'blokesRealesCreados' => intval($reales_por_assignment[$id] ?? 0),
         );
@@ -24424,6 +24590,31 @@ function progreso_equip_week_add_assignment($request) {
 // progreso_equip_get_week_detail() deje de enseñarla como columna activa (sigue intacta en Ver
 // histórico). removeFromNextWeek=1 hace lo mismo en la semana siguiente, si ya existe y la
 // persona sigue en ella.
+// POST /equipacion/assignments/{id}/orden — nuevo orden de "hacerlo" para las tareas de esta
+// persona esta semana (fase 2, bloque 6): `taskIds` con TODOS los ids activos de esa asignación,
+// en el orden que deben quedar. progreso_equip_get_week_detail() recalcula el apilado por día a
+// partir de este orden la próxima vez que se lea la semana (progreso_equip_recalcular_apilado_
+// semana()) — aquí solo se guarda la posición, nunca la fecha.
+function progreso_equip_reordenar_tareas($request) {
+    global $wpdb;
+    $assignment_id = intval($request['id']);
+    $task_ids = array_values(array_unique(array_filter(array_map('intval', (array) $request->get_param('taskIds')))));
+    if (!$task_ids) return new WP_Error('invalid_data', 'Falta el orden (taskIds).', array('status' => 400));
+
+    $existentes = array_map('intval', $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
+    )));
+    foreach ($task_ids as $tid) {
+        if (!in_array($tid, $existentes, true)) {
+            return new WP_Error('invalid_data', 'Esa tarea no es de esta persona esta semana.', array('status' => 400));
+        }
+    }
+    foreach ($task_ids as $i => $tid) {
+        $wpdb->update(progreso_equip_table('tasks'), array('sort_order' => $i), array('id' => $tid), array('%d'), array('%d'));
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
 function progreso_equip_quitar_assignment($request) {
     global $wpdb;
     $id = intval($request['id']);
@@ -24994,7 +25185,8 @@ function progreso_equip_duplicar_tarea($request) {
             'params'         => $task['params'], 'done' => 0, 'status' => 'pendiente', 'original_date' => $task['task_date'],
             'competition_id' => $task['competition_id'], 'manual' => intval($task['manual']),
             'created_by'     => progreso_equip_actor($request), 'created_at' => current_time('mysql'),
-        ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d', '%s', '%s'));
+            'sort_order'     => progreso_equip_siguiente_sort_order($assignment_id),
+        ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d', '%s', '%s', '%d'));
         $creadas++;
     }
     return rest_ensure_response(array('success' => true, 'creadas' => $creadas, 'omitidas' => $omitidas));

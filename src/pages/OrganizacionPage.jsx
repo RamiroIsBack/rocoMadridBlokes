@@ -703,6 +703,33 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     await openWeek(detail.id)
     setMoving(false)
   }
+  // 12/12 (fase 2, bloque 6): orden de "hacerlo" dentro de la columna de una persona — soltar una
+  // tarjeta encima de otra la coloca justo delante; las flechas del móvil intercambian con la
+  // vecina. Mismo endpoint para las dos — persiste sort_order, nunca la fecha (eso lo recalcula
+  // solo progreso_equip_get_week_detail() la próxima vez que se lea la semana).
+  const reorderTaskTo = async (assignmentId, taskId, beforeTaskId) => {
+    const assignment = detail.assignments.find(a => a.id === assignmentId)
+    if (!assignment) return
+    const ids = [...assignment.tasks].sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date)).map(t => t.id)
+    const from = ids.indexOf(taskId)
+    if (from === -1) return
+    ids.splice(from, 1)
+    const to = ids.indexOf(beforeTaskId)
+    ids.splice(to === -1 ? ids.length : to, 0, taskId)
+    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { taskIds: ids }) } catch (e) { showToast(e.message); return }
+    await openWeek(detail.id)
+  }
+  const moverTarea = async (assignmentId, taskId, delta) => {
+    const assignment = detail.assignments.find(a => a.id === assignmentId)
+    if (!assignment) return
+    const ids = ordenarTareasMovil(assignment.tasks, todayStr()).map(t => t.id)
+    const idx = ids.indexOf(taskId)
+    const swapWith = idx + delta
+    if (idx === -1 || swapWith < 0 || swapWith >= ids.length) return
+    ;[ids[idx], ids[swapWith]] = [ids[swapWith], ids[idx]]
+    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { taskIds: ids }) } catch (e) { showToast(e.message); return }
+    await openWeek(detail.id)
+  }
   const toggleTaskDone = async (taskId, done) => {
     setDetail(d => ({
       ...d,
@@ -839,7 +866,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     const retrasadaTasks = detail.assignments.reduce((n, a) => n + a.tasks.filter(t => t.status === 'retrasada').length, 0)
     const msg = (doneTasks === 0 && blocksCount === 0 && retrasadaTasks === 0)
       ? '¿Borrar esta semana? No tiene nada hecho todavía.'
-      : `Tiene ${doneTasks} tarea(s) hecha(s), ${retrasadaTasks} retrasada(s) y ${blocksCount} bloque(s): se archivará (no se borra el histórico), no se borrará.`
+      : `Tiene ${doneTasks} tarea(s) hecha(s), ${retrasadaTasks} pendiente(s) de antes y ${blocksCount} bloque(s): se archivará (no se borra el histórico), no se borrará.`
     if (!window.confirm(msg)) return
     try {
       const res = await api('DELETE', `/equipacion/weeks/${detail.id}`)
@@ -883,9 +910,18 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     const col = el?.closest('[data-assignment-id]')
     if (!col) return
     const targetAssignmentId = Number(col.dataset.assignmentId)
+    if (targetAssignmentId === info.assignmentId) {
+      // Misma persona: soltar encima de otra tarjeta reordena (bloque 6) — la fecha la decide
+      // sola el apilado la próxima vez que se lea la semana, nunca se fuerza aquí.
+      const targetTile = el?.closest('[data-task-id]')
+      const targetTaskId = targetTile ? Number(targetTile.dataset.taskId) : null
+      if (targetTaskId != null && targetTaskId !== info.taskId) {
+        await reorderTaskTo(info.assignmentId, info.taskId, targetTaskId)
+      }
+      return
+    }
     const dayEl = el?.closest('[data-date]')
     const targetDate = dayEl?.dataset.date || info.date
-    if (targetAssignmentId === info.assignmentId && targetDate === info.date) return
     await reassignTask(info.taskId, targetAssignmentId, targetDate)
   }
 
@@ -985,6 +1021,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             hoursForDraft={hoursForDraft}
             setHoursForDraft={setHoursForDraft}
             saveAssignmentHours={saveAssignmentHours}
+            moverTarea={moverTarea}
           />
         ) : (
         <>
@@ -1002,7 +1039,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
           )
         })()}
         <div className="org__board-filtro">
-          {[['todas', 'Todas'], ['pendientes', 'Pendientes'], ['retrasadas', 'Retrasadas']].map(([key, label]) => (
+          {[['todas', 'Todas'], ['pendientes', 'Pendientes'], ['retrasadas', 'Pendientes de antes']].map(([key, label]) => (
             <button
               key={key} type="button"
               className={`org__switch-btn${filtroTablero === key ? ' org__switch-btn--active' : ''}`}
@@ -1022,7 +1059,35 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             const effectiveDays = a.workDays?.length ? a.workDays : (worker?.workDays || [])
             const tareasOrdenadas = [...a.tasks]
               .filter(t => filtroTablero === 'todas' ? true : filtroTablero === 'pendientes' ? !t.done : tareaEsRetrasada(t, todayS))
-              .sort((x, y) => x.date.localeCompare(y.date))
+              .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
+            const grupos = agruparPorDia(tareasOrdenadas, a.hoursSummary)
+            const renderTarea = t => editingTask === t.id ? (
+              <TaskEditForm
+                key={t.id} task={t} byWorkerId={workerId}
+                assignments={detail.assignments} assignmentId={a.id}
+                onDone={() => { setEditingTask(null); openWeek(detail.id) }}
+                onCancel={() => setEditingTask(null)}
+              />
+            ) : (
+              <TaskTile
+                key={t.id}
+                task={t}
+                typeName={taskLabel(t, taskTypeById)}
+                isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
+                dragging={dragTaskId === t.id}
+                postponing={postponing === t.id}
+                onPointerDown={onTileDown(t.id, t.date, a.id)}
+                onToggleDone={toggleTaskDone}
+                onPostpone={postponeTask}
+                canManage={canManage}
+                onEdit={() => setEditingTask(t.id)}
+                onDelete={deleteTask}
+                deleting={deletingTask === t.id}
+                onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
+                otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
+                onReassign={reassignTask}
+              />
+            )
             return (
               <div
                 key={a.id}
@@ -1068,6 +1133,12 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     </div>
                   </div>
                 )}
+                {a.hoursSummary && (
+                  <p className={`org__hours-counter${a.hoursSummary.remainingMin <= 0 ? ' org__hours-counter--negativo' : ''}`}>
+                    <span className="org__hours-counter-dot" />
+                    quedan {formatMinutosRestantes(a.hoursSummary.remainingMin)}
+                  </p>
+                )}
                 {canManage && (
                   <button className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
                 )}
@@ -1079,33 +1150,30 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     assignmentId={a.id}
                   />
                 )}
-                {tareasOrdenadas.map(t => editingTask === t.id ? (
-                  <TaskEditForm
-                    key={t.id} task={t} byWorkerId={workerId}
-                    assignments={detail.assignments} assignmentId={a.id}
-                    onDone={() => { setEditingTask(null); openWeek(detail.id) }}
-                    onCancel={() => setEditingTask(null)}
-                  />
+                {grupos ? (
+                  <>
+                    {grupos.dias.map(dia => (
+                      <div key={dia.date} className="org__day-group" data-date={dia.date}>
+                        <p className="org__day-group-title">
+                          {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
+                          <span className={dia.remainingMin <= 0 ? 'org__day-group-remaining--negativo' : 'org__day-group-remaining'}>
+                            {' '}(quedan {formatMinutosRestantes(dia.remainingMin)})
+                          </span>
+                        </p>
+                        {dia.tareas.map(renderTarea)}
+                        {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
+                      </div>
+                    ))}
+                    {grupos.sueltas.length > 0 && (
+                      <div className="org__day-group" data-date={grupos.sueltas[0].date}>
+                        <p className="org__day-group-title">Otros días</p>
+                        {grupos.sueltas.map(renderTarea)}
+                      </div>
+                    )}
+                  </>
                 ) : (
-                  <TaskTile
-                    key={t.id}
-                    task={t}
-                    typeName={taskLabel(t, taskTypeById)}
-                    isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-                    dragging={dragTaskId === t.id}
-                    postponing={postponing === t.id}
-                    onPointerDown={onTileDown(t.id, t.date, a.id)}
-                    onToggleDone={toggleTaskDone}
-                    onPostpone={postponeTask}
-                    canManage={canManage}
-                    onEdit={() => setEditingTask(t.id)}
-                    onDelete={deleteTask}
-                    deleting={deletingTask === t.id}
-                    onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
-                    otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
-                    onReassign={reassignTask}
-                  />
-                ))}
+                  tareasOrdenadas.map(renderTarea)
+                )}
                 {tareasOrdenadas.length === 0 && (
                   <p className="org__hint">{filtroTablero === 'todas' ? 'Sin tareas (no le tocó ninguna esta semana).' : 'Ninguna con este filtro.'}</p>
                 )}
@@ -1400,7 +1468,7 @@ function HistoricoView() {
             Semana del {weekLabel(w.startDate)}{w.archived ? ' · archivada' : ''}
           </p>
           <p className="org__historico-meta">
-            {w.hechas} hecha(s) · {w.retrasadas} retrasada(s) · {w.pendientes} sin hacer todavía
+            {w.hechas} hecha(s) · {w.retrasadas} pendiente(s) de antes · {w.pendientes} sin hacer todavía
             {w.descartadas > 0 ? ` · ${w.descartadas} descartada(s)` : ''}
           </p>
           {Object.keys(w.retrasosPorPersona || {}).length > 0 && (
@@ -1425,6 +1493,28 @@ function formatWorkHours(wh) {
   const entries = Object.entries(wh.dias || {}).filter(([, min]) => min > 0)
   if (!entries.length) return 'sin horas puestas'
   return entries.map(([d, min]) => `${DAY_LABEL[d]} ${horas(min)}`).join(' / ')
+}
+// 12/12 (fase 2, bloque 5): "quedan Xh Ymin", o "-45 min" si ya se pasó.
+function formatMinutosRestantes(min) {
+  const neg = min < 0
+  const abs = Math.abs(min)
+  const h = Math.floor(abs / 60)
+  const m = abs % 60
+  const texto = h > 0 ? `${h}h${m > 0 ? ` ${m}min` : ''}` : `${m} min`
+  return neg ? `-${texto}` : texto
+}
+// Bloque 4: agrupa las tareas (ya ordenadas) de una persona por el día de la pila — cada día de
+// hoursSummary.days sale siempre, aunque esté vacío; lo que no caiga en ninguno (no debería
+// pasar en modo "dias", pero por si acaso) se añade aparte para no perder nada de vista.
+function agruparPorDia(tareas, hoursSummary) {
+  if (!hoursSummary?.days) return null
+  const porFecha = {}
+  for (const t of tareas) { (porFecha[t.date] = porFecha[t.date] || []).push(t) }
+  const fechasConocidas = new Set(hoursSummary.days.map(d => d.date))
+  return {
+    dias: hoursSummary.days.map(d => ({ ...d, tareas: porFecha[d.date] || [] })),
+    sueltas: tareas.filter(t => !fechasConocidas.has(t.date)),
+  }
 }
 function WorkHoursEditor({ value, onChange }) {
   const modo = value?.modo === 'total' ? 'total' : 'dias'
@@ -2063,7 +2153,7 @@ function TaskTile({
     else if (task.postponedCount > 0) badge = `viene del ${dayLabel(task.originalDate || task.date)}`
     badgeDiscreto = true
   } else {
-    if (movedAway) badge = `RETRASADA → semana del ${dayLabel(task.movedToDate)}`
+    if (movedAway) badge = `PENDIENTE → semana del ${dayLabel(task.movedToDate)}`
     // Arrastre automático (de la semana anterior, o del barrido de "Hoy"): no es una tarea
     // retrasada A DÍA DE HOY, solo viene de antes — la misma marca discreta que ya se usa en
     // las hechas, nunca el aviso llamativo (Ramiro 12/11 10:45: "en rojo a todo volumen" daba la
@@ -2078,6 +2168,7 @@ function TaskTile({
     <div
       className={`org__tile${task.done ? ' org__tile--done' : ''}${isMissed ? ' org__tile--missed' : ''}${isRetrasada ? ' org__tile--retrasada' : ''}${arrastradaSinHacer ? ' org__tile--arrastrada' : ''}${dragging ? ' org__tile--dragging' : ''}`}
       onPointerDown={onPointerDown}
+      data-task-id={task.id}
     >
       <label className="org__tile-check" onPointerDown={e => e.stopPropagation()}>
         <input type="checkbox" checked={task.done} onChange={e => onToggleDone(task.id, e.target.checked)} />
@@ -2085,6 +2176,7 @@ function TaskTile({
       <div className="org__tile-body">
         <span className="org__tile-name">{typeName}</span>
         {params && <span className="org__tile-params">{params}</span>}
+        {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
@@ -2158,10 +2250,14 @@ function TaskTile({
 function tareaEsRetrasada(t, todayS) {
   return !t.done && (t.status === 'retrasada' || t.postponedCount > 0 || t.date < todayS)
 }
-// Orden pedido: compe primero, luego retrasadas, luego el resto.
+// Orden pedido: compe primero, luego pendientes de antes, luego el resto — fase 2 (bloque 6):
+// ahora manda sort_order (lo que se reordena a mano con las flechas), rango()/fecha solo quedan
+// como desempate para tareas viejas que todavía comparten el mismo sort_order por defecto.
 function ordenarTareasMovil(tasks, todayS) {
   const rango = t => (t.competitionId ? 0 : (tareaEsRetrasada(t, todayS) ? 1 : 2))
   return [...tasks].sort((x, y) => {
+    const so = (x.sortOrder ?? 0) - (y.sortOrder ?? 0)
+    if (so !== 0) return so
     const rx = rango(x), ry = rango(y)
     return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
   })
@@ -2175,6 +2271,7 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 function TaskLineaMovil({
   task, typeName, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
+  onMoveUp, onMoveDown,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const rastro = rastroTarea(task)
@@ -2190,9 +2287,9 @@ function TaskLineaMovil({
   } else if (task.done) {
     if (movedAway || task.postponedCount > 0) { badge = `viene del ${dayLabel(task.originalDate || task.date)}`; badgeDiscreto = true }
   } else if (movedAway) {
-    badge = `RETRASADA → semana del ${dayLabel(task.movedToDate)}`
+    badge = `PENDIENTE → semana del ${dayLabel(task.movedToDate)}`
   } else if (task.postponedCount > 0) {
-    badge = `retrasada ${task.postponedCount} sem`
+    badge = `pendiente ${task.postponedCount} sem`
   } else if (isMissed) {
     badge = 'FALTÓ'
   }
@@ -2204,9 +2301,18 @@ function TaskLineaMovil({
       <div className="org__tm-body" onClick={() => setMenuOpen(true)}>
         {task.competitionId && <span className="org__tm-compe-tag" title="Tarea de la compe">🏆</span>}
         <span className="org__tm-nombre">{typeName}</span>
+        {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
+      {/* 12/12 (fase 2, bloque 6): flechas arriba/abajo — alternativa táctil al arrastre del
+          escritorio, mismo orden (sort_order) de siempre. */}
+      {canManage && (onMoveUp || onMoveDown) && (
+        <span className="org__tm-orden">
+          <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={!onMoveUp} title="Subir">▲</button>
+          <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={!onMoveDown} title="Bajar">▼</button>
+        </span>
+      )}
       <button type="button" className="org__tm-mas" onClick={() => setMenuOpen(true)} aria-label="Acciones">⋯</button>
       {menuOpen && (
         <TaskActionsMenu
@@ -2270,6 +2376,7 @@ function MisTareasMovil({
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
+  moverTarea,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -2277,8 +2384,46 @@ function MisTareasMovil({
 
   const seccion = a => {
     const tareas = ordenarTareasMovil(a.tasks, todayS)
+    const grupos = agruparPorDia(tareas, a.hoursSummary)
+    const renderLinea = t => {
+      const idx = tareas.findIndex(x => x.id === t.id)
+      return editingTask === t.id ? (
+        <TaskEditForm
+          key={t.id} task={t} byWorkerId={myWorkerId}
+          assignments={assignments} assignmentId={a.id}
+          onDone={() => { setEditingTask(null); onReload() }}
+          onCancel={() => setEditingTask(null)}
+        />
+      ) : (
+        <TaskLineaMovil
+          key={t.id}
+          task={t}
+          typeName={taskLabel(t, taskTypeById)}
+          isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
+          canManage={canManage}
+          canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
+          postponing={postponing === t.id}
+          deleting={deletingTask === t.id}
+          onToggleDone={onToggleDone}
+          onPostpone={onPostpone}
+          onEdit={() => setEditingTask(t.id)}
+          onDelete={onDelete}
+          onDuplicateOpen={() => { setDuplicandoTask(t.id) }}
+          onReassignOpen={() => setReasignando({ taskId: t.id, assignmentId: a.id, date: t.date })}
+          movedAway={tareaMovida(t)}
+          onMoveUp={idx > 0 ? () => moverTarea(a.id, t.id, -1) : null}
+          onMoveDown={idx >= 0 && idx < tareas.length - 1 ? () => moverTarea(a.id, t.id, 1) : null}
+        />
+      )
+    }
     return (
       <div className="org__tm-seccion">
+        {a.hoursSummary && (
+          <p className={`org__hours-counter${a.hoursSummary.remainingMin <= 0 ? ' org__hours-counter--negativo' : ''}`}>
+            <span className="org__hours-counter-dot" />
+            quedan {formatMinutosRestantes(a.hoursSummary.remainingMin)}
+          </p>
+        )}
         {canManage && (
           <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
         )}
@@ -2314,32 +2459,30 @@ function MisTareasMovil({
             assignmentId={a.id}
           />
         )}
-        {tareas.map(t => editingTask === t.id ? (
-          <TaskEditForm
-            key={t.id} task={t} byWorkerId={myWorkerId}
-            assignments={assignments} assignmentId={a.id}
-            onDone={() => { setEditingTask(null); onReload() }}
-            onCancel={() => setEditingTask(null)}
-          />
+        {grupos ? (
+          <>
+            {grupos.dias.map(dia => (
+              <div key={dia.date} className="org__day-group">
+                <p className="org__day-group-title">
+                  {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
+                  <span className={dia.remainingMin <= 0 ? 'org__day-group-remaining--negativo' : 'org__day-group-remaining'}>
+                    {' '}(quedan {formatMinutosRestantes(dia.remainingMin)})
+                  </span>
+                </p>
+                {dia.tareas.map(renderLinea)}
+                {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
+              </div>
+            ))}
+            {grupos.sueltas.length > 0 && (
+              <div className="org__day-group">
+                <p className="org__day-group-title">Otros días</p>
+                {grupos.sueltas.map(renderLinea)}
+              </div>
+            )}
+          </>
         ) : (
-          <TaskLineaMovil
-            key={t.id}
-            task={t}
-            typeName={taskLabel(t, taskTypeById)}
-            isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-            canManage={canManage}
-            canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
-            postponing={postponing === t.id}
-            deleting={deletingTask === t.id}
-            onToggleDone={onToggleDone}
-            onPostpone={onPostpone}
-            onEdit={() => setEditingTask(t.id)}
-            onDelete={onDelete}
-            onDuplicateOpen={() => { setDuplicandoTask(t.id) }}
-            onReassignOpen={() => setReasignando({ taskId: t.id, assignmentId: a.id, date: t.date })}
-            movedAway={tareaMovida(t)}
-          />
-        ))}
+          tareas.map(renderLinea)
+        )}
         {tareas.length === 0 && <p className="org__hint">Sin tareas.</p>}
         {duplicandoTask && tareas.some(t => t.id === duplicandoTask) && (
           <div className="org__add-form">
@@ -2417,7 +2560,7 @@ function MisTareasMovil({
                 <button type="button" className="org__tm-acordeon-cabecera" onClick={() => toggleAbierto(a.id)}>
                   <span>
                     {a.workerName}{a.isLead ? ' · responsable' : ''} · {a.tasks.length} tarea{a.tasks.length === 1 ? '' : 's'}
-                    {nAtrasadas > 0 ? ` · ${nAtrasadas} retrasada${nAtrasadas === 1 ? '' : 's'}` : ''}
+                    {nAtrasadas > 0 ? ` · ${nAtrasadas} pendiente${nAtrasadas === 1 ? '' : 's'} de antes` : ''}
                   </span>
                   <span className="org__tm-acordeon-flecha">{abierta ? '▾' : '▸'}</span>
                 </button>

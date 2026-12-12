@@ -666,6 +666,32 @@
   margin: 0 0 4px;
 }
 
+/* 12/12 (fase 2, bloques 4/5): "quedan Xh Ymin" de la semana de esta persona, y separadores de
+   día de su columna (siempre salen, aunque el día esté vacío) con cuánto les queda a cada uno. */
+.org__hours-counter {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 0.78rem; font-weight: 700; color: var(--color-text-secondary);
+  margin: 0 0 8px;
+}
+.org__hours-counter-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-border); flex: 0 0 auto; }
+.org__hours-counter--negativo { color: #ef4444; }
+.org__hours-counter--negativo .org__hours-counter-dot {
+  background: #ef4444;
+  animation: org-contador-pulso 1.4s ease-in-out infinite;
+}
+@keyframes org-contador-pulso {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55); transform: scale(1); }
+  50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); transform: scale(1.3); }
+}
+.org__day-group { margin-bottom: 10px; }
+.org__day-group-title {
+  font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--color-text-secondary); margin: 0 0 4px; border-bottom: 1px solid var(--color-border); padding-bottom: 3px;
+}
+.org__day-group-remaining { font-weight: 400; text-transform: none; letter-spacing: normal; }
+.org__day-group-remaining--negativo { font-weight: 700; text-transform: none; letter-spacing: normal; color: #ef4444; }
+.org__day-group-vacio { font-size: 0.72rem; margin: 0 0 6px; }
+
 .org__tile {
   display: flex;
   flex-wrap: nowrap;
@@ -686,6 +712,13 @@
    fondo ni badge nuevo (el badge "viene del..." ya existe); nada que ver con --missed/--retrasada. */
 .org__tile--arrastrada { border-color: rgba(239, 68, 68, 0.5); }
 .org__tile--dragging { opacity: 0.3; }
+/* 12/12 (fase 2, bloque 5): además del borde rojo suave de arriba, un reloj de arena animado y
+   un signo de exclamación pequeño en rojo — más visible que solo el borde al pasar rápido por
+   el tablero. */
+.org__tile-arrastre-iconos { display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; }
+.org__tile-reloj { display: inline-block; font-size: 0.8rem; animation: org-reloj-pulso 1.6s ease-in-out infinite; }
+@keyframes org-reloj-pulso { 0%, 100% { opacity: 0.45; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.05); } }
+.org__tile-exclamacion { display: inline-block; color: #ef4444; font-weight: 800; font-size: 0.78rem; line-height: 1; }
 .org__tile-check { display: flex; align-items: center; padding-top: 1px; cursor: pointer; }
 .org__tile-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .org__tile-name { font-weight: 600; color: var(--color-text-primary); font-size: 0.85rem; }
@@ -799,6 +832,9 @@
   flex: 0 0 auto; background: none; border: none; color: var(--color-text-secondary);
   font-size: 1.3rem; font-weight: 700; line-height: 1; padding: 8px 6px; cursor: pointer; min-height: 44px;
 }
+/* 12/12 (fase 2, bloque 6): flechas subir/bajar — alternativa táctil al arrastre del escritorio. */
+.org__tm-orden { display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto; }
+.org__tm-orden .org__tile-icon-btn { padding: 2px 6px; font-size: 0.7rem; }
 /* Hoja inferior de acciones (alternativa táctil a lo que en escritorio son botones sueltos/
    arrastre) — "⇄ Reasignar a…" reutiliza el mismo reassignTask() del tablero. */
 .org__tm-menu-overlay {
