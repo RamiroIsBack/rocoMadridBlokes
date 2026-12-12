@@ -405,6 +405,10 @@
 .chf-dinero em { font-style: normal; font-size: 0.72rem; color: var(--color-text-secondary); }
 .chf-aviso { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; color: var(--state-good); border: 1px solid currentColor; font-weight: 700; font-size: 0.9rem; }
 .chf-aviso--mal { color: var(--state-bad); background: rgba(185, 28, 28, 0.06); }
+/* 12/12: aviso de propuestas de equipación pendientes, fuera del tablero de cajas (siempre
+   arriba, no se puede arrastrar ni perder entre las demás) — solo margen para separarlo. */
+.chf-aviso-propuestas { margin-bottom: 18px; }
+.chf-aviso-propuestas .chf-aviso { margin-top: 0; }
 
 /* Tareas y profes */
 .chf-mini-tiles { display: flex; flex-wrap: wrap; gap: 8px; }

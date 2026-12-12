@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext, Fragment } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import { fetchWithNonceRetry } from '../utils/wpNonce'
@@ -1634,10 +1634,17 @@ const PROPUESTA_KIND_LABEL = {
 function PropuestasPanel({ isSocio }) {
   const [propuestas, setPropuestas] = useState(null)
   const [resolviendo, setResolviendo] = useState(null)
-  const [abierto, setAbierto] = useState(false)
+  // 12/12 (aviso en Cherifs): el enlace del aviso del dashboard trae ?propuestas=1 para que el
+  // panel salga ya abierto (y a la vista) en vez de tener que buscarlo y pulsarlo a mano.
+  const [searchParams] = useSearchParams()
+  const [abierto, setAbierto] = useState(() => searchParams.get('propuestas') === '1')
+  const ref = useRef(null)
   const showToast = useToast()
   const reload = () => { api('GET', '/equipacion/propuestas').then(r => setPropuestas(r.data || [])).catch(() => {}) }
   useEffect(() => { reload() }, [])
+  useEffect(() => {
+    if (searchParams.get('propuestas') === '1' && propuestas) ref.current?.scrollIntoView({ block: 'center' })
+  }, [searchParams, propuestas])
   const resolver = async (id, decision) => {
     setResolviendo(id)
     try { await api('POST', `/equipacion/propuestas/${id}/resolver`, { decision }); reload() }
@@ -1646,7 +1653,7 @@ function PropuestasPanel({ isSocio }) {
   if (!propuestas || propuestas.length === 0) return null
   const pendientes = propuestas.filter(p => p.status === 'pendiente')
   return (
-    <section className="org__section">
+    <section className="org__section" ref={ref}>
       <h3 className="org__section-title">Propuestas de cambio</h3>
       <button type="button" className="org__link-btn" onClick={() => setAbierto(a => !a)}>
         {abierto ? '▾' : '▸'} {pendientes.length} pendiente{pendientes.length === 1 ? '' : 's'} de {propuestas.length} en total

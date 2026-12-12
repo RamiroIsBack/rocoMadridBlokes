@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from 'react'
+import { useState, useMemo, useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useDiarioItems, useHorarios, isOpen, STATUS_LABELS, DIARIO_KINDS } from '../hooks/useDiario'
 import { useCalendar, CALENDAR_CATEGORIES } from '../hooks/useCalendar'
@@ -608,6 +608,50 @@ function CalendarioGoogle() {
   )
 }
 
+// ─── Aviso: propuestas de cambio pendientes en Equipación ──────────────────
+// 12/12 (Ramiro, probado «Proponer cambio» en vivo): esta página ya exige role==='socio' para
+// entrar (más abajo en SuperAdminPage), así que no hace falta otro chequeo de rol aquí — pero el
+// aviso solo sale si de verdad hay alguna propuesta pendiente, y se enlaza directo a Organización
+// → Normas con el panel ya abierto (?vista=normas&propuestas=1), para no tener que buscarlo.
+const CLUB_URL_EQUIP = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
+async function fetchPropuestasEquipacion() {
+  const nonce = window.blokesSiteData?.clubNonce || window.blokesSiteData?.nonce || ''
+  const res = await fetch(`${CLUB_URL_EQUIP}/wp-json/progreso/v1/equipacion/propuestas`, {
+    credentials: 'include', headers: { 'X-WP-Nonce': nonce },
+  })
+  const json = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(json?.message || `HTTP ${res.status}`)
+  return json
+}
+const PROPUESTA_KIND_LABEL_CHF = {
+  tipo_tarea_editar: 'editar un tipo de tarea', tipo_tarea_nuevo: 'un tipo de tarea nuevo',
+  horas_equipador: 'las horas de un equipador', horas_semana: 'las horas de esta semana',
+}
+function AvisoPropuestasEquipacion() {
+  const [propuestas, setPropuestas] = useState(null)
+  useEffect(() => {
+    fetchPropuestasEquipacion().then(r => setPropuestas(r.data || [])).catch(() => setPropuestas([]))
+  }, [])
+  const pendientes = (propuestas || []).filter(p => p.status === 'pendiente')
+  if (pendientes.length === 0) return null
+  return (
+    <section className="dash-card chf-card chf-aviso-propuestas">
+      <p className="chf-aviso chf-aviso--mal">
+        ⚠ {pendientes.length} propuesta{pendientes.length === 1 ? '' : 's'} de cambio pendiente{pendientes.length === 1 ? '' : 's'} en equipación
+      </p>
+      <ul className="chf-lista">
+        {pendientes.slice(0, 5).map(p => (
+          <li key={p.id}>
+            <span>{p.proposedBy || 'Alguien'} propuso {PROPUESTA_KIND_LABEL_CHF[p.kind] || p.kind}{p.targetLabel ? ` — ${p.targetLabel}` : ''}</span>
+          </li>
+        ))}
+      </ul>
+      {pendientes.length > 5 && <p className="chf-nota">y {pendientes.length - 5} más…</p>}
+      <Link className="dash-link" to="/progreso/organizacion?vista=normas&propuestas=1">Ver en Organización → Normas →</Link>
+    </section>
+  )
+}
+
 // ─── Página: cajas que se pueden ordenar arrastrándolas (25/11) ─────────────
 // El orden se guarda en este navegador. Las cajas «anchas» ocupan toda la fila.
 // 25/11 (tarde, Álvaro): el calendario va a todo el ancho y en horizontal, debajo de los
@@ -659,6 +703,7 @@ export default function CherifsDashboard() {
           {orden.join() !== CAJAS.join() && <button type="button" className="dash-link" onClick={() => guardar(CAJAS)}> · volver al orden inicial</button>}
         </span>
       </header>
+      <AvisoPropuestasEquipacion />
       <div className="chf-tablero">
         {orden.map(id => (
           <div
