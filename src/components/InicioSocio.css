@@ -41,8 +41,12 @@
   20%, 24%, 55% { opacity: 0.72; }
 }
 .inicio-socio__marca {
-  margin: 18px 0 0; font-weight: 900; letter-spacing: 0.32em; font-size: clamp(18px, 3.6vw, 26px);
-  text-shadow: 0 0 10px rgba(255, 244, 205, 0.8);
+  /* Recorte del logotipo oficial (1200×675): solo la palabra y «Escuela de escalada» */
+  margin-top: 14px; width: clamp(220px, 46vw, 340px); aspect-ratio: 1200 / 300; overflow: hidden;
+}
+.inicio-socio__marca img {
+  display: block; width: 100%; height: auto; margin-top: -30%;
+  filter: brightness(0) drop-shadow(0 0 6px rgba(255, 244, 205, 0.6));
 }
 .inicio-socio__hola { margin: 6px 0 0; font-size: 15px; font-weight: 600; opacity: 0.85; }
 
@@ -52,20 +56,38 @@
   width: 100%; max-width: 920px;
 }
 .inicio-socio__btn {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 18px 14px 16px; border-radius: 16px; border: 2px solid var(--negro);
-  background: var(--negro); color: var(--mostaza-claro);
-  font-family: inherit; cursor: pointer; text-align: center;
-  box-shadow: 0 6px 0 rgba(0, 0, 0, 0.28), 0 10px 24px rgba(60, 40, 0, 0.25);
-  transition: transform 0.12s, box-shadow 0.12s;
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 20px 14px 18px; border-radius: 18px;
+  border: 1px solid #000;
+  /* Botón con volumen: degradado, brillo arriba, canto inferior y sombra que se hunde al pulsar */
+  background: linear-gradient(180deg, #3a3a3a 0%, #1d1d1d 45%, #0b0b0b 100%);
+  color: #fff;
+  font-family: var(--font-heading); cursor: pointer; text-align: center;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.6),
+    0 7px 0 #000,
+    0 12px 20px rgba(60, 40, 0, 0.45);
+  transform: translateY(0);
+  transition: transform 0.09s ease, box-shadow 0.09s ease, filter 0.15s;
 }
-.inicio-socio__btn:hover { transform: translateY(-2px); box-shadow: 0 8px 0 rgba(0, 0, 0, 0.28), 0 14px 28px rgba(60, 40, 0, 0.3); }
-.inicio-socio__btn:active { transform: translateY(3px); box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28); }
-.inicio-socio__btn:focus-visible { outline: 3px solid #fff7d6; outline-offset: 3px; }
-.inicio-socio__icono { font-size: 30px; line-height: 1; }
-.inicio-socio__btn--cherifs .inicio-socio__icono { color: var(--mostaza-claro); font-size: 34px; }
-.inicio-socio__titulo { font-size: 20px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px; }
-.inicio-socio__sub { font-size: 12px; line-height: 1.3; color: rgba(255, 240, 200, 0.75); }
+.inicio-socio__btn::before {   /* reflejo en la mitad de arriba */
+  content: ''; position: absolute; left: 8px; right: 8px; top: 4px; height: 42%;
+  border-radius: 14px 14px 40% 40% / 14px 14px 18px 18px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0));
+  pointer-events: none;
+}
+.inicio-socio__btn:hover { filter: brightness(1.12); transform: translateY(-2px); box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -3px 0 rgba(0,0,0,.6), 0 9px 0 #000, 0 16px 24px rgba(60,40,0,.45); }
+.inicio-socio__btn:active { transform: translateY(6px); box-shadow: inset 0 2px 6px rgba(0,0,0,.7), 0 1px 0 #000, 0 3px 6px rgba(60,40,0,.35); }
+.inicio-socio__btn:focus-visible { outline: 3px solid #fff7d6; outline-offset: 4px; }
+.inicio-socio__icono { display: grid; place-items: center; color: #fff; filter: drop-shadow(0 0 6px rgba(255, 230, 150, 0.35)); }
+.inicio-socio__titulo {
+  font-family: var(--font-heading); font-weight: 700; font-size: 24px; letter-spacing: 0.08em;
+  text-transform: uppercase; color: #fff; display: inline-flex; align-items: center; gap: 6px;
+  text-shadow: 0 1px 0 #000;
+}
+.inicio-socio__sub { font-family: var(--font-body); font-size: 12px; line-height: 1.3; color: rgba(255, 255, 255, 0.78); }
 .inicio-socio__burbuja {
   min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
   background: var(--mostaza-claro); color: var(--negro); font-size: 12px; font-weight: 800;
@@ -79,7 +101,7 @@
 @media (max-width: 760px) {
   .inicio-socio__botones { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .inicio-socio__btn { padding: 16px 10px 14px; }
-  .inicio-socio__titulo { font-size: 17px; }
+  .inicio-socio__titulo { font-size: 20px; }
   .inicio-socio__sub { font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
