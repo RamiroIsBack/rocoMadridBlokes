@@ -693,11 +693,14 @@
 /* 12/12 (fase 3, "Poner bloques" a la cabecera): debajo del contador grande, cuántos bloques
    quedan por crear esta semana — con los controles de Álvaro/socio y el "+ Añadir bloque"
    reubicado aquí (ya no va al final de la columna). */
+.org__bloques-objetivo-bloque { margin: 0 0 8px; }
 .org__bloques-objetivo {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-  margin: 0 0 8px; font-size: 0.82rem;
+  margin: 0; font-size: 0.82rem;
 }
 .org__bloques-objetivo-label { color: var(--color-text-primary); }
+/* Probado en vivo: cuánto resta a las demás tareas de la semana — se actualiza con N. */
+.org__bloques-objetivo-tiempo { margin: 2px 0 6px; font-size: 0.72rem; color: var(--color-text-secondary); }
 .org__bloques-objetivo-controles { display: inline-flex; align-items: center; gap: 2px; }
 .org__day-group { margin-bottom: 10px; }
 .org__day-group-title {

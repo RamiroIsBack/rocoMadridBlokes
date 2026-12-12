@@ -529,7 +529,7 @@ function MiParteCompesHoy({ config }) {
 // tarjeta más, junto a las tareas (mismo día calculado y mismo espacio de orden) — ya no es una
 // lista aparte debajo de la columna. Se reordena con flechas (moverPieza), no con arrastre de
 // ratón, para no tocar el arrastre de tareas que ya está probado y en producción.
-function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown }) {
+function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown }) {
   const [busy, setBusy] = useState(false)
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
@@ -551,7 +551,12 @@ function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown }) {
     finally { setBusy(false) }
   }
   return (
-    <div className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}`}>
+    <div
+      className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}${dragging ? ' org__tile--dragging' : ''}`}
+      onPointerDown={onPointerDown}
+      data-piece-id={block.id}
+      data-piece-kind="block"
+    >
       <span className="org__block-grade" style={{ background: GRADE_COLOR[block.grade] || '#ccc', color: textoSobreGrado(block.grade) }}>{block.grade}</span>
       <div className="org__tile-body">
         <span className="org__tile-name">Bloque · subzona {block.subzone}{block.isTraverse ? ' · travesía' : ''}</span>
@@ -564,9 +569,9 @@ function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown }) {
           subido a la webapp
         </label>
       ) : (
-        <button type="button" className="org__link-btn" onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
+        <button type="button" className="org__link-btn" onPointerDown={e => e.stopPropagation()} onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
       )}
-      <span className="org__tile-actions">
+      <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
         <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
         <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
         <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
@@ -648,7 +653,7 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
 // contador de horas — cuántos bloques le quedan por CREAR esta semana (null = el apartado no
 // sale, "esta semana no toca poner bloques"). Subir/bajar/quitar el número es solo de Álvaro o
 // un socio; "+ Añadir bloque" sigue abierto a cualquiera, como ya estaba.
-function PonerBloquesHeader({ a, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged }) {
+function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged }) {
   const [busy, setBusy] = useState(false)
   const activar = async () => {
     setBusy(true)
@@ -665,23 +670,37 @@ function PonerBloquesHeader({ a, canManage, config, holdsets, addingBlockFor, se
     try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivoQuitar: true }); onChanged() }
     finally { setBusy(false) }
   }
+  const tiempoBloque = worker?.timePerBlockMin || null
   if (a.blocksObjetivo === null) {
+    // Probado en vivo (12/12): el botón iba pegado al "+ Tarea" de debajo — en su propio
+    // párrafo (como el resto de botones de la cabecera) queda cada uno en su línea.
     return canManage ? (
-      <button type="button" className="org__link-btn" onClick={activar} disabled={busy}>Poner bloques</button>
+      <p className="org__bloques-objetivo">
+        <button type="button" className="org__link-btn" onClick={activar} disabled={busy}>Poner bloques</button>
+      </p>
     ) : null
   }
   return (
-    <div className="org__bloques-objetivo">
-      <span className="org__bloques-objetivo-label">
-        Poner bloques: <strong>{a.blocksObjetivo}</strong>{a.blocksObjetivo === 0 ? ' ✓' : ''}
-      </span>
-      {canManage && (
-        <span className="org__bloques-objetivo-controles">
-          <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(-1)} disabled={busy || a.blocksObjetivo <= 0}>−</button>
-          <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(1)} disabled={busy}>+</button>
-          <button type="button" className="org__tile-icon-btn" onClick={quitar} disabled={busy} title="Quitar esta semana">✕</button>
+    <div className="org__bloques-objetivo-bloque">
+      <p className="org__bloques-objetivo">
+        <span className="org__bloques-objetivo-label">
+          Poner bloques: <strong>{a.blocksObjetivo}</strong>{a.blocksObjetivo === 0 ? ' ✓' : ''}
         </span>
-      )}
+        {canManage && (
+          <span className="org__bloques-objetivo-controles">
+            <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(-1)} disabled={busy || a.blocksObjetivo <= 0}>−</button>
+            <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(1)} disabled={busy}>+</button>
+            <button type="button" className="org__tile-icon-btn" onClick={quitar} disabled={busy} title="Quitar esta semana">✕</button>
+          </span>
+        )}
+      </p>
+      {/* Probado en vivo (12/12): se nota que resta tiempo al resto de tareas — se actualiza
+          solo al cambiar el número (mismo a.blocksObjetivo) o al añadir bloques (onChanged). */}
+      <p className="org__bloques-objetivo-tiempo">
+        {tiempoBloque
+          ? `${formatMinutosRestantes(tiempoBloque)} por bloque · ${formatMinutosRestantes(tiempoBloque * a.blocksObjetivo)} de su semana`
+          : 'sin tiempo por bloque (lo pone un socio en "editar horas")'}
+      </p>
       {addingBlockFor === a.id ? (
         <AddBlockForm
           config={config} holdsets={holdsets} assignmentId={a.id}
@@ -790,24 +809,23 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // tarjeta encima de otra la coloca justo delante; las flechas del móvil intercambian con la
   // vecina. Mismo endpoint para las dos — persiste sort_order, nunca la fecha (eso lo recalcula
   // solo progreso_equip_get_week_detail() la próxima vez que se lea la semana).
-  // v30: el servidor comparte un único espacio de sort_order entre tareas y bloques (`items:
-  // [{kind, id}]`) — el arrastre de tareas en el escritorio sigue sin tocar los bloques (no se
-  // generaliza el drag de ratón para no arriesgar lo que ya está probado), pero el pedido
-  // completo que se manda tiene que llevar también los bloques en su sitio o el servidor
-  // perdería su orden relativo.
-  const reorderTaskTo = async (assignmentId, taskId, targetTaskId, after = false) => {
+  // v30/v31: el servidor comparte un único espacio de sort_order entre tareas y bloques (`items:
+  // [{kind, id}]`) — el arrastre de ratón del escritorio (probado en vivo, "que los bloques
+  // también se puedan arrastrar entre días, como las tareas") reordena cualquier pieza (tarea o
+  // bloque) respecto a cualquier otra, dentro de la misma columna.
+  const reorderPieceTo = async (assignmentId, kind, id, targetKind, targetId, after = false) => {
     const assignment = detail.assignments.find(a => a.id === assignmentId)
     if (!assignment) return
     const items = piezasAssignment(assignment)
       .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
       .map(p => ({ kind: p.kind, id: p.id }))
-    const from = items.findIndex(p => p.kind === 'task' && p.id === taskId)
+    const from = items.findIndex(p => p.kind === kind && p.id === id)
     if (from === -1) return
     items.splice(from, 1)
-    let to = items.findIndex(p => p.kind === 'task' && p.id === targetTaskId)
+    let to = items.findIndex(p => p.kind === targetKind && p.id === targetId)
     if (to === -1) to = items.length
     else if (after) to += 1
-    items.splice(to, 0, { kind: 'task', id: taskId })
+    items.splice(to, 0, { kind, id })
     try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { items }) } catch (e) { showToast(e.message); return }
     await openWeek(detail.id)
   }
@@ -975,23 +993,29 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     reloadWeeks()
   }
 
-  // Arrastrar una tile de tarea a la columna (y opcionalmente al día) de
-  // otra persona — mismo mecanismo de pointer events que el mapa de la compe.
-  const [dragTaskId, setDragTaskId] = useState(null)
+  // Arrastrar una tile de tarea (o de bloque, 12/12 — probado en vivo: "que los bloques también
+  // se puedan arrastrar entre días, como las tareas") a la columna (y opcionalmente al día) de
+  // otra persona — mismo mecanismo de pointer events que el mapa de la compe. Los bloques solo
+  // se reordenan dentro de su propia columna (no hay "reasignar a otra persona" para bloques,
+  // a diferencia de las tareas) — soltar un bloque en la columna de otra persona no hace nada.
+  const [dragPieceId, setDragPieceId] = useState(null)
+  const [dragPieceKind, setDragPieceKind] = useState(null)
   const [dragPos, setDragPos] = useState(null)
   const [overAssignmentId, setOverAssignmentId] = useState(null)
   // 12/12 (arreglo, probado en vivo — "al soltar sobre otra tarea a veces cae delante y a veces
   // detrás, sin avisar"): mitad de arriba de la tarjeta = insertar delante, mitad de abajo =
   // detrás — y se pinta una línea mientras se arrastra para que no haya que adivinarlo.
-  const [dragOverTaskId, setDragOverTaskId] = useState(null)
+  const [dragOverPieceId, setDragOverPieceId] = useState(null)
+  const [dragOverPieceKind, setDragOverPieceKind] = useState(null)
   const [dragInsertAfter, setDragInsertAfter] = useState(false)
   const dragInfoRef = useRef(null)
 
-  const onTileDown = (taskId, originalDate, originalAssignmentId) => e => {
+  const onPieceDown = (kind, id, originalDate, originalAssignmentId) => e => {
     if (moving || !canManage) return
     e.preventDefault()
-    dragInfoRef.current = { taskId, date: originalDate, assignmentId: originalAssignmentId }
-    setDragTaskId(taskId)
+    dragInfoRef.current = { kind, id, date: originalDate, assignmentId: originalAssignmentId }
+    setDragPieceId(id)
+    setDragPieceKind(kind)
     setDragPos({ x: e.clientX, y: e.clientY })
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }
@@ -1001,23 +1025,28 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     const el = document.elementFromPoint(e.clientX, e.clientY)
     const col = el?.closest('[data-assignment-id]')
     setOverAssignmentId(col ? Number(col.dataset.assignmentId) : null)
-    const targetTile = el?.closest('[data-task-id]')
-    const targetTaskId = targetTile ? Number(targetTile.dataset.taskId) : null
-    if (targetTaskId != null && targetTaskId !== dragInfoRef.current.taskId) {
+    const targetTile = el?.closest('[data-piece-id]')
+    const targetPieceId = targetTile ? Number(targetTile.dataset.pieceId) : null
+    const targetPieceKind = targetTile?.dataset.pieceKind || null
+    if (targetPieceId != null && !(targetPieceKind === dragInfoRef.current.kind && targetPieceId === dragInfoRef.current.id)) {
       const rect = targetTile.getBoundingClientRect()
-      setDragOverTaskId(targetTaskId)
+      setDragOverPieceId(targetPieceId)
+      setDragOverPieceKind(targetPieceKind)
       setDragInsertAfter(e.clientY > rect.top + rect.height / 2)
     } else {
-      setDragOverTaskId(null)
+      setDragOverPieceId(null)
+      setDragOverPieceKind(null)
     }
   }
   const onBoardUp = async e => {
     const info = dragInfoRef.current
     dragInfoRef.current = null
-    setDragTaskId(null)
+    setDragPieceId(null)
+    setDragPieceKind(null)
     setDragPos(null)
     setOverAssignmentId(null)
-    setDragOverTaskId(null)
+    setDragOverPieceId(null)
+    setDragOverPieceKind(null)
     if (!info) return
     const el = document.elementFromPoint(e.clientX, e.clientY)
     const col = el?.closest('[data-assignment-id]')
@@ -1027,18 +1056,20 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
       // Misma persona: soltar encima de otra tarjeta reordena (bloque 6) — delante o detrás
       // según la mitad de la tarjeta donde se suelta — la fecha la decide sola el apilado la
       // próxima vez que se lea la semana, nunca se fuerza aquí.
-      const targetTile = el?.closest('[data-task-id]')
-      const targetTaskId = targetTile ? Number(targetTile.dataset.taskId) : null
-      if (targetTaskId != null && targetTaskId !== info.taskId) {
+      const targetTile = el?.closest('[data-piece-id]')
+      const targetPieceId = targetTile ? Number(targetTile.dataset.pieceId) : null
+      const targetPieceKind = targetTile?.dataset.pieceKind || null
+      if (targetPieceId != null && !(targetPieceKind === info.kind && targetPieceId === info.id)) {
         const rect = targetTile.getBoundingClientRect()
         const after = e.clientY > rect.top + rect.height / 2
-        await reorderTaskTo(info.assignmentId, info.taskId, targetTaskId, after)
+        await reorderPieceTo(info.assignmentId, info.kind, info.id, targetPieceKind, targetPieceId, after)
       }
       return
     }
+    if (info.kind === 'block') { showToast('Un bloque no se puede mover a otra persona.'); return }
     const dayEl = el?.closest('[data-date]')
     const targetDate = dayEl?.dataset.date || info.date
-    await reassignTask(info.taskId, targetAssignmentId, targetDate)
+    await reassignTask(info.id, targetAssignmentId, targetDate)
   }
 
   if (detail) {
@@ -1181,48 +1212,52 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
               .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
             const grupos = agruparPorDia(tareasOrdenadas, a.hoursSummary)
             const renderTarea = t => {
+              let tile
               if (t.kind === 'block') {
-                return (
+                tile = (
                   <BlockPileTile
                     key={`block-${t.id}`} block={t} holdsets={holdsets}
+                    dragging={dragPieceKind === 'block' && dragPieceId === t.id}
+                    onPointerDown={onPieceDown('block', t.id, t.date, a.id)}
                     onChanged={() => openWeek(detail.id)}
                     onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
                     onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
                   />
                 )
+              } else {
+                tile = editingTask === t.id ? (
+                  <TaskEditForm
+                    key={t.id} task={t} byWorkerId={workerId}
+                    assignments={detail.assignments} assignmentId={a.id}
+                    onDone={() => { setEditingTask(null); openWeek(detail.id) }}
+                    onCancel={() => setEditingTask(null)}
+                  />
+                ) : (
+                  <TaskTile
+                    key={t.id}
+                    task={t}
+                    typeName={taskFullLabel(t, taskTypeById, worker, a.blocks?.length || 0)}
+                    isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
+                    dragging={dragPieceKind === 'task' && dragPieceId === t.id}
+                    postponing={postponing === t.id}
+                    onPointerDown={onPieceDown('task', t.id, t.date, a.id)}
+                    onToggleDone={toggleTaskDone}
+                    onPostpone={postponeTask}
+                    canManage={canManage}
+                    onEdit={() => setEditingTask(t.id)}
+                    onDelete={deleteTask}
+                    deleting={deletingTask === t.id}
+                    onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
+                    otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
+                    onReassign={reassignTask}
+                  />
+                )
               }
-              const tile = editingTask === t.id ? (
-                <TaskEditForm
-                  key={t.id} task={t} byWorkerId={workerId}
-                  assignments={detail.assignments} assignmentId={a.id}
-                  onDone={() => { setEditingTask(null); openWeek(detail.id) }}
-                  onCancel={() => setEditingTask(null)}
-                />
-              ) : (
-                <TaskTile
-                  key={t.id}
-                  task={t}
-                  typeName={taskFullLabel(t, taskTypeById, worker, a.blocks?.length || 0)}
-                  isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-                  dragging={dragTaskId === t.id}
-                  postponing={postponing === t.id}
-                  onPointerDown={onTileDown(t.id, t.date, a.id)}
-                  onToggleDone={toggleTaskDone}
-                  onPostpone={postponeTask}
-                  canManage={canManage}
-                  onEdit={() => setEditingTask(t.id)}
-                  onDelete={deleteTask}
-                  deleting={deletingTask === t.id}
-                  onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
-                  otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
-                  onReassign={reassignTask}
-                />
-              )
-              if (dragTaskId == null || dragTaskId === t.id || dragOverTaskId !== t.id) return tile
+              if (dragPieceId == null || (dragPieceKind === t.kind && dragPieceId === t.id) || !(dragOverPieceKind === t.kind && dragOverPieceId === t.id)) return tile
               // Línea de inserción (bloque 6, arreglo): muestra delante o detrás según en qué
               // mitad de la tarjeta está el cursor mientras se arrastra.
               return (
-                <div key={`drop-${t.id}`} className="org__tile-drop-wrap">
+                <div key={`drop-${t.kind}-${t.id}`} className="org__tile-drop-wrap">
                   {!dragInsertAfter && <div className="org__tile-drop-line" />}
                   {tile}
                   {dragInsertAfter && <div className="org__tile-drop-line" />}
@@ -1283,7 +1318,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 )}
                 <HoursCounterGrande hoursSummary={a.hoursSummary} />
                 <PonerBloquesHeader
-                  a={a} canManage={canManage} config={config} holdsets={holdsets}
+                  a={a} worker={worker} canManage={canManage} config={config} holdsets={holdsets}
                   addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
                   onChanged={() => openWeek(detail.id)}
                 />
@@ -1359,10 +1394,14 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             )
           })}
         </div>
-        {dragTaskId != null && dragPos && (
+        {dragPieceId != null && dragPos && (
           <div className="org__drag-ghost" style={{ left: dragPos.x, top: dragPos.y }}>
             {(() => {
-              const t = detail.assignments.flatMap(a => a.tasks).find(t => t.id === dragTaskId)
+              if (dragPieceKind === 'block') {
+                const b = detail.assignments.flatMap(a => a.blocks || []).find(b => b.id === dragPieceId)
+                return b ? `Bloque · subzona ${b.subzone}` : ''
+              }
+              const t = detail.assignments.flatMap(a => a.tasks).find(t => t.id === dragPieceId)
               return t ? taskLabel(t, taskTypeById) : ''
             })()}
           </div>
@@ -2495,7 +2534,8 @@ function TaskTile({
     <div
       className={`org__tile${task.done ? ' org__tile--done' : ''}${isMissed ? ' org__tile--missed' : ''}${isRetrasada ? ' org__tile--retrasada' : ''}${arrastradaSinHacer ? ' org__tile--arrastrada' : ''}${dragging ? ' org__tile--dragging' : ''}`}
       onPointerDown={onPointerDown}
-      data-task-id={task.id}
+      data-piece-id={task.id}
+      data-piece-kind="task"
     >
       <label className="org__tile-check" onPointerDown={e => e.stopPropagation()}>
         <input type="checkbox" checked={task.done} onChange={e => onToggleDone(task.id, e.target.checked)} />
@@ -2775,7 +2815,7 @@ function MisTareasMovil({
       <div className="org__tm-seccion">
         <HoursCounterGrande hoursSummary={a.hoursSummary} />
         <PonerBloquesHeader
-          a={a} canManage={canManage} config={config} holdsets={holdsets}
+          a={a} worker={workerById[a.workerId]} canManage={canManage} config={config} holdsets={holdsets}
           addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
           onChanged={onReload}
         />

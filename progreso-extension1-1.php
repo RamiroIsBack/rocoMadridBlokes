@@ -22733,7 +22733,13 @@ function progreso_equip_ensure_tables() {
     // dura el tiempo por bloque del equipador, igual que cualquier tarea. La migración de abajo
     // (progreso_equip_migrar_poner_bloques_a_cabecera) pasa las tareas "Poner bloques" que
     // hubiera pendientes a este nuevo contador y las borra.
-    $version = '30';
+    // v31 (12/12, probado en vivo — "en semanas ya creadas sale el botón en vez del número"):
+    // las semanas creadas ANTES de v30 tienen blocks_objetivo NULL en todas sus asignaciones
+    // (la columna no existía al crearlas) — progreso_equip_backfill_blocks_objetivo_semanas_
+    // futuras() le pone el valor por defecto (máximo de blocks_min-blocks_max) a las de
+    // semanas que todavía no han empezado, igual que ya hace progreso_equip_create_week() para
+    // las nuevas. Las semanas ya empezadas o pasadas no se tocan (no reabre nada del histórico).
+    $version = '31';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23058,6 +23064,7 @@ function progreso_equip_ensure_tables() {
     progreso_equip_backfill_semanas_auto();
     progreso_equip_fijar_email_jefe_equipacion();
     progreso_equip_migrar_poner_bloques_a_cabecera();
+    progreso_equip_backfill_blocks_objetivo_semanas_futuras();
 
     // Periodicidades reales de Ramiro (1/11 17:20): se habían quedado todas a 1 (cowork
     // sospecha que un reseed del 29/10 las pisó). Una sola vez, no vuelve a tocarlas si alguien
@@ -23235,6 +23242,29 @@ function progreso_equip_migrar_poner_bloques_a_cabecera() {
             array('id' => intval($r['assignment_id'])), array('%d'), array('%d')
         );
         $wpdb->delete($tasks_table, array('id' => intval($r['id'])), array('%d'));
+    }
+}
+
+// v31, probado en vivo: las semanas creadas antes de v30 se quedaron con blocks_objetivo NULL
+// en sus asignaciones (la columna no existía). Les pone el valor por defecto — como ya hace
+// progreso_equip_create_week() para las nuevas — pero SOLO en semanas que todavía no han
+// empezado (start_date >= hoy), para no reabrir nada de una semana ya en curso o pasada.
+function progreso_equip_backfill_blocks_objetivo_semanas_futuras() {
+    global $wpdb;
+    $hoy = current_time('Y-m-d');
+    $assignments_table = progreso_equip_table('assignments');
+    $weeks_table = progreso_equip_table('weeks');
+    $workers_table = progreso_equip_table('workers');
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT a.id, a.blocks_min, a.blocks_max FROM $assignments_table a
+         INNER JOIN $weeks_table w ON w.id = a.week_id
+         INNER JOIN $workers_table wk ON wk.id = a.worker_id
+         WHERE a.blocks_objetivo IS NULL AND w.start_date >= %s AND wk.time_per_block_min IS NOT NULL",
+        $hoy
+    ), ARRAY_A);
+    foreach ($rows as $r) {
+        $n = max(intval($r['blocks_min']), intval($r['blocks_max']));
+        $wpdb->update($assignments_table, array('blocks_objetivo' => $n), array('id' => intval($r['id'])), array('%d'), array('%d'));
     }
 }
 
@@ -25600,7 +25630,24 @@ function progreso_equip_update_block($request) {
 
 function progreso_equip_delete_block($request) {
     global $wpdb;
-    $wpdb->delete(progreso_equip_table('blocks'), array('id' => intval($request['id'])), array('%d'));
+    $block_id = intval($request['id']);
+    // Probado en vivo (12/12): borrar un bloque tiene que devolver 1 al "por poner" de la
+    // cabecera — si no, el objetivo se queda corto para siempre tras un borrado.
+    $assignment_id = $wpdb->get_var($wpdb->prepare(
+        "SELECT assignment_id FROM " . progreso_equip_table('blocks') . " WHERE id = %d", $block_id
+    ));
+    $wpdb->delete(progreso_equip_table('blocks'), array('id' => $block_id), array('%d'));
+    if ($assignment_id) {
+        $objetivo_actual = $wpdb->get_var($wpdb->prepare(
+            "SELECT blocks_objetivo FROM " . progreso_equip_table('assignments') . " WHERE id = %d", intval($assignment_id)
+        ));
+        if ($objetivo_actual !== null) {
+            $wpdb->update(
+                progreso_equip_table('assignments'), array('blocks_objetivo' => intval($objetivo_actual) + 1),
+                array('id' => intval($assignment_id)), array('%d'), array('%d')
+            );
+        }
+    }
     return rest_ensure_response(array('success' => true));
 }
 
