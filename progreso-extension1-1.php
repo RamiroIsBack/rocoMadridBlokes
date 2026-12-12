@@ -24498,7 +24498,13 @@ function progreso_equip_create_week($request) {
             continue;
         }
 
-        $candidates = $eligible_worker_ids;
+        // 12/12 (punto 8, ronda 2 — probado en vivo, "quien no tenga tiempo por bloque no se le
+        // asigna Poner bloques en el reparto automático"): sin tiempo por bloque puesto, esa
+        // tarea no tendría ninguna duración (0 min) y además no podría reservar horas de
+        // verdad — mejor no proponérsela a esa persona.
+        $candidates = $type['id'] === 'poner_bloques'
+            ? array_values(array_filter($eligible_worker_ids, function($wid) use ($crew) { return !empty($crew[$wid]['worker']['time_per_block_min']); }))
+            : $eligible_worker_ids;
         if (empty($candidates)) continue;
 
         $preferidos_aqui = array_values(array_intersect($type['preferredWorkers'], $candidates));
