@@ -87,7 +87,25 @@
   text-transform: uppercase; color: #fff; display: inline-flex; align-items: center; gap: 6px;
   text-shadow: 0 1px 0 #000;
 }
-.inicio-socio__sub { font-family: var(--font-body); font-size: 12px; line-height: 1.3; color: rgba(255, 255, 255, 0.78); }
+.inicio-socio__sub {
+  /* 12/12: la descripción solo al pasar el ratón, como un globo debajo del botón (sin mover nada) */
+  position: absolute; left: 50%; top: calc(100% + 14px); z-index: 2;
+  width: max-content; max-width: 220px; padding: 7px 10px; border-radius: 8px;
+  background: rgba(20, 20, 20, 0.92); color: #fff;
+  font-family: var(--font-body); font-size: 12px; line-height: 1.3;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  opacity: 0; visibility: hidden; transform: translate(-50%, -4px);
+  transition: opacity 0.15s, transform 0.15s, visibility 0.15s;
+  pointer-events: none;
+}
+.inicio-socio__sub::before {
+  content: ''; position: absolute; left: 50%; top: -6px; transform: translateX(-50%);
+  border: 6px solid transparent; border-top: 0; border-bottom-color: rgba(20, 20, 20, 0.92);
+}
+@media (hover: hover) {
+  .inicio-socio__btn:hover .inicio-socio__sub,
+  .inicio-socio__btn:focus-visible .inicio-socio__sub { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+}
 .inicio-socio__burbuja {
   min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
   background: var(--mostaza-claro); color: var(--negro); font-size: 12px; font-weight: 800;
@@ -102,7 +120,6 @@
   .inicio-socio__botones { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .inicio-socio__btn { padding: 16px 10px 14px; }
   .inicio-socio__titulo { font-size: 20px; }
-  .inicio-socio__sub { font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .inicio-socio, .inicio-socio__halo, .inicio-socio__logo { animation: none; }
