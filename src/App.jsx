@@ -32,6 +32,7 @@ import { useDiarioAccess, useDiarioItems, diarioPendientes } from './hooks/useDi
 import logotipo from './assets/brand/logotipo-4-tintas-iso-negro.png'
 import logotipoOscuro from './assets/brand/logotipo-4-tintas-iso-negro-oscuro.png'
 import isotipo from './assets/brand/isotipo-negro-2-tintas.png'
+import InicioSocio, { useSeccionNav, abrirInicio } from './components/InicioSocio'
 import mapaEquipacion from './assets/mapa-equipacion.jpg'
 import './App.css'
 
@@ -310,6 +311,8 @@ export default function App() {
   return (
     <BrowserRouter basename={detectBasename()}>
       <div className="app">
+        {/* 12/12 (Álvaro): portada de inicio para socios con los cuatro apartados */}
+        <InicioSocio sd={sd} diarioAvisos={diarioAvisos} />
         <VerComoBanner sd={sd} />
         <header className="app-header">
           <div className="app-header__logo-section">
@@ -461,10 +464,16 @@ export default function App() {
 
           <SaludoSeccion sd={sd} />
 
-          <nav className={`app-nav${navFloating ? ' app-nav--floating' : ''}${navFloating && navVisible ? ' app-nav--visible' : ''}`}>
+          <NavSeccion sd={sd} className={`app-nav${navFloating ? ' app-nav--floating' : ''}${navFloating && navVisible ? ' app-nav--visible' : ''}`}>
             <ul className="app-nav__list">
+              {/* 12/12: socios — la barra enseña solo las pestañas del apartado elegido en la portada */}
+              {sd.userRole === 'socio' && (
+                <li className="app-nav__item app-nav__item--inicio">
+                  <button type="button" className="app-nav__link app-nav__link--inicio" onClick={abrirInicio} title="Volver a la pantalla de inicio">⌂ Inicio</button>
+                </li>
+              )}
               {canDiario && (
-                <li className="app-nav__item">
+                <li className="app-nav__item" data-seccion="diario">
                   <NavLink to="/diario" className="app-nav__link app-nav__link--diario">
                     Diario
                     {diarioAvisos > 0 && <span className="app-nav__bubble" title="Cosas pendientes en el Diario">{diarioAvisos}</span>}
@@ -473,43 +482,43 @@ export default function App() {
               )}
               {/* 23/11 (Álvaro): Cherifs justo a la derecha de Diario */}
               {sd.userRole === 'socio' && (
-                <li className="app-nav__item">
+                <li className="app-nav__item" data-seccion="cherifs">
                   <NavLink to="/cherifs" className="app-nav__link app-nav__link--cherifs">
                     <span className="app-nav__estrella" aria-hidden="true">✶</span>Cherifs<span className="app-nav__estrella" aria-hidden="true">✶</span>
                   </NavLink>
                 </li>
               )}
-              <li className="app-nav__item">
+              <li className="app-nav__item" data-seccion="general">
                 <NavLink to="/" className="app-nav__link" end>Los blokes</NavLink>
               </li>
-              <li className="app-nav__item">
+              <li className="app-nav__item" data-seccion="general">
                 <NavLink to="/progreso" className="app-nav__link">Progreso</NavLink>
               </li>
-              <li className="app-nav__item">
+              <li className="app-nav__item" data-seccion="general">
                 <NavLink to="/ligas" className="app-nav__link">Ligas</NavLink>
               </li>
-              <li className="app-nav__item">
+              <li className="app-nav__item" data-seccion="general">
                 <NavLink to="/compe" className="app-nav__link">Compe</NavLink>
               </li>
               {['profesor', 'gestion', 'socio'].includes(sd.userRole) && (
                 <>
-                  <li className="app-nav__item">
+                  <li className="app-nav__item" data-seccion="gestion">
                     <NavLink to="/entrenamientos" className="app-nav__link">Entrenamientos</NavLink>
                   </li>
-                  <li className="app-nav__item">
+                  <li className="app-nav__item" data-seccion="gestion">
                     <NavLink to="/tareas" className="app-nav__link">Tareas y setter</NavLink>
                   </li>
                 </>
               )}
               {canEvents && (
-                <li className="app-nav__item">
+                <li className="app-nav__item" data-seccion="gestion">
                   <NavLink to="/eventos" className="app-nav__link">Eventos</NavLink>
                 </li>
               )}
               {/* Gestión: Supervisión (Cherifs va junto a Diario). Superadmin y Horarios Profes
                   son ahora pestañas de Cherifs. */}
               {['gestion', 'socio'].includes(sd.userRole) && (
-                <li className="app-nav__item">
+                <li className="app-nav__item" data-seccion="gestion">
                   <NavLink to="/supervision" className="app-nav__link app-nav__link--super">Supervisión</NavLink>
                 </li>
               )}
@@ -521,7 +530,7 @@ export default function App() {
                 </li>
               )}
             </ul>
-          </nav>
+          </NavSeccion>
         </header>
 
         <main className="app-main">
@@ -753,6 +762,16 @@ function MapaCompeHeader({ bloques }) {
       {/* En el móvil y tablet: la misma tabla, debajo del mapa */}
       {tabla(3, 'map-compe-tabla--debajo')}
     </div>
+  )
+}
+
+// La barra de pestañas: con un socio, data-seccion dice qué apartado enseñar (CSS en InicioSocio.css)
+function NavSeccion({ sd, className, children }) {
+  const seccion = useSeccionNav(sd)
+  return (
+    <nav className={className} data-seccion={seccion || undefined} data-socio={sd.userRole === 'socio' ? '' : undefined}>
+      {children}
+    </nav>
   )
 }
 
