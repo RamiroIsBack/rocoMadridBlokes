@@ -690,6 +690,15 @@
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); }
   50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
 }
+/* 12/12 (fase 3, "Poner bloques" a la cabecera): debajo del contador grande, cuántos bloques
+   quedan por crear esta semana — con los controles de Álvaro/socio y el "+ Añadir bloque"
+   reubicado aquí (ya no va al final de la columna). */
+.org__bloques-objetivo {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 8px; font-size: 0.82rem;
+}
+.org__bloques-objetivo-label { color: var(--color-text-primary); }
+.org__bloques-objetivo-controles { display: inline-flex; align-items: center; gap: 2px; }
 .org__day-group { margin-bottom: 10px; }
 .org__day-group-title {
   font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;

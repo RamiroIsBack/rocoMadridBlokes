@@ -525,7 +525,11 @@ function MiParteCompesHoy({ config }) {
   )
 }
 
-function BlockRow({ block, holdsets, onChanged }) {
+// v30 ("Poner bloques", rediseño — probado en vivo): cada bloque entra en la pila como una
+// tarjeta más, junto a las tareas (mismo día calculado y mismo espacio de orden) — ya no es una
+// lista aparte debajo de la columna. Se reordena con flechas (moverPieza), no con arrastre de
+// ratón, para no tocar el arrastre de tareas que ya está probado y en producción.
+function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown }) {
   const [busy, setBusy] = useState(false)
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
@@ -547,22 +551,27 @@ function BlockRow({ block, holdsets, onChanged }) {
     finally { setBusy(false) }
   }
   return (
-    <li className={`org__block-row${!block.done ? ' org__block-row--planificado' : ''}`}>
+    <div className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}`}>
       <span className="org__block-grade" style={{ background: GRADE_COLOR[block.grade] || '#ccc', color: textoSobreGrado(block.grade) }}>{block.grade}</span>
-      <span className="org__block-info">
-        Subzona #{block.subzone}{block.isTraverse ? ' · travesía' : ''}{holdsetNames ? ` · ${holdsetNames}` : ''}
+      <div className="org__tile-body">
+        <span className="org__tile-name">Bloque · subzona {block.subzone}{block.isTraverse ? ' · travesía' : ''}</span>
+        {holdsetNames && <span className="org__tile-params">{holdsetNames}</span>}
         {!block.done && <span className="org__block-planificado-tag">planificado</span>}
-      </span>
+      </div>
       {block.done ? (
-        <label className="org__block-upload">
+        <label className="org__block-upload" onPointerDown={e => e.stopPropagation()}>
           <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
           subido a la webapp
         </label>
       ) : (
-        <button className="org__link-btn" onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
+        <button type="button" className="org__link-btn" onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
       )}
-      <button className="org__remove-btn" onClick={remove} disabled={busy}>✕</button>
-    </li>
+      <span className="org__tile-actions">
+        <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
+        <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
+        <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
+      </span>
+    </div>
   )
 }
 
@@ -631,6 +640,55 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
         <button className="org__btn org__btn--ghost" onClick={onCancel} disabled={saving}>Cancelar</button>
         <button className="org__btn" onClick={submit} disabled={saving}>{saving ? 'Guardando...' : planificado ? 'Planificar' : 'Guardar bloque'}</button>
       </div>
+    </div>
+  )
+}
+
+// v30 ("Poner bloques", rediseño — probado en vivo): en la cabecera de cada persona, debajo del
+// contador de horas — cuántos bloques le quedan por CREAR esta semana (null = el apartado no
+// sale, "esta semana no toca poner bloques"). Subir/bajar/quitar el número es solo de Álvaro o
+// un socio; "+ Añadir bloque" sigue abierto a cualquiera, como ya estaba.
+function PonerBloquesHeader({ a, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged }) {
+  const [busy, setBusy] = useState(false)
+  const activar = async () => {
+    setBusy(true)
+    try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivo: 1 }); onChanged() }
+    finally { setBusy(false) }
+  }
+  const ajustar = async delta => {
+    setBusy(true)
+    try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivo: Math.max(0, (a.blocksObjetivo ?? 0) + delta) }); onChanged() }
+    finally { setBusy(false) }
+  }
+  const quitar = async () => {
+    setBusy(true)
+    try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivoQuitar: true }); onChanged() }
+    finally { setBusy(false) }
+  }
+  if (a.blocksObjetivo === null) {
+    return canManage ? (
+      <button type="button" className="org__link-btn" onClick={activar} disabled={busy}>Poner bloques</button>
+    ) : null
+  }
+  return (
+    <div className="org__bloques-objetivo">
+      <span className="org__bloques-objetivo-label">
+        Poner bloques: <strong>{a.blocksObjetivo}</strong>{a.blocksObjetivo === 0 ? ' ✓' : ''}
+      </span>
+      {canManage && (
+        <span className="org__bloques-objetivo-controles">
+          <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(-1)} disabled={busy || a.blocksObjetivo <= 0}>−</button>
+          <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(1)} disabled={busy}>+</button>
+          <button type="button" className="org__tile-icon-btn" onClick={quitar} disabled={busy} title="Quitar esta semana">✕</button>
+        </span>
+      )}
+      {addingBlockFor === a.id ? (
+        <AddBlockForm
+          config={config} holdsets={holdsets} assignmentId={a.id}
+          onDone={() => { setAddingBlockFor(null); onChanged() }}
+          onCancel={() => setAddingBlockFor(null)}
+        />
+      ) : <button type="button" className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
     </div>
   )
 }
@@ -732,31 +790,41 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // tarjeta encima de otra la coloca justo delante; las flechas del móvil intercambian con la
   // vecina. Mismo endpoint para las dos — persiste sort_order, nunca la fecha (eso lo recalcula
   // solo progreso_equip_get_week_detail() la próxima vez que se lea la semana).
+  // v30: el servidor comparte un único espacio de sort_order entre tareas y bloques (`items:
+  // [{kind, id}]`) — el arrastre de tareas en el escritorio sigue sin tocar los bloques (no se
+  // generaliza el drag de ratón para no arriesgar lo que ya está probado), pero el pedido
+  // completo que se manda tiene que llevar también los bloques en su sitio o el servidor
+  // perdería su orden relativo.
   const reorderTaskTo = async (assignmentId, taskId, targetTaskId, after = false) => {
     const assignment = detail.assignments.find(a => a.id === assignmentId)
     if (!assignment) return
-    const ids = [...assignment.tasks].sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date)).map(t => t.id)
-    const from = ids.indexOf(taskId)
+    const items = piezasAssignment(assignment)
+      .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
+      .map(p => ({ kind: p.kind, id: p.id }))
+    const from = items.findIndex(p => p.kind === 'task' && p.id === taskId)
     if (from === -1) return
-    ids.splice(from, 1)
-    let to = ids.indexOf(targetTaskId)
-    if (to === -1) to = ids.length
+    items.splice(from, 1)
+    let to = items.findIndex(p => p.kind === 'task' && p.id === targetTaskId)
+    if (to === -1) to = items.length
     else if (after) to += 1
-    ids.splice(to, 0, taskId)
-    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { taskIds: ids }) } catch (e) { showToast(e.message); return }
+    items.splice(to, 0, { kind: 'task', id: taskId })
+    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { items }) } catch (e) { showToast(e.message); return }
     await openWeek(detail.id)
   }
-  const moverTarea = async (assignmentId, taskId, delta) => {
+  // Flechas (móvil para tareas, y también los bloques en ambas vistas — sin arrastre de ratón
+  // para no tocar el sistema de drag de tareas del escritorio, ya probado en vivo).
+  const moverPieza = async (assignmentId, kind, id, delta) => {
     const assignment = detail.assignments.find(a => a.id === assignmentId)
     if (!assignment) return
-    const ids = ordenarTareasMovil(assignment.tasks, todayStr()).map(t => t.id)
-    const idx = ids.indexOf(taskId)
+    const items = ordenarPiezasMovil(piezasAssignment(assignment), todayStr()).map(p => ({ kind: p.kind, id: p.id }))
+    const idx = items.findIndex(p => p.kind === kind && p.id === id)
     const swapWith = idx + delta
-    if (idx === -1 || swapWith < 0 || swapWith >= ids.length) return
-    ;[ids[idx], ids[swapWith]] = [ids[swapWith], ids[idx]]
-    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { taskIds: ids }) } catch (e) { showToast(e.message); return }
+    if (idx === -1 || swapWith < 0 || swapWith >= items.length) return
+    ;[items[idx], items[swapWith]] = [items[swapWith], items[idx]]
+    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { items }) } catch (e) { showToast(e.message); return }
     await openWeek(detail.id)
   }
+  const moverTarea = (assignmentId, taskId, delta) => moverPieza(assignmentId, 'task', taskId, delta)
   const toggleTaskDone = async (taskId, done) => {
     setDetail(d => ({
       ...d,
@@ -1070,6 +1138,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             setHoursForDraft={setHoursForDraft}
             saveAssignmentHours={saveAssignmentHours}
             moverTarea={moverTarea}
+            moverPieza={moverPieza}
             proponiendoHorasSemanaDe={proponiendoHorasSemanaDe}
             setProponiendoHorasSemanaDe={setProponiendoHorasSemanaDe}
           />
@@ -1107,11 +1176,21 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
           {detail.assignments.filter(a => filtroEquip.estaSeleccionado(a.workerName)).map(a => {
             const worker = workerById[a.workerId]
             const effectiveDays = a.workDays?.length ? a.workDays : (worker?.workDays || [])
-            const tareasOrdenadas = [...a.tasks]
+            const tareasOrdenadas = piezasAssignment(a)
               .filter(t => filtroTablero === 'todas' ? true : filtroTablero === 'pendientes' ? !t.done : tareaEsRetrasada(t, todayS))
               .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
             const grupos = agruparPorDia(tareasOrdenadas, a.hoursSummary)
             const renderTarea = t => {
+              if (t.kind === 'block') {
+                return (
+                  <BlockPileTile
+                    key={`block-${t.id}`} block={t} holdsets={holdsets}
+                    onChanged={() => openWeek(detail.id)}
+                    onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
+                    onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
+                  />
+                )
+              }
               const tile = editingTask === t.id ? (
                 <TaskEditForm
                   key={t.id} task={t} byWorkerId={workerId}
@@ -1203,6 +1282,11 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                   </div>
                 )}
                 <HoursCounterGrande hoursSummary={a.hoursSummary} />
+                <PonerBloquesHeader
+                  a={a} canManage={canManage} config={config} holdsets={holdsets}
+                  addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
+                  onChanged={() => openWeek(detail.id)}
+                />
                 {canManage && (
                   <button className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
                 )}
@@ -1238,7 +1322,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 {!grupos && tareasOrdenadas.length === 0 && (
                   <p className="org__hint">{filtroTablero === 'todas' ? 'Sin tareas (no le tocó ninguna esta semana).' : 'Ninguna con este filtro.'}</p>
                 )}
-                {duplicandoTask && tareasOrdenadas.some(t => t.id === duplicandoTask) && (
+                {duplicandoTask && tareasOrdenadas.some(t => t.kind === 'task' && t.id === duplicandoTask) && (
                   <div className="org__add-form">
                     <p className="org__hint">Duplicar a:</p>
                     <div className="org__holdset-chips">
@@ -1271,20 +1355,6 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     </p>
                   )
                 })()}
-                {/* Registrar bloques (Ramiro 12/11 11:45: trasladado desde la vista "Hoy", que
-                    se quita) — abierto a cualquiera, como ya estaba. */}
-                {a.blocks.length > 0 && (
-                  <ul className="org__block-list">
-                    {a.blocks.map(b => <BlockRow key={b.id} block={b} holdsets={holdsets} onChanged={() => openWeek(detail.id)} />)}
-                  </ul>
-                )}
-                {addingBlockFor === a.id ? (
-                  <AddBlockForm
-                    config={config} holdsets={holdsets} assignmentId={a.id}
-                    onDone={() => { setAddingBlockFor(null); openWeek(detail.id) }}
-                    onCancel={() => setAddingBlockFor(null)}
-                  />
-                ) : <button className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
               </div>
             )
           })}
@@ -1567,6 +1637,15 @@ function formatMinutosRestantes(min) {
 // Bloque 4: agrupa las tareas (ya ordenadas) de una persona por el día de la pila — cada día de
 // hoursSummary.days sale siempre, aunque esté vacío; lo que no caiga en ninguno (no debería
 // pasar en modo "dias", pero por si acaso) se añade aparte para no perder nada de vista.
+// v30 ("Poner bloques", rediseño): los bloques ya creados entran en la misma pila que las
+// tareas (mismo espacio de sort_order en el servidor) — esto los junta en un único array con
+// un `kind` para que agruparPorDia/renderTarea los traten como una pieza más.
+function piezasAssignment(assignment) {
+  return [
+    ...assignment.tasks.map(t => ({ ...t, kind: 'task' })),
+    ...(assignment.blocks || []).map(b => ({ ...b, kind: 'block' })),
+  ]
+}
 function agruparPorDia(tareas, hoursSummary) {
   if (!hoursSummary?.days) return null
   const porFecha = {}
@@ -2188,7 +2267,9 @@ function TaskTypePicker({ types, value, onChange, placeholder }) {
     return () => document.removeEventListener('mousedown', onClick)
   }, [open])
 
-  const normales = (types || []).filter(t => !t.id?.startsWith('comp_'))
+  // v30: "Poner bloques" ya no es una tarea de la pila — su número vive en la cabecera
+  // (PonerBloquesHeader), así que no debe poder recrearse a mano desde "+ Tarea".
+  const normales = (types || []).filter(t => !t.id?.startsWith('comp_') && t.id !== 'poner_bloques')
   const compe = (types || []).filter(t => t.id?.startsWith('comp_'))
   const q = query.trim().toLowerCase()
   const filtra = list => q ? list.filter(t => t.name.toLowerCase().includes(q)) : list
@@ -2508,6 +2589,22 @@ function ordenarTareasMovil(tasks, todayS) {
     return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
   })
 }
+// Igual que ordenarTareasMovil, pero sobre piezas mixtas (tareas + bloques) — un bloque no
+// tiene competitionId ni status, así que cuenta como rango "normal" (2), igual que una tarea
+// sin nada especial; tareaEsRetrasada() ya funciona sin tocar nada porque un bloque también
+// tiene `done` y `date`.
+function rangoPieza(p, todayS) {
+  if (p.kind === 'block') return tareaEsRetrasada(p, todayS) ? 1 : 2
+  return p.competitionId ? 0 : (tareaEsRetrasada(p, todayS) ? 1 : 2)
+}
+function ordenarPiezasMovil(piezas, todayS) {
+  return [...piezas].sort((x, y) => {
+    const so = (x.sortOrder ?? 0) - (y.sortOrder ?? 0)
+    if (so !== 0) return so
+    const rx = rangoPieza(x, todayS), ry = rangoPieza(y, todayS)
+    return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
+  })
+}
 function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 
 // Una línea por tarea: casilla + título + acciones en un menú ⋯ (hoja/desplegable), en vez de
@@ -2622,16 +2719,28 @@ function MisTareasMovil({
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
-  moverTarea, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
+  moverTarea, moverPieza, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
   const [reasignando, setReasignando] = useState(null) // { taskId, assignmentId, date }
 
   const seccion = a => {
+    // `tareas` (solo tareas) sigue usándose para los apartados que son solo de tareas
+    // (duplicar/reasignar); `piezas` junta tareas y bloques para la pila y el agrupado por día.
     const tareas = ordenarTareasMovil(a.tasks, todayS)
-    const grupos = agruparPorDia(tareas, a.hoursSummary)
+    const piezas = ordenarPiezasMovil(piezasAssignment(a), todayS)
+    const grupos = agruparPorDia(piezas, a.hoursSummary)
     const renderLinea = t => {
+      if (t.kind === 'block') {
+        return (
+          <BlockPileTile
+            key={`block-${t.id}`} block={t} holdsets={holdsets} onChanged={onReload}
+            onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
+            onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
+          />
+        )
+      }
       const idx = tareas.findIndex(x => x.id === t.id)
       return editingTask === t.id ? (
         <TaskEditForm
@@ -2665,6 +2774,11 @@ function MisTareasMovil({
     return (
       <div className="org__tm-seccion">
         <HoursCounterGrande hoursSummary={a.hoursSummary} />
+        <PonerBloquesHeader
+          a={a} canManage={canManage} config={config} holdsets={holdsets}
+          addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
+          onChanged={onReload}
+        />
         {canManage && (
           <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
         )}
@@ -2731,9 +2845,9 @@ function MisTareasMovil({
             )}
           </>
         ) : (
-          tareas.map(renderLinea)
+          piezas.map(renderLinea)
         )}
-        {!grupos && tareas.length === 0 && <p className="org__hint">Sin tareas.</p>}
+        {!grupos && piezas.length === 0 && <p className="org__hint">Sin tareas.</p>}
         {duplicandoTask && tareas.some(t => t.id === duplicandoTask) && (
           <div className="org__add-form">
             <p className="org__hint">Duplicar a:</p>
@@ -2769,14 +2883,6 @@ function MisTareasMovil({
             </div>
           </div>
         )}
-        {a.blocks.length > 0 && (
-          <ul className="org__block-list">
-            {a.blocks.map(b => <BlockRow key={b.id} block={b} holdsets={holdsets} onChanged={onReload} />)}
-          </ul>
-        )}
-        {addingBlockFor === a.id ? (
-          <AddBlockForm config={config} holdsets={holdsets} assignmentId={a.id} onDone={() => { setAddingBlockFor(null); onReload() }} onCancel={() => setAddingBlockFor(null)} />
-        ) : <button type="button" className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
       </div>
     )
   }
