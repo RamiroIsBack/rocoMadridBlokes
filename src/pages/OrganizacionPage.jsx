@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext, Fragment } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import { fetchWithNonceRetry } from '../utils/wpNonce'
@@ -75,6 +75,31 @@ function fechaCorta(dateStr) {
 function taskLabel(t, taskTypeById) {
   if (t.taskTypeId === 'custom') return t.params?.texto || 'Tarea'
   return taskTypeById[t.taskTypeId]?.name || t.taskTypeId
+}
+// 12/12 (punto 8, ronda 2): el objetivo de "Poner bloques" puede venir como rango "1-2" (el
+// valor por defecto al crear la semana) o como un número suelto (si se ha editado) — se lee el
+// mayor de los dos en el rango, igual que hace el backend (progreso_equip_objetivo_bloques_numero).
+function parseObjetivoBloques(raw) {
+  if (raw === null || raw === undefined || raw === '') return 0
+  const s = String(raw)
+  const rango = s.match(/(\d+)\s*-\s*(\d+)/)
+  if (rango) return Math.max(Number(rango[1]), Number(rango[2]))
+  const num = s.match(/\d+/)
+  return num ? Number(num[0]) : 0
+}
+// "Poner bloques" dura N bloques (el objetivo, o los ya creados si son más) por el tiempo por
+// bloque del equipador — mismo cálculo que progreso_equip_recalcular_apilado_semana(), para que
+// la tarjeta enseñe las horas reales que va a restar.
+function bloquesEfectivos(t, bloquesCreados) {
+  return Math.max(parseObjetivoBloques(t.params?.objetivo), bloquesCreados)
+}
+function taskFullLabel(t, taskTypeById, worker, bloquesCreados) {
+  const base = taskLabel(t, taskTypeById)
+  if (t.taskTypeId === 'poner_bloques' && worker?.timePerBlockMin) {
+    const n = bloquesEfectivos(t, bloquesCreados)
+    return `${base} · ${n} bloque${n === 1 ? '' : 's'} · ${formatMinutosRestantes(n * worker.timePerBlockMin)}`
+  }
+  return base
 }
 const MES_LABEL_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 // "lun 30 nov" o, con fecha de fin distinta, "lun 30 nov – vie 4 dic" — en vez de ISO
@@ -303,11 +328,14 @@ export default function OrganizacionPage() {
   // chooseWorker(null) deja en localStorage el texto "null" (no borra la clave), así que se
   // distingue de "nunca se ha tocado esto" (clave ausente) — si ya elegiste "— elige —" a
   // propósito, eso se respeta y no se vuelve a autorellenar en cada carga.
+  // 25/11 17:xx (cowork): en un dispositivo compartido esto se quedaba con el último elegido EN
+  // ESE ORDENADOR (Sara), así que los cambios de otra persona (Álvaro) se firmaban como Sara.
+  // Ahora, si la sesión real (login de WordPress) corresponde a un trabajador, se preselecciona
+  // siempre al cargar la página — por delante de lo recordado en localStorage, no solo la
+  // primera vez — en vez de depender de que cada uno se acuerde de cambiarlo a mano.
   useEffect(() => {
-    if (!config?.miWorkerId || workerId) return
-    let yaElegido = true
-    try { yaElegido = localStorage.getItem(WHOAMI_KEY) !== null } catch {}
-    if (!yaElegido) chooseWorker(config.miWorkerId)
+    if (!config?.miWorkerId) return
+    if (workerId !== config.miWorkerId) chooseWorker(config.miWorkerId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config?.miWorkerId])
   // Ramiro, 12/11 11:35: "ni Ana ni Edu ni Sara" pueden crear, editar, mover ni quitar tareas —
@@ -321,6 +349,11 @@ export default function OrganizacionPage() {
   const userRole = window.blokesSiteData?.userRole
   const canEdit = ['profesor', 'gestion', 'socio'].includes(userRole)
   const canManage = !!config?.esJefeOSocio
+  // 11/12 (bloque 0, "tiempos, horas por equipador..."): tipos de tarea (tiempos, periodicidad,
+  // duración) y horas/días de cada equipador pasan a ser solo de un socio — ni Álvaro ni
+  // gestión, que sí entran en canManage. El backend lo vuelve a exigir por su cuenta (403 si no
+  // toca) en estos mismos endpoints — esto solo decide qué botones se pintan.
+  const isSocio = userRole === 'socio'
 
   if (loading) return <div className="org"><p className="org__hint">Cargando...</p></div>
 
@@ -357,8 +390,8 @@ export default function OrganizacionPage() {
             Semana — antes se pintaba después de SemanaView, con ningún motivo técnico para eso. */}
         {view === 'semana' && <MiParteCompesHoy config={config} />}
 
-        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} onWorkersChanged={reloadWorkers} />}
-        {view === 'normas' && <NormasView config={config} workers={workers} canManage={canEdit} onConfigChanged={reloadConfig} />}
+        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} />}
+        {view === 'normas' && <NormasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'compe' && <CompeView config={config} workers={workers} canManage={canManage} workerId={workerId} />}
       </div>
 
@@ -492,7 +525,11 @@ function MiParteCompesHoy({ config }) {
   )
 }
 
-function BlockRow({ block, holdsets, onChanged }) {
+// v30 ("Poner bloques", rediseño — probado en vivo): cada bloque entra en la pila como una
+// tarjeta más, junto a las tareas (mismo día calculado y mismo espacio de orden) — ya no es una
+// lista aparte debajo de la columna. Se reordena con flechas (moverPieza), no con arrastre de
+// ratón, para no tocar el arrastre de tareas que ya está probado y en producción.
+function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown }) {
   const [busy, setBusy] = useState(false)
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
@@ -514,22 +551,32 @@ function BlockRow({ block, holdsets, onChanged }) {
     finally { setBusy(false) }
   }
   return (
-    <li className={`org__block-row${!block.done ? ' org__block-row--planificado' : ''}`}>
+    <div
+      className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}${dragging ? ' org__tile--dragging' : ''}`}
+      onPointerDown={onPointerDown}
+      data-piece-id={block.id}
+      data-piece-kind="block"
+    >
       <span className="org__block-grade" style={{ background: GRADE_COLOR[block.grade] || '#ccc', color: textoSobreGrado(block.grade) }}>{block.grade}</span>
-      <span className="org__block-info">
-        Subzona #{block.subzone}{block.isTraverse ? ' · travesía' : ''}{holdsetNames ? ` · ${holdsetNames}` : ''}
+      <div className="org__tile-body">
+        <span className="org__tile-name">Bloque · subzona {block.subzone}{block.isTraverse ? ' · travesía' : ''}</span>
+        {holdsetNames && <span className="org__tile-params">{holdsetNames}</span>}
         {!block.done && <span className="org__block-planificado-tag">planificado</span>}
-      </span>
+      </div>
       {block.done ? (
-        <label className="org__block-upload">
+        <label className="org__block-upload" onPointerDown={e => e.stopPropagation()}>
           <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
           subido a la webapp
         </label>
       ) : (
-        <button className="org__link-btn" onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
+        <button type="button" className="org__link-btn" onPointerDown={e => e.stopPropagation()} onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
       )}
-      <button className="org__remove-btn" onClick={remove} disabled={busy}>✕</button>
-    </li>
+      <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
+        <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
+        <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
+        <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
+      </span>
+    </div>
   )
 }
 
@@ -602,8 +649,71 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
   )
 }
 
+// v30 ("Poner bloques", rediseño — probado en vivo): en la cabecera de cada persona, debajo del
+// contador de horas — cuántos bloques le quedan por CREAR esta semana (null = el apartado no
+// sale, "esta semana no toca poner bloques"). Subir/bajar/quitar el número es solo de Álvaro o
+// un socio; "+ Añadir bloque" sigue abierto a cualquiera, como ya estaba.
+function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged }) {
+  const [busy, setBusy] = useState(false)
+  const activar = async () => {
+    setBusy(true)
+    try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivo: 1 }); onChanged() }
+    finally { setBusy(false) }
+  }
+  const ajustar = async delta => {
+    setBusy(true)
+    try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivo: Math.max(0, (a.blocksObjetivo ?? 0) + delta) }); onChanged() }
+    finally { setBusy(false) }
+  }
+  const quitar = async () => {
+    setBusy(true)
+    try { await api('PUT', `/equipacion/assignments/${a.id}`, { blocksObjetivoQuitar: true }); onChanged() }
+    finally { setBusy(false) }
+  }
+  const tiempoBloque = worker?.timePerBlockMin || null
+  if (a.blocksObjetivo === null) {
+    // Probado en vivo (12/12): el botón iba pegado al "+ Tarea" de debajo — en su propio
+    // párrafo (como el resto de botones de la cabecera) queda cada uno en su línea.
+    return canManage ? (
+      <p className="org__bloques-objetivo">
+        <button type="button" className="org__link-btn" onClick={activar} disabled={busy}>Poner bloques</button>
+      </p>
+    ) : null
+  }
+  return (
+    <div className="org__bloques-objetivo-bloque">
+      <p className="org__bloques-objetivo">
+        <span className="org__bloques-objetivo-label">
+          Poner bloques: <strong>{a.blocksObjetivo}</strong>{a.blocksObjetivo === 0 ? ' ✓' : ''}
+        </span>
+        {canManage && (
+          <span className="org__bloques-objetivo-controles">
+            <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(-1)} disabled={busy || a.blocksObjetivo <= 0}>−</button>
+            <button type="button" className="org__tile-icon-btn" onClick={() => ajustar(1)} disabled={busy}>+</button>
+            <button type="button" className="org__tile-icon-btn" onClick={quitar} disabled={busy} title="Quitar esta semana">✕</button>
+          </span>
+        )}
+      </p>
+      {/* Probado en vivo (12/12): se nota que resta tiempo al resto de tareas — se actualiza
+          solo al cambiar el número (mismo a.blocksObjetivo) o al añadir bloques (onChanged). */}
+      <p className="org__bloques-objetivo-tiempo">
+        {tiempoBloque
+          ? `${formatMinutosRestantes(tiempoBloque)} por bloque · ${formatMinutosRestantes(tiempoBloque * a.blocksObjetivo)} de su semana`
+          : 'sin tiempo por bloque (lo pone un socio en "editar horas")'}
+      </p>
+      {addingBlockFor === a.id ? (
+        <AddBlockForm
+          config={config} holdsets={holdsets} assignmentId={a.id}
+          onDone={() => { setAddingBlockFor(null); onChanged() }}
+          onCancel={() => setAddingBlockFor(null)}
+        />
+      ) : <button type="button" className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
+    </div>
+  )
+}
+
 // ─── Semana ───────────────────────────────────────────────────────────
-function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersChanged }) {
+function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, onWorkersChanged }) {
   const isMobile = useIsMobile()
   const [weeks, setWeeks] = useState([])
   const [detail, setDetail] = useState(null)
@@ -679,7 +789,10 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
   // 23/11 06:40, punto 2/5: mismo selector de equipadores (y mismo localStorage) que el plan de
   // la compe — oculta columnas enteras del tablero, nunca tareas sueltas dentro de una visible.
   const myName = useMemo(() => workerById[workerId]?.name || null, [workerById, workerId])
-  const nombresEquipo = useMemo(() => (workers || []).filter(w => w.active).map(w => w.name).sort(), [workers])
+  // 11/12: los chips de "Semana" solo deben salir con quien tiene columna en ESTA semana (no
+  // con todos los activos del club) — si no, aparecen gente que no está en el tablero (Javi,
+  // Sigurd, Álvaro V...). El plan de la compe tiene su propio cálculo aparte y no se toca.
+  const nombresEquipo = useMemo(() => (detail?.assignments || []).map(a => a.workerName).sort(), [detail])
   const filtroEquip = useFiltroEquipadores(nombresEquipo, myName)
   const boardRef = useRef(null)
 
@@ -692,6 +805,44 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
     await openWeek(detail.id)
     setMoving(false)
   }
+  // 12/12 (fase 2, bloque 6): orden de "hacerlo" dentro de la columna de una persona — soltar una
+  // tarjeta encima de otra la coloca justo delante; las flechas del móvil intercambian con la
+  // vecina. Mismo endpoint para las dos — persiste sort_order, nunca la fecha (eso lo recalcula
+  // solo progreso_equip_get_week_detail() la próxima vez que se lea la semana).
+  // v30/v31: el servidor comparte un único espacio de sort_order entre tareas y bloques (`items:
+  // [{kind, id}]`) — el arrastre de ratón del escritorio (probado en vivo, "que los bloques
+  // también se puedan arrastrar entre días, como las tareas") reordena cualquier pieza (tarea o
+  // bloque) respecto a cualquier otra, dentro de la misma columna.
+  const reorderPieceTo = async (assignmentId, kind, id, targetKind, targetId, after = false) => {
+    const assignment = detail.assignments.find(a => a.id === assignmentId)
+    if (!assignment) return
+    const items = piezasAssignment(assignment)
+      .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
+      .map(p => ({ kind: p.kind, id: p.id }))
+    const from = items.findIndex(p => p.kind === kind && p.id === id)
+    if (from === -1) return
+    items.splice(from, 1)
+    let to = items.findIndex(p => p.kind === targetKind && p.id === targetId)
+    if (to === -1) to = items.length
+    else if (after) to += 1
+    items.splice(to, 0, { kind, id })
+    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { items }) } catch (e) { showToast(e.message); return }
+    await openWeek(detail.id)
+  }
+  // Flechas (móvil para tareas, y también los bloques en ambas vistas — sin arrastre de ratón
+  // para no tocar el sistema de drag de tareas del escritorio, ya probado en vivo).
+  const moverPieza = async (assignmentId, kind, id, delta) => {
+    const assignment = detail.assignments.find(a => a.id === assignmentId)
+    if (!assignment) return
+    const items = ordenarPiezasMovil(piezasAssignment(assignment), todayStr()).map(p => ({ kind: p.kind, id: p.id }))
+    const idx = items.findIndex(p => p.kind === kind && p.id === id)
+    const swapWith = idx + delta
+    if (idx === -1 || swapWith < 0 || swapWith >= items.length) return
+    ;[items[idx], items[swapWith]] = [items[swapWith], items[idx]]
+    try { await api('POST', `/equipacion/assignments/${assignmentId}/orden`, { items }) } catch (e) { showToast(e.message); return }
+    await openWeek(detail.id)
+  }
+  const moverTarea = (assignmentId, taskId, delta) => moverPieza(assignmentId, 'task', taskId, delta)
   const toggleTaskDone = async (taskId, done) => {
     setDetail(d => ({
       ...d,
@@ -768,6 +919,48 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
     await openWeek(detail.id)
   }
 
+  // 11/12 (bloque 3): horas de ESTA semana para una persona, aparte de las "de siempre" del
+  // equipador — solo un socio (el backend lo exige igual). null = quitar el override.
+  const [editingHoursFor, setEditingHoursFor] = useState(null)
+  const [hoursForDraft, setHoursForDraft] = useState(null)
+  const saveAssignmentHours = async (assignmentId, workHoursOverride) => {
+    try { await api('PUT', `/equipacion/assignments/${assignmentId}`, { workHoursOverride: workHoursOverride || '' }) } catch (e) { window.alert(e.message); return }
+    setEditingHoursFor(null); setHoursForDraft(null)
+    await openWeek(detail.id)
+  }
+  // 12/12 (bloque 0): Álvaro puede reordenar/reasignar pero no es socio — no edita horas, propone.
+  const [proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe] = useState(null)
+
+  // "Quitar de la semana" (Ramiro 11/12): no borra nada — las tareas sin hacer pasan al
+  // responsable (o a quien quede, lo decide el backend), las hechas y los bloques se quedan en
+  // el histórico. Si no vuelve a hacer falta, no aparece sola en las próximas semanas (antes
+  // progreso_equip_autocrear_semanas() metía a todo el activo, así que volvía igual).
+  const [removingAssignment, setRemovingAssignment] = useState(null)
+  const removeAssignment = async a => {
+    const sinHacer = a.tasks.filter(t => !t.done && t.status !== 'retrasada' && t.status !== 'descartada').length
+    let msg = `¿Quitar a ${a.workerName} de esta semana?`
+    if (sinHacer > 0) msg += ` Tiene ${sinHacer} tarea${sinHacer === 1 ? '' : 's'} sin hacer — el backend las pasará al responsable (o a quien quede).`
+    msg += ' Lo ya hecho y sus bloques puestos se quedan en el histórico; puedes volver a añadirla luego con «+ Persona».'
+    if (!window.confirm(msg)) return
+
+    const nextMonday = date => { const d = new Date(date + 'T00:00:00'); d.setDate(d.getDate() + 7); return d.toISOString().slice(0, 10) }
+    const siguienteFecha = nextMonday(detail.startDate)
+    const siguienteExiste = weeks.some(w => w.startDate === siguienteFecha)
+    const removeFromNextWeek = siguienteExiste
+      ? window.confirm(`¿Quitarla también de la semana del ${weekLabel(siguienteFecha)} (si sigue en ella)?`)
+      : false
+
+    setRemovingAssignment(a.id)
+    try {
+      const res = await api('POST', `/equipacion/assignments/${a.id}/quitar`, { removeFromNextWeek })
+      const partes = [`Quitada de la semana${res.quitada?.reasignadoA ? ` — ${res.quitada.reasignadas} tarea(s) pasaron a ${res.quitada.reasignadoA}` : ''}.`]
+      if (res.siguienteSemana) partes.push(`También de la semana siguiente${res.siguienteSemana.reasignadoA ? ` (${res.siguienteSemana.reasignadas} tarea(s) a ${res.siguienteSemana.reasignadoA})` : ''}.`)
+      showToast(partes.join(' '))
+      await openWeek(detail.id)
+      reloadWeeks()
+    } catch (e) { window.alert(e.message) } finally { setRemovingAssignment(null) }
+  }
+
   // "Si van retrasados o adelantados": cambiar la zona de ESTA semana concreta ("esta semana
   // repetimos la #3-4", "saltamos a la Cueva") — las siguientes se recolocan solas, porque la
   // rotación siempre ancla en la semana puesta más reciente (ver progreso_equip_calcular_zona_
@@ -788,7 +981,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
     const retrasadaTasks = detail.assignments.reduce((n, a) => n + a.tasks.filter(t => t.status === 'retrasada').length, 0)
     const msg = (doneTasks === 0 && blocksCount === 0 && retrasadaTasks === 0)
       ? '¿Borrar esta semana? No tiene nada hecho todavía.'
-      : `Tiene ${doneTasks} tarea(s) hecha(s), ${retrasadaTasks} retrasada(s) y ${blocksCount} bloque(s): se archivará (no se borra el histórico), no se borrará.`
+      : `Tiene ${doneTasks} tarea(s) hecha(s), ${retrasadaTasks} pendiente(s) de antes y ${blocksCount} bloque(s): se archivará (no se borra el histórico), no se borrará.`
     if (!window.confirm(msg)) return
     try {
       const res = await api('DELETE', `/equipacion/weeks/${detail.id}`)
@@ -800,42 +993,83 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
     reloadWeeks()
   }
 
-  // Arrastrar una tile de tarea a la columna (y opcionalmente al día) de
-  // otra persona — mismo mecanismo de pointer events que el mapa de la compe.
-  const [dragTaskId, setDragTaskId] = useState(null)
+  // Arrastrar una tile de tarea (o de bloque, 12/12 — probado en vivo: "que los bloques también
+  // se puedan arrastrar entre días, como las tareas") a la columna (y opcionalmente al día) de
+  // otra persona — mismo mecanismo de pointer events que el mapa de la compe. Los bloques solo
+  // se reordenan dentro de su propia columna (no hay "reasignar a otra persona" para bloques,
+  // a diferencia de las tareas) — soltar un bloque en la columna de otra persona no hace nada.
+  const [dragPieceId, setDragPieceId] = useState(null)
+  const [dragPieceKind, setDragPieceKind] = useState(null)
   const [dragPos, setDragPos] = useState(null)
   const [overAssignmentId, setOverAssignmentId] = useState(null)
+  // 12/12 (arreglo, probado en vivo — "al soltar sobre otra tarea a veces cae delante y a veces
+  // detrás, sin avisar"): mitad de arriba de la tarjeta = insertar delante, mitad de abajo =
+  // detrás — y se pinta una línea mientras se arrastra para que no haya que adivinarlo.
+  const [dragOverPieceId, setDragOverPieceId] = useState(null)
+  const [dragOverPieceKind, setDragOverPieceKind] = useState(null)
+  const [dragInsertAfter, setDragInsertAfter] = useState(false)
   const dragInfoRef = useRef(null)
 
-  const onTileDown = (taskId, originalDate, originalAssignmentId) => e => {
+  const onPieceDown = (kind, id, originalDate, originalAssignmentId) => e => {
     if (moving || !canManage) return
     e.preventDefault()
-    dragInfoRef.current = { taskId, date: originalDate, assignmentId: originalAssignmentId }
-    setDragTaskId(taskId)
+    dragInfoRef.current = { kind, id, date: originalDate, assignmentId: originalAssignmentId }
+    setDragPieceId(id)
+    setDragPieceKind(kind)
     setDragPos({ x: e.clientX, y: e.clientY })
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }
   const onBoardMove = e => {
     if (dragInfoRef.current == null) return
     setDragPos({ x: e.clientX, y: e.clientY })
-    const col = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-assignment-id]')
+    const el = document.elementFromPoint(e.clientX, e.clientY)
+    const col = el?.closest('[data-assignment-id]')
     setOverAssignmentId(col ? Number(col.dataset.assignmentId) : null)
+    const targetTile = el?.closest('[data-piece-id]')
+    const targetPieceId = targetTile ? Number(targetTile.dataset.pieceId) : null
+    const targetPieceKind = targetTile?.dataset.pieceKind || null
+    if (targetPieceId != null && !(targetPieceKind === dragInfoRef.current.kind && targetPieceId === dragInfoRef.current.id)) {
+      const rect = targetTile.getBoundingClientRect()
+      setDragOverPieceId(targetPieceId)
+      setDragOverPieceKind(targetPieceKind)
+      setDragInsertAfter(e.clientY > rect.top + rect.height / 2)
+    } else {
+      setDragOverPieceId(null)
+      setDragOverPieceKind(null)
+    }
   }
   const onBoardUp = async e => {
     const info = dragInfoRef.current
     dragInfoRef.current = null
-    setDragTaskId(null)
+    setDragPieceId(null)
+    setDragPieceKind(null)
     setDragPos(null)
     setOverAssignmentId(null)
+    setDragOverPieceId(null)
+    setDragOverPieceKind(null)
     if (!info) return
     const el = document.elementFromPoint(e.clientX, e.clientY)
     const col = el?.closest('[data-assignment-id]')
     if (!col) return
     const targetAssignmentId = Number(col.dataset.assignmentId)
+    if (targetAssignmentId === info.assignmentId) {
+      // Misma persona: soltar encima de otra tarjeta reordena (bloque 6) — delante o detrás
+      // según la mitad de la tarjeta donde se suelta — la fecha la decide sola el apilado la
+      // próxima vez que se lea la semana, nunca se fuerza aquí.
+      const targetTile = el?.closest('[data-piece-id]')
+      const targetPieceId = targetTile ? Number(targetTile.dataset.pieceId) : null
+      const targetPieceKind = targetTile?.dataset.pieceKind || null
+      if (targetPieceId != null && !(targetPieceKind === info.kind && targetPieceId === info.id)) {
+        const rect = targetTile.getBoundingClientRect()
+        const after = e.clientY > rect.top + rect.height / 2
+        await reorderPieceTo(info.assignmentId, info.kind, info.id, targetPieceKind, targetPieceId, after)
+      }
+      return
+    }
+    if (info.kind === 'block') { showToast('Un bloque no se puede mover a otra persona.'); return }
     const dayEl = el?.closest('[data-date]')
     const targetDate = dayEl?.dataset.date || info.date
-    if (targetAssignmentId === info.assignmentId && targetDate === info.date) return
-    await reassignTask(info.taskId, targetAssignmentId, targetDate)
+    await reassignTask(info.id, targetAssignmentId, targetDate)
   }
 
   if (detail) {
@@ -925,6 +1159,19 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
             onReassign={reassignTask}
             nombresEquipo={nombresEquipo}
             filtroEquip={filtroEquip}
+            onRemoveAssignment={removeAssignment}
+            removingAssignmentId={removingAssignment}
+            isSocio={isSocio}
+            workerById={workerById}
+            editingHoursFor={editingHoursFor}
+            setEditingHoursFor={setEditingHoursFor}
+            hoursForDraft={hoursForDraft}
+            setHoursForDraft={setHoursForDraft}
+            saveAssignmentHours={saveAssignmentHours}
+            moverTarea={moverTarea}
+            moverPieza={moverPieza}
+            proponiendoHorasSemanaDe={proponiendoHorasSemanaDe}
+            setProponiendoHorasSemanaDe={setProponiendoHorasSemanaDe}
           />
         ) : (
         <>
@@ -942,7 +1189,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
           )
         })()}
         <div className="org__board-filtro">
-          {[['todas', 'Todas'], ['pendientes', 'Pendientes'], ['retrasadas', 'Retrasadas']].map(([key, label]) => (
+          {[['todas', 'Todas'], ['pendientes', 'Pendientes'], ['retrasadas', 'Pendientes de antes']].map(([key, label]) => (
             <button
               key={key} type="button"
               className={`org__switch-btn${filtroTablero === key ? ' org__switch-btn--active' : ''}`}
@@ -960,21 +1207,93 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
           {detail.assignments.filter(a => filtroEquip.estaSeleccionado(a.workerName)).map(a => {
             const worker = workerById[a.workerId]
             const effectiveDays = a.workDays?.length ? a.workDays : (worker?.workDays || [])
-            const tareasOrdenadas = [...a.tasks]
+            const tareasOrdenadas = piezasAssignment(a)
               .filter(t => filtroTablero === 'todas' ? true : filtroTablero === 'pendientes' ? !t.done : tareaEsRetrasada(t, todayS))
-              .sort((x, y) => x.date.localeCompare(y.date))
+              .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
+            const grupos = agruparPorDia(tareasOrdenadas, a.hoursSummary)
+            const renderTarea = t => {
+              let tile
+              if (t.kind === 'block') {
+                tile = (
+                  <BlockPileTile
+                    key={`block-${t.id}`} block={t} holdsets={holdsets}
+                    dragging={dragPieceKind === 'block' && dragPieceId === t.id}
+                    onPointerDown={onPieceDown('block', t.id, t.date, a.id)}
+                    onChanged={() => openWeek(detail.id)}
+                    onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
+                    onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
+                  />
+                )
+              } else {
+                tile = editingTask === t.id ? (
+                  <TaskEditForm
+                    key={t.id} task={t} byWorkerId={workerId}
+                    assignments={detail.assignments} assignmentId={a.id}
+                    onDone={() => { setEditingTask(null); openWeek(detail.id) }}
+                    onCancel={() => setEditingTask(null)}
+                  />
+                ) : (
+                  <TaskTile
+                    key={t.id}
+                    task={t}
+                    typeName={taskFullLabel(t, taskTypeById, worker, a.blocks?.length || 0)}
+                    isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
+                    dragging={dragPieceKind === 'task' && dragPieceId === t.id}
+                    postponing={postponing === t.id}
+                    onPointerDown={onPieceDown('task', t.id, t.date, a.id)}
+                    onToggleDone={toggleTaskDone}
+                    onPostpone={postponeTask}
+                    canManage={canManage}
+                    onEdit={() => setEditingTask(t.id)}
+                    onDelete={deleteTask}
+                    deleting={deletingTask === t.id}
+                    onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
+                    otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
+                    onReassign={reassignTask}
+                  />
+                )
+              }
+              if (dragPieceId == null || (dragPieceKind === t.kind && dragPieceId === t.id) || !(dragOverPieceKind === t.kind && dragOverPieceId === t.id)) return tile
+              // Línea de inserción (bloque 6, arreglo): muestra delante o detrás según en qué
+              // mitad de la tarjeta está el cursor mientras se arrastra.
+              return (
+                <div key={`drop-${t.kind}-${t.id}`} className="org__tile-drop-wrap">
+                  {!dragInsertAfter && <div className="org__tile-drop-line" />}
+                  {tile}
+                  {dragInsertAfter && <div className="org__tile-drop-line" />}
+                </div>
+              )
+            }
             return (
               <div
                 key={a.id}
                 className={`org__board-col${overAssignmentId === a.id ? ' org__board-col--over' : ''}`}
                 data-assignment-id={a.id}
               >
-                <p className="org__board-col-title">{a.workerName}{a.isLead ? ' · responsable' : ''}</p>
+                <p className="org__board-col-title">
+                  {a.workerName}{a.isLead ? ' · responsable' : ''}
+                  {canManage && (
+                    <button
+                      type="button" className="org__link-btn org__link-btn--danger org__board-col-quitar"
+                      disabled={removingAssignment === a.id}
+                      onClick={() => removeAssignment(a)}
+                    >{removingAssignment === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
+                  )}
+                </p>
                 <p className="org__board-col-meta">
                   subzonas {a.subzones.map(s => `#${s}`).join(', ')} · bloques {a.blocksMin}-{a.blocksMax}
                   {a.workDays?.length > 0 && <> · días cambiados esta semana</>}
+                  {a.workHoursOverride && <> · horas cambiadas esta semana ({formatWorkHours(a.workHoursOverride)})</>}
                   {canManage && <>{' '}<button className="org__link-btn" onClick={() => setEditingDaysFor(cur => cur === a.id ? null : a.id)}>editar días</button></>}
+                  {isSocio && <>{' '}<button className="org__link-btn" onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}>editar horas</button></>}
+                  {!isSocio && canManage && <>{' '}<button className="org__link-btn" onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}>Proponer cambio</button></>}
                 </p>
+                {proponiendoHorasSemanaDe === a.id && (
+                  <ProponerCambioForm
+                    kind="horas_semana" targetId={a.id} targetLabel={a.workerName}
+                    onDone={() => setProponiendoHorasSemanaDe(null)} onCancel={() => setProponiendoHorasSemanaDe(null)}
+                  />
+                )}
                 {editingDaysFor === a.id && (
                   <div className="org__holdset-chips">
                     {ALL_WEEK_DAYS.map(d => (
@@ -987,6 +1306,22 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
                     <button className="org__link-btn" onClick={() => saveAssignmentDays(a.id, [])}>usar lo de siempre</button>
                   </div>
                 )}
+                {editingHoursFor === a.id && (
+                  <div className="org__add-form">
+                    <WorkHoursEditor value={hoursForDraft} onChange={setHoursForDraft} />
+                    <div className="org__add-actions">
+                      <button className="org__btn org__btn--ghost" onClick={() => { setEditingHoursFor(null); setHoursForDraft(null) }}>Cancelar</button>
+                      <button className="org__link-btn" onClick={() => saveAssignmentHours(a.id, null)}>usar las de siempre</button>
+                      <button className="org__btn" onClick={() => saveAssignmentHours(a.id, hoursForDraft)}>Guardar horas de esta semana</button>
+                    </div>
+                  </div>
+                )}
+                <HoursCounterGrande hoursSummary={a.hoursSummary} />
+                <PonerBloquesHeader
+                  a={a} worker={worker} canManage={canManage} config={config} holdsets={holdsets}
+                  addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
+                  onChanged={() => openWeek(detail.id)}
+                />
                 {canManage && (
                   <button className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
                 )}
@@ -998,37 +1333,31 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
                     assignmentId={a.id}
                   />
                 )}
-                {tareasOrdenadas.map(t => editingTask === t.id ? (
-                  <TaskEditForm
-                    key={t.id} task={t} byWorkerId={workerId}
-                    assignments={detail.assignments} assignmentId={a.id}
-                    onDone={() => { setEditingTask(null); openWeek(detail.id) }}
-                    onCancel={() => setEditingTask(null)}
-                  />
+                {grupos ? (
+                  <>
+                    {grupos.dias.map(dia => (
+                      <div key={dia.date} className="org__day-group" data-date={dia.date}>
+                        <p className="org__day-group-title">
+                          {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
+                        </p>
+                        {dia.tareas.map(renderTarea)}
+                        {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
+                      </div>
+                    ))}
+                    {grupos.sueltas.length > 0 && (
+                      <div className="org__day-group" data-date={grupos.sueltas[0].date}>
+                        <p className="org__day-group-title">Otros días</p>
+                        {grupos.sueltas.map(renderTarea)}
+                      </div>
+                    )}
+                  </>
                 ) : (
-                  <TaskTile
-                    key={t.id}
-                    task={t}
-                    typeName={taskLabel(t, taskTypeById)}
-                    isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-                    dragging={dragTaskId === t.id}
-                    postponing={postponing === t.id}
-                    onPointerDown={onTileDown(t.id, t.date, a.id)}
-                    onToggleDone={toggleTaskDone}
-                    onPostpone={postponeTask}
-                    canManage={canManage}
-                    onEdit={() => setEditingTask(t.id)}
-                    onDelete={deleteTask}
-                    deleting={deletingTask === t.id}
-                    onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
-                    otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
-                    onReassign={reassignTask}
-                  />
-                ))}
-                {tareasOrdenadas.length === 0 && (
+                  tareasOrdenadas.map(renderTarea)
+                )}
+                {!grupos && tareasOrdenadas.length === 0 && (
                   <p className="org__hint">{filtroTablero === 'todas' ? 'Sin tareas (no le tocó ninguna esta semana).' : 'Ninguna con este filtro.'}</p>
                 )}
-                {duplicandoTask && tareasOrdenadas.some(t => t.id === duplicandoTask) && (
+                {duplicandoTask && tareasOrdenadas.some(t => t.kind === 'task' && t.id === duplicandoTask) && (
                   <div className="org__add-form">
                     <p className="org__hint">Duplicar a:</p>
                     <div className="org__holdset-chips">
@@ -1061,28 +1390,18 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
                     </p>
                   )
                 })()}
-                {/* Registrar bloques (Ramiro 12/11 11:45: trasladado desde la vista "Hoy", que
-                    se quita) — abierto a cualquiera, como ya estaba. */}
-                {a.blocks.length > 0 && (
-                  <ul className="org__block-list">
-                    {a.blocks.map(b => <BlockRow key={b.id} block={b} holdsets={holdsets} onChanged={() => openWeek(detail.id)} />)}
-                  </ul>
-                )}
-                {addingBlockFor === a.id ? (
-                  <AddBlockForm
-                    config={config} holdsets={holdsets} assignmentId={a.id}
-                    onDone={() => { setAddingBlockFor(null); openWeek(detail.id) }}
-                    onCancel={() => setAddingBlockFor(null)}
-                  />
-                ) : <button className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
               </div>
             )
           })}
         </div>
-        {dragTaskId != null && dragPos && (
+        {dragPieceId != null && dragPos && (
           <div className="org__drag-ghost" style={{ left: dragPos.x, top: dragPos.y }}>
             {(() => {
-              const t = detail.assignments.flatMap(a => a.tasks).find(t => t.id === dragTaskId)
+              if (dragPieceKind === 'block') {
+                const b = detail.assignments.flatMap(a => a.blocks || []).find(b => b.id === dragPieceId)
+                return b ? `Bloque · subzona ${b.subzone}` : ''
+              }
+              const t = detail.assignments.flatMap(a => a.tasks).find(t => t.id === dragPieceId)
               return t ? taskLabel(t, taskTypeById) : ''
             })()}
           </div>
@@ -1129,13 +1448,13 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, onWorkersCh
           </button>
         )}
       </div>
-      {showWorkers && <WorkersAdmin workers={workers} canManage={canManage} onChanged={onWorkersChanged} />}
+      {showWorkers && <WorkersAdmin workers={workers} canManage={canManage} isSocio={isSocio} onChanged={onWorkersChanged} />}
       {showCerrar && (
         <CerrarArrastradasForm onDone={() => { setShowCerrar(false); reloadWeeks() }} showToast={showToast} />
       )}
       {showCreate && (
         <CreateWeekForm
-          config={config} workers={workers} initialDate={createDate}
+          config={config} workers={workers} initialDate={createDate} weeks={weeks}
           onDone={() => { setShowCreate(false); setCreateDate(null); reloadWeeks() }}
           onCancel={() => { setShowCreate(false); setCreateDate(null) }}
         />
@@ -1319,7 +1638,7 @@ function HistoricoView() {
             Semana del {weekLabel(w.startDate)}{w.archived ? ' · archivada' : ''}
           </p>
           <p className="org__historico-meta">
-            {w.hechas} hecha(s) · {w.retrasadas} retrasada(s) · {w.pendientes} sin hacer todavía
+            {w.hechas} hecha(s) · {w.retrasadas} pendiente(s) de antes · {w.pendientes} sin hacer todavía
             {w.descartadas > 0 ? ` · ${w.descartadas} descartada(s)` : ''}
           </p>
           {Object.keys(w.retrasosPorPersona || {}).length > 0 && (
@@ -1333,8 +1652,191 @@ function HistoricoView() {
   )
 }
 
+// 11/12 (bloque 3, "tiempos, horas por equipador..."): horas/días de cada equipador, solo de
+// un socio. {"modo":"dias","dias":{"tue":120,...}} o {"modo":"total","minutos":240} (sin
+// separadores de día, p. ej. Edu) — ver progreso_equip_sanear_work_hours() en el backend.
+const ALL_DAYS_HOURS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+function formatWorkHours(wh) {
+  if (!wh) return 'sin horas puestas'
+  const horas = min => { const h = min / 60; return `${Number.isInteger(h) ? h : h.toFixed(1)}h`; }
+  if (wh.modo === 'total') return (wh.minutos > 0) ? `${horas(wh.minutos)} sin separar por día` : 'sin horas puestas'
+  const entries = Object.entries(wh.dias || {}).filter(([, min]) => min > 0)
+  if (!entries.length) return 'sin horas puestas'
+  return entries.map(([d, min]) => `${DAY_LABEL[d]} ${horas(min)}`).join(' / ')
+}
+// 12/12 (fase 2, bloque 5): "quedan Xh Ymin", o "-45 min" si ya se pasó.
+function formatMinutosRestantes(min) {
+  const neg = min < 0
+  const abs = Math.abs(min)
+  const h = Math.floor(abs / 60)
+  const m = abs % 60
+  const texto = h > 0 ? `${h}h${m > 0 ? ` ${m}min` : ''}` : `${m} min`
+  return neg ? `-${texto}` : texto
+}
+// Bloque 4: agrupa las tareas (ya ordenadas) de una persona por el día de la pila — cada día de
+// hoursSummary.days sale siempre, aunque esté vacío; lo que no caiga en ninguno (no debería
+// pasar en modo "dias", pero por si acaso) se añade aparte para no perder nada de vista.
+// v30 ("Poner bloques", rediseño): los bloques ya creados entran en la misma pila que las
+// tareas (mismo espacio de sort_order en el servidor) — esto los junta en un único array con
+// un `kind` para que agruparPorDia/renderTarea los traten como una pieza más.
+function piezasAssignment(assignment) {
+  return [
+    ...assignment.tasks.map(t => ({ ...t, kind: 'task' })),
+    ...(assignment.blocks || []).map(b => ({ ...b, kind: 'block' })),
+  ]
+}
+function agruparPorDia(tareas, hoursSummary) {
+  if (!hoursSummary?.days) return null
+  const porFecha = {}
+  for (const t of tareas) { (porFecha[t.date] = porFecha[t.date] || []).push(t) }
+  const fechasConocidas = new Set(hoursSummary.days.map(d => d.date))
+  return {
+    dias: hoursSummary.days.map(d => ({ ...d, tareas: porFecha[d.date] || [] })),
+    sueltas: tareas.filter(t => !fechasConocidas.has(t.date)),
+  }
+}
+// 12/12 (arreglo, probado en vivo — "un ÚNICO contador general grande por persona, quita el
+// «quedan…» de cada día"): un solo contador en la cabecera de la columna/sección, con el total
+// de la semana ("quedan 3h 30min de 10h") — el número en rojo con un círculo animado alrededor
+// cuando llega a 0 o negativo, en vez del punto suelto de antes.
+function HoursCounterGrande({ hoursSummary }) {
+  if (!hoursSummary) return null
+  const negativo = hoursSummary.remainingMin <= 0
+  return (
+    <p className="org__hours-counter org__hours-counter--grande">
+      quedan{' '}
+      <span className={`org__hours-counter-num${negativo ? ' org__hours-counter-num--negativo' : ''}`}>
+        {formatMinutosRestantes(hoursSummary.remainingMin)}
+      </span>
+      {' '}de {formatMinutosRestantes(hoursSummary.totalMin)}
+    </p>
+  )
+}
+function WorkHoursEditor({ value, onChange }) {
+  const modo = value?.modo === 'total' ? 'total' : 'dias'
+  const dias = value?.dias || {}
+  const minutos = value?.minutos ?? 0
+  return (
+    <div className="org__hours-editor">
+      <label><input type="radio" checked={modo === 'dias'} onChange={() => onChange({ modo: 'dias', dias })} /> Por días</label>
+      {' '}
+      <label><input type="radio" checked={modo === 'total'} onChange={() => onChange({ modo: 'total', minutos })} /> Un bloque sin separar por día</label>
+      {modo === 'dias' ? (
+        <div className="org__holdset-chips">
+          {ALL_DAYS_HOURS.map(d => (
+            <span key={d} className="org__hours-day">
+              <span>{DAY_LABEL[d]}</span>
+              <input
+                type="number" min="0" step="15" value={dias[d] || 0}
+                onChange={e => { const next = { ...dias }; const m = Number(e.target.value); if (m > 0) next[d] = m; else delete next[d]; onChange({ modo: 'dias', dias: next }) }}
+              />
+              <span>min</span>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <span><input type="number" min="0" step="15" value={minutos} onChange={e => onChange({ modo: 'total', minutos: Number(e.target.value) })} /> min/semana</span>
+      )}
+    </div>
+  )
+}
+
+// 12/12 (bloque 0, "Proponer cambio"): quien no es socio no puede tocar tipos de tarea ni horas
+// directamente, pero puede dejar una propuesta (qué, por qué) para que un socio la acepte o la
+// rechace a mano — no aplica nada sola. kind: 'tipo_tarea_editar' | 'tipo_tarea_nuevo' |
+// 'horas_equipador' | 'horas_semana'.
+function ProponerCambioForm({ kind, targetId, targetLabel, onDone, onCancel }) {
+  const [descripcion, setDescripcion] = useState('')
+  const [motivo, setMotivo] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const submit = async () => {
+    if (!descripcion.trim()) { setError('Describe qué te gustaría cambiar.'); return }
+    setSaving(true); setError(null)
+    try {
+      await api('POST', '/equipacion/propuestas', { kind, targetId, targetLabel, descripcion: descripcion.trim(), motivo: motivo.trim() })
+      onDone()
+    } catch (e) { setError(e.message) } finally { setSaving(false) }
+  }
+  return (
+    <div className="org__add-form">
+      <p className="org__hint">Proponer cambio{targetLabel ? ` — ${targetLabel}` : ''}: un socio la verá aquí y la acepta o la rechaza.</p>
+      <div className="org__add-row">
+        <label>Qué cambiarías</label>
+        <textarea value={descripcion} onChange={e => setDescripcion(e.target.value)} rows={2} />
+      </div>
+      <div className="org__add-row">
+        <label>Por qué (opcional)</label>
+        <textarea value={motivo} onChange={e => setMotivo(e.target.value)} rows={2} />
+      </div>
+      {error && <p className="org__error">{error}</p>}
+      <div className="org__add-actions">
+        <button className="org__btn org__btn--ghost" onClick={onCancel} disabled={saving}>Cancelar</button>
+        <button className="org__btn" onClick={submit} disabled={saving}>{saving ? 'Enviando...' : 'Enviar propuesta'}</button>
+      </div>
+    </div>
+  )
+}
+const PROPUESTA_KIND_LABEL = {
+  tipo_tarea_editar: 'Editar tipo de tarea', tipo_tarea_nuevo: 'Tipo de tarea nuevo',
+  horas_equipador: 'Horas de un equipador', horas_semana: 'Horas de esta semana',
+  tiempo_bloque: 'Tiempo por bloque de un equipador',
+}
+// Lista de propuestas pendientes/resueltas — un socio las acepta/rechaza aquí; el resto solo ve
+// en qué quedaron las suyas (y las de los demás, para no duplicar la misma idea).
+function PropuestasPanel({ isSocio }) {
+  const [propuestas, setPropuestas] = useState(null)
+  const [resolviendo, setResolviendo] = useState(null)
+  // 12/12 (aviso en Cherifs): el enlace del aviso del dashboard trae ?propuestas=1 para que el
+  // panel salga ya abierto (y a la vista) en vez de tener que buscarlo y pulsarlo a mano.
+  const [searchParams] = useSearchParams()
+  const [abierto, setAbierto] = useState(() => searchParams.get('propuestas') === '1')
+  const ref = useRef(null)
+  const showToast = useToast()
+  const reload = () => { api('GET', '/equipacion/propuestas').then(r => setPropuestas(r.data || [])).catch(() => {}) }
+  useEffect(() => { reload() }, [])
+  useEffect(() => {
+    if (searchParams.get('propuestas') === '1' && propuestas) ref.current?.scrollIntoView({ block: 'center' })
+  }, [searchParams, propuestas])
+  const resolver = async (id, decision) => {
+    setResolviendo(id)
+    try { await api('POST', `/equipacion/propuestas/${id}/resolver`, { decision }); reload() }
+    catch (e) { showToast(e.message) } finally { setResolviendo(null) }
+  }
+  if (!propuestas || propuestas.length === 0) return null
+  const pendientes = propuestas.filter(p => p.status === 'pendiente')
+  return (
+    <section className="org__section" ref={ref}>
+      <h3 className="org__section-title">Propuestas de cambio</h3>
+      <button type="button" className="org__link-btn" onClick={() => setAbierto(a => !a)}>
+        {abierto ? '▾' : '▸'} {pendientes.length} pendiente{pendientes.length === 1 ? '' : 's'} de {propuestas.length} en total
+      </button>
+      {abierto && (
+        <ul className="org__task-list">
+          {propuestas.map(p => (
+            <li key={p.id} className="org__task">
+              <span className="org__task-name">{PROPUESTA_KIND_LABEL[p.kind] || p.kind}{p.targetLabel ? ` — ${p.targetLabel}` : ''}</span>
+              <span className="org__task-params">{p.descripcion}</span>
+              {p.motivo && <span className="org__task-params">Por qué: {p.motivo}</span>}
+              <span className="org__task-params">
+                Propuesto por {p.proposedBy || '—'} · {p.status === 'pendiente' ? 'pendiente' : p.status === 'aceptada' ? `aceptada por ${p.resolvedBy || '—'}` : `rechazada por ${p.resolvedBy || '—'}`}
+              </span>
+              {isSocio && p.status === 'pendiente' && (
+                <span className="org__periodicity-edit">
+                  <button className="org__link-btn" disabled={resolviendo === p.id} onClick={() => resolver(p.id, 'aceptada')}>Aceptar</button>
+                  <button className="org__link-btn org__link-btn--danger" disabled={resolviendo === p.id} onClick={() => resolver(p.id, 'rechazada')}>Rechazar</button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 // Crear/editar/borrar personas — "a veces participa más gente en las tareas".
-function WorkersAdmin({ workers, canManage, onChanged }) {
+function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
   const ALL_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
   const showToast = useToast()
   const [showAdd, setShowAdd] = useState(false)
@@ -1347,6 +1849,39 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const [vinculando, setVinculando] = useState(null)
+  const [newWorkHours, setNewWorkHours] = useState(null)
+
+  // 11/12 (bloque 3): editar las horas de un equipador ya existente — solo un socio.
+  const [editingHours, setEditingHours] = useState(null) // workerId
+  const [hoursDraft, setHoursDraft] = useState(null)
+  const [savingHours, setSavingHours] = useState(false)
+  // 12/12 (bloque 0): quien no es socio no puede "Editar horas" directamente — puede proponerlo.
+  const [proponiendoHorasDe, setProponiendoHorasDe] = useState(null) // workerId
+  const startEditHours = w => { setEditingHours(w.id); setHoursDraft(w.workHours || { modo: 'dias', dias: {} }) }
+  const saveHours = async workerId => {
+    setSavingHours(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { workHours: hoursDraft })
+      setEditingHours(null); setHoursDraft(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se han podido guardar las horas.') } finally { setSavingHours(false) }
+  }
+
+  // 12/12 (bloque 8): tiempo por bloque de cada equipador (pasos de 15 min) — solo un socio lo
+  // edita; los bloques planificados de la semana restan horas antes que las tareas.
+  const [editingBlockTime, setEditingBlockTime] = useState(null) // workerId
+  const [blockTimeDraft, setBlockTimeDraft] = useState(60)
+  const [savingBlockTime, setSavingBlockTime] = useState(false)
+  const [proponiendoBloqueDe, setProponiendoBloqueDe] = useState(null) // workerId
+  const startEditBlockTime = w => { setEditingBlockTime(w.id); setBlockTimeDraft(w.timePerBlockMin || 60) }
+  const saveBlockTime = async workerId => {
+    setSavingBlockTime(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { timePerBlockMin: blockTimeDraft })
+      setEditingBlockTime(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se ha podido guardar el tiempo por bloque.') } finally { setSavingBlockTime(false) }
+  }
 
   // 19/11 (Ramiro: "todos nos logueamos con nuestro email, ya sabes quién está editando") — la
   // propia persona vincula su fila de un clic, con el email de su sesión real; el servidor nunca
@@ -1381,8 +1916,11 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
     if (!name.trim()) { setError('Escribe un nombre'); return }
     setSaving(true); setError(null)
     try {
-      await api('POST', '/equipacion/workers', { name: name.trim(), workDays: days, blocksMin, blocksMax, isLead, eventual })
-      setName(''); setDays(['mon', 'tue', 'wed', 'thu', 'fri']); setBlocksMin(1); setBlocksMax(2); setIsLead(false); setEventual(false)
+      await api('POST', '/equipacion/workers', {
+        name: name.trim(), workDays: days, blocksMin, blocksMax, isLead, eventual,
+        ...(isSocio && newWorkHours ? { workHours: newWorkHours } : {}),
+      })
+      setName(''); setDays(['mon', 'tue', 'wed', 'thu', 'fri']); setBlocksMin(1); setBlocksMax(2); setIsLead(false); setEventual(false); setNewWorkHours(null)
       setShowAdd(false)
       onChanged()
     } catch (e) {
@@ -1412,6 +1950,62 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
           <li key={w.id} className="org__worker-row">
             <span className="org__worker-name">{w.name}{w.isLead ? ' · responsable' : ''}{w.eventual ? ' · eventual' : ''}</span>
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
+            <span className="org__worker-meta">{formatWorkHours(w.workHours)}</span>
+            <span className="org__worker-meta">{w.timePerBlockMin ? `~${formatMinutosRestantes(w.timePerBlockMin)}/bloque` : 'sin tiempo/bloque'}</span>
+            {isSocio && (
+              <button className="org__link-btn" onClick={() => startEditHours(w)}>Editar horas</button>
+            )}
+            {!isSocio && (
+              <button className="org__link-btn" onClick={() => setProponiendoHorasDe(cur => cur === w.id ? null : w.id)}>Proponer cambio</button>
+            )}
+            {isSocio && (
+              <button className="org__link-btn" onClick={() => startEditBlockTime(w)}>Editar tiempo/bloque</button>
+            )}
+            {!isSocio && (
+              <button className="org__link-btn" onClick={() => setProponiendoBloqueDe(cur => cur === w.id ? null : w.id)}>Proponer cambio (tiempo/bloque)</button>
+            )}
+            {editingHours === w.id && (
+              <div className="org__add-form">
+                <WorkHoursEditor value={hoursDraft} onChange={setHoursDraft} />
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => { setEditingHours(null); setHoursDraft(null) }} disabled={savingHours}>Cancelar</button>
+                  <button className="org__btn" onClick={() => saveHours(w.id)} disabled={savingHours}>{savingHours ? 'Guardando...' : 'Guardar horas'}</button>
+                </div>
+              </div>
+            )}
+            {proponiendoHorasDe === w.id && (
+              <ProponerCambioForm
+                kind="horas_equipador"
+                targetId={w.id}
+                targetLabel={w.name}
+                onDone={() => setProponiendoHorasDe(null)}
+                onCancel={() => setProponiendoHorasDe(null)}
+              />
+            )}
+            {editingBlockTime === w.id && (
+              <div className="org__add-form">
+                <label>
+                  Minutos por bloque{' '}
+                  <input
+                    type="number" min="0" step="15" value={blockTimeDraft}
+                    onChange={e => setBlockTimeDraft(Number(e.target.value))}
+                  />
+                </label>
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => setEditingBlockTime(null)} disabled={savingBlockTime}>Cancelar</button>
+                  <button className="org__btn" onClick={() => saveBlockTime(w.id)} disabled={savingBlockTime}>{savingBlockTime ? 'Guardando...' : 'Guardar'}</button>
+                </div>
+              </div>
+            )}
+            {proponiendoBloqueDe === w.id && (
+              <ProponerCambioForm
+                kind="tiempo_bloque"
+                targetId={w.id}
+                targetLabel={w.name}
+                onDone={() => setProponiendoBloqueDe(null)}
+                onCancel={() => setProponiendoBloqueDe(null)}
+              />
+            )}
             {w.email ? (
               <>
                 <span className="org__worker-meta" title={w.email}>✓ vinculado</span>
@@ -1444,6 +2038,12 @@ function WorkersAdmin({ workers, canManage, onChanged }) {
               ))}
             </div>
           </div>
+          {isSocio && (
+            <div className="org__add-row">
+              <label>Horas por semana (opcional — se puede poner luego con "Editar horas")</label>
+              <WorkHoursEditor value={newWorkHours || { modo: 'dias', dias: {} }} onChange={setNewWorkHours} />
+            </div>
+          )}
           <div className="org__add-row">
             <label>Bloques objetivo por semana (mín-máx)</label>
             <div className="org__blocks-range">
@@ -1519,7 +2119,7 @@ function CerrarArrastradasForm({ onDone, showToast }) {
 const ALL_WEEK_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const ALL_WEEK_DAYS_5 = ['mon', 'tue', 'wed', 'thu', 'fri']
 
-function CreateWeekForm({ config, workers, onDone, onCancel, initialDate }) {
+function CreateWeekForm({ config, workers, onDone, onCancel, initialDate, weeks }) {
   const [startDate, setStartDate] = useState(initialDate || mondayOf(todayStr()))
   const [subzones, setSubzones] = useState([])
   const [included, setIncluded] = useState({})
@@ -1549,6 +2149,32 @@ function CreateWeekForm({ config, workers, onDone, onCancel, initialDate }) {
   const toggleSubzone = s => {
     subzonesManualRef.current = true
     setSubzones(cur => cur.includes(s) ? cur.filter(x => x !== s) : [...cur, s])
+  }
+
+  // 11/12 (Ramiro, "quitar equipadores de una semana"): sugiere quién sigue AHORA en la semana
+  // anterior (no todos los activos) — Álvaro puede seguir tocando los chips a mano, igual que
+  // con las subzonas de arriba; cambiar de fecha vuelve a sugerir desde cero.
+  const includedManualRef = useRef(false)
+  const [equipoSugeridoDe, setEquipoSugeridoDe] = useState(null)
+  useEffect(() => {
+    includedManualRef.current = false
+    setEquipoSugeridoDe(null)
+    let activo = true
+    const anterior = (weeks || [])
+      .filter(w => w.startDate < startDate)
+      .sort((a, b) => b.startDate.localeCompare(a.startDate))[0]
+    if (!anterior) return
+    api('GET', `/equipacion/weeks/${anterior.id}`).then(r => {
+      if (!activo || includedManualRef.current) return
+      const ids = (r.data?.assignments || []).map(a => a.workerId)
+      if (ids.length) { setIncluded(Object.fromEntries(ids.map(id => [id, true]))); setEquipoSugeridoDe(anterior.startDate) }
+    }).catch(() => {})
+    return () => { activo = false }
+  }, [startDate, weeks])
+
+  const toggleIncluded = workerId => {
+    includedManualRef.current = true
+    setIncluded(cur => ({ ...cur, [workerId]: !cur[workerId] }))
   }
   const chosenWorkers = workers.filter(w => included[w.id])
   const toggleDayOverride = (workerId, day) => setWorkDaysOverride(cur => {
@@ -1597,12 +2223,15 @@ function CreateWeekForm({ config, workers, onDone, onCancel, initialDate }) {
       </div>
       <div className="org__add-row org__add-row--holdsets">
         <label>Trabajadores</label>
+        {equipoSugeridoDe && (
+          <p className="org__hint">Equipo sugerido: el mismo de la semana del {weekLabel(equipoSugeridoDe)} — cámbialo si hace falta.</p>
+        )}
         <div className="org__holdset-chips">
           {workers.map(w => (
             <button
               key={w.id} type="button"
               className={`org__holdset-chip${included[w.id] ? ' org__holdset-chip--on' : ''}`}
-              onClick={() => setIncluded(cur => ({ ...cur, [w.id]: !cur[w.id] }))}
+              onClick={() => toggleIncluded(w.id)}
             >{w.name} ({(workDaysOverride[w.id] || w.workDays).map(d => DAY_LABEL[d]).join('/')})</button>
           ))}
         </div>
@@ -1660,6 +2289,72 @@ function defaultTaskDate(defaultDate, weekStart) {
   return (hoy >= weekStart && hoy <= addDays(weekStart, 6)) ? hoy : weekStart
 }
 
+// 11/12 (Ramiro: "34 tipos en un <select> plano" costaba encontrar el que hacía falta) —
+// buscador por nombre mientras escribes, con los ~20 tipos "Compe: ..." (id empieza por
+// comp_, se usan pocas veces) agrupados bajo un desplegable plegado por defecto; el buscador
+// los encuentra igual, estén plegados o no (si hay texto, se enseñan sueltos, sin el grupo).
+function TaskTypePicker({ types, value, onChange, placeholder }) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const [compeAbierto, setCompeAbierto] = useState(false)
+  const boxRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onClick = e => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', onClick)
+    return () => document.removeEventListener('mousedown', onClick)
+  }, [open])
+
+  // v30: "Poner bloques" ya no es una tarea de la pila — su número vive en la cabecera
+  // (PonerBloquesHeader), así que no debe poder recrearse a mano desde "+ Tarea".
+  const normales = (types || []).filter(t => !t.id?.startsWith('comp_') && t.id !== 'poner_bloques')
+  const compe = (types || []).filter(t => t.id?.startsWith('comp_'))
+  const q = query.trim().toLowerCase()
+  const filtra = list => q ? list.filter(t => t.name.toLowerCase().includes(q)) : list
+  const normalesFiltrados = filtra(normales)
+  const compeFiltrados = filtra(compe)
+  const seleccionado = (types || []).find(t => t.id === value)
+  const sinResultados = normalesFiltrados.length === 0 && compeFiltrados.length === 0
+
+  const elegir = t => { onChange(t ? t.id : ''); setQuery(''); setOpen(false) }
+
+  return (
+    <div className="org__type-picker" ref={boxRef}>
+      <input
+        type="text" className="org__type-picker-input"
+        value={open ? query : (seleccionado?.name || '')}
+        placeholder={placeholder || '— elige uno o escribe texto libre abajo —'}
+        onFocus={() => { setOpen(true); setQuery('') }}
+        onChange={e => { setQuery(e.target.value); setOpen(true) }}
+      />
+      {open && (
+        <div className="org__type-picker-dropdown">
+          <div className="org__type-picker-opt org__type-picker-opt--clear" onClick={() => elegir(null)}>— ninguno / texto libre —</div>
+          {normalesFiltrados.map(t => (
+            <div key={t.id} className="org__type-picker-opt" onClick={() => elegir(t)}>{t.name}</div>
+          ))}
+          {compeFiltrados.length > 0 && (q ? (
+            compeFiltrados.map(t => (
+              <div key={t.id} className="org__type-picker-opt" onClick={() => elegir(t)}>{t.name}</div>
+            ))
+          ) : (
+            <>
+              <div className="org__type-picker-opt org__type-picker-opt--group" onClick={() => setCompeAbierto(a => !a)}>
+                {compeAbierto ? '▾' : '▸'} Compe ({compeFiltrados.length})
+              </div>
+              {compeAbierto && compeFiltrados.map(t => (
+                <div key={t.id} className="org__type-picker-opt org__type-picker-opt--indent" onClick={() => elegir(t)}>{t.name}</div>
+              ))}
+            </>
+          ))}
+          {sinResultados && <div className="org__type-picker-opt org__type-picker-opt--empty">Nada coincide.</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerId, onDone, onCancel }) {
   const [taskTypeId, setTaskTypeId] = useState('')
   const [customText, setCustomText] = useState('')
@@ -1682,10 +2377,10 @@ function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerI
     <div className="org__add-form">
       <div className="org__add-row">
         <label>Tipo (del catálogo)</label>
-        <select value={taskTypeId} onChange={e => { setTaskTypeId(e.target.value); if (e.target.value) setCustomText('') }}>
-          <option value="">— elige uno o escribe texto libre abajo —</option>
-          {(config.taskTypes || []).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-        </select>
+        <TaskTypePicker
+          types={config.taskTypes || []} value={taskTypeId}
+          onChange={id => { setTaskTypeId(id); if (id) setCustomText('') }}
+        />
       </div>
       <div className="org__add-row">
         <label>O texto libre</label>
@@ -1713,9 +2408,13 @@ function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerI
 // y, desde el tablero de Semana, persona. Solo manda lo que ha cambiado.
 function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onCancel }) {
   const esLibre = task.taskTypeId === 'custom'
+  const esPonerBloques = task.taskTypeId === 'poner_bloques'
   const [texto, setTexto] = useState(task.params?.texto || '')
   const [notas, setNotas] = useState(task.params?.notas || '')
   const [subzona, setSubzona] = useState(task.params?.subzona || '')
+  // 12/12 (punto 8, ronda 2): el objetivo de bloques de ESTA semana, editable aquí (incluido a 0,
+  // para "esta semana no toca poner bloques" sin tener que borrar la tarea).
+  const [objetivo, setObjetivo] = useState(() => esPonerBloques ? String(parseObjetivoBloques(task.params?.objetivo)) : '')
   const [date, setDate] = useState(task.date)
   const [persona, setPersona] = useState(assignmentId)
   const [error, setError] = useState(null)
@@ -1729,6 +2428,7 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
     }
     if (notas.trim() !== (task.params?.notas || '')) body.notas = notas.trim()
     if (subzona !== (task.params?.subzona || '')) body.subzona = subzona || null
+    if (esPonerBloques && Number(objetivo) !== parseObjetivoBloques(task.params?.objetivo)) body.objetivo = Number(objetivo) || 0
     if (date !== task.date) body.date = date
     if (assignments && persona !== assignmentId) body.assignmentId = persona
     if (Object.keys(body).length === 1) { onCancel(); return }
@@ -1750,6 +2450,12 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
           {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>#{n}</option>)}
         </select>
       </div>
+      {esPonerBloques && (
+        <div className="org__add-row">
+          <label>Objetivo de bloques esta semana</label>
+          <input type="number" min="0" value={objetivo} onChange={e => setObjetivo(e.target.value)} />
+        </div>
+      )}
       <div className="org__add-row"><label>Día</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
       {assignments && (
         <div className="org__add-row">
@@ -1781,12 +2487,19 @@ function TaskTile({
   // el móvil y el ordenador hagan lo mismo" — alternativa de un clic al arrastre (que sigue
   // intacto), mismo reassignTask() de siempre.
   const [reasignando, setReasignando] = useState(false)
-  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto').map(([k, v]) => `${k}: ${v}`).join(' · ')
+  // "objetivo" ya sale dentro de typeName (taskFullLabel, "Poner bloques · N bloques · Xh") —
+  // no se repite aquí.
+  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo').map(([k, v]) => `${k}: ${v}`).join(' · ')
   const movedAway = task.status === 'retrasada' && task.movedToTaskId
   // Una tarea ya hecha no es "un atraso visible" — solo importa que quede constancia discreta
   // de que venía de antes (cowork, 11/11 05:40: en rojo a todo volumen parecía que Álvaro lo
   // lleva todo atrasado en la demo). El aviso llamativo solo es para lo que SIGUE sin hacer.
   const isRetrasada = task.status === 'retrasada' && !task.done
+  // 11/12 (Ramiro, comprobado en vivo): arrastrada automáticamente y aún sin hacer — el badge
+  // discreto "viene del..." ya avisa, pero sin ningún rastro visual aparte pasaba desapercibida.
+  // Solo borde (sin fondo, sin badge nuevo); si ya es --retrasada (movedAway) o --missed, esos
+  // ya tienen su propio tratamiento y esta no debe pisarlo.
+  const arrastradaSinHacer = !task.done && !movedAway && task.postponedCount > 0
   // Ramiro 12/11 11:35: mover a la semana siguiente, editar o quitar es solo de Álvaro o un
   // socio — antes estos tres no comprobaban ningún permiso (canPostpone) o usaban el `canEdit`
   // amplio (profesor/gestión/socio), así que Ana/Edu/Sara también los veían.
@@ -1806,7 +2519,7 @@ function TaskTile({
     else if (task.postponedCount > 0) badge = `viene del ${dayLabel(task.originalDate || task.date)}`
     badgeDiscreto = true
   } else {
-    if (movedAway) badge = `RETRASADA → semana del ${dayLabel(task.movedToDate)}`
+    if (movedAway) badge = `PENDIENTE → semana del ${dayLabel(task.movedToDate)}`
     // Arrastre automático (de la semana anterior, o del barrido de "Hoy"): no es una tarea
     // retrasada A DÍA DE HOY, solo viene de antes — la misma marca discreta que ya se usa en
     // las hechas, nunca el aviso llamativo (Ramiro 12/11 10:45: "en rojo a todo volumen" daba la
@@ -1819,8 +2532,10 @@ function TaskTile({
 
   return (
     <div
-      className={`org__tile${task.done ? ' org__tile--done' : ''}${isMissed ? ' org__tile--missed' : ''}${isRetrasada ? ' org__tile--retrasada' : ''}${dragging ? ' org__tile--dragging' : ''}`}
+      className={`org__tile${task.done ? ' org__tile--done' : ''}${isMissed ? ' org__tile--missed' : ''}${isRetrasada ? ' org__tile--retrasada' : ''}${arrastradaSinHacer ? ' org__tile--arrastrada' : ''}${dragging ? ' org__tile--dragging' : ''}`}
       onPointerDown={onPointerDown}
+      data-piece-id={task.id}
+      data-piece-kind="task"
     >
       <label className="org__tile-check" onPointerDown={e => e.stopPropagation()}>
         <input type="checkbox" checked={task.done} onChange={e => onToggleDone(task.id, e.target.checked)} />
@@ -1828,6 +2543,7 @@ function TaskTile({
       <div className="org__tile-body">
         <span className="org__tile-name">{typeName}</span>
         {params && <span className="org__tile-params">{params}</span>}
+        {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
@@ -1901,11 +2617,31 @@ function TaskTile({
 function tareaEsRetrasada(t, todayS) {
   return !t.done && (t.status === 'retrasada' || t.postponedCount > 0 || t.date < todayS)
 }
-// Orden pedido: compe primero, luego retrasadas, luego el resto.
+// Orden pedido: compe primero, luego pendientes de antes, luego el resto — fase 2 (bloque 6):
+// ahora manda sort_order (lo que se reordena a mano con las flechas), rango()/fecha solo quedan
+// como desempate para tareas viejas que todavía comparten el mismo sort_order por defecto.
 function ordenarTareasMovil(tasks, todayS) {
   const rango = t => (t.competitionId ? 0 : (tareaEsRetrasada(t, todayS) ? 1 : 2))
   return [...tasks].sort((x, y) => {
+    const so = (x.sortOrder ?? 0) - (y.sortOrder ?? 0)
+    if (so !== 0) return so
     const rx = rango(x), ry = rango(y)
+    return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
+  })
+}
+// Igual que ordenarTareasMovil, pero sobre piezas mixtas (tareas + bloques) — un bloque no
+// tiene competitionId ni status, así que cuenta como rango "normal" (2), igual que una tarea
+// sin nada especial; tareaEsRetrasada() ya funciona sin tocar nada porque un bloque también
+// tiene `done` y `date`.
+function rangoPieza(p, todayS) {
+  if (p.kind === 'block') return tareaEsRetrasada(p, todayS) ? 1 : 2
+  return p.competitionId ? 0 : (tareaEsRetrasada(p, todayS) ? 1 : 2)
+}
+function ordenarPiezasMovil(piezas, todayS) {
+  return [...piezas].sort((x, y) => {
+    const so = (x.sortOrder ?? 0) - (y.sortOrder ?? 0)
+    if (so !== 0) return so
+    const rx = rangoPieza(x, todayS), ry = rangoPieza(y, todayS)
     return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
   })
 }
@@ -1916,11 +2652,17 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 // táctil al arrastre del escritorio — mismo reassignTask() de siempre, solo cambia cómo se elige
 // a quién.
 function TaskLineaMovil({
-  task, typeName, isMissed, isRetrasada, canManage, canPostpone, postponing, deleting,
+  task, typeName, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
+  onMoveUp, onMoveDown,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const rastro = rastroTarea(task)
+  // 11/12: el borde de "retrasada" (amarillo) es solo para movedAway, igual que en el
+  // tablero de escritorio — el isRetrasada que llega de tareaEsRetrasada() es más amplio
+  // (incluye postponedCount y días pasados) y es para ordenar/contar, no para este borde.
+  const retrasadaMovida = movedAway && !task.done
+  const arrastradaSinHacer = !task.done && !movedAway && task.postponedCount > 0
   let badge = null, badgeDiscreto = false
   if (task.status === 'descartada') {
     badge = 'cerrada (no se hizo)'
@@ -1928,23 +2670,32 @@ function TaskLineaMovil({
   } else if (task.done) {
     if (movedAway || task.postponedCount > 0) { badge = `viene del ${dayLabel(task.originalDate || task.date)}`; badgeDiscreto = true }
   } else if (movedAway) {
-    badge = `RETRASADA → semana del ${dayLabel(task.movedToDate)}`
+    badge = `PENDIENTE → semana del ${dayLabel(task.movedToDate)}`
   } else if (task.postponedCount > 0) {
-    badge = `retrasada ${task.postponedCount} sem`
+    badge = `pendiente ${task.postponedCount} sem`
   } else if (isMissed) {
     badge = 'FALTÓ'
   }
   return (
-    <div className={`org__tm-linea${task.done ? ' org__tm-linea--done' : ''}${isRetrasada ? ' org__tm-linea--retrasada' : ''}`}>
+    <div className={`org__tm-linea${task.done ? ' org__tm-linea--done' : ''}${retrasadaMovida ? ' org__tm-linea--retrasada' : ''}${arrastradaSinHacer ? ' org__tm-linea--arrastrada' : ''}`}>
       <label className="org__tm-check">
         <input type="checkbox" checked={task.done} onChange={e => onToggleDone(task.id, e.target.checked)} />
       </label>
       <div className="org__tm-body" onClick={() => setMenuOpen(true)}>
         {task.competitionId && <span className="org__tm-compe-tag" title="Tarea de la compe">🏆</span>}
         <span className="org__tm-nombre">{typeName}</span>
+        {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
+      {/* 12/12 (fase 2, bloque 6): flechas arriba/abajo — alternativa táctil al arrastre del
+          escritorio, mismo orden (sort_order) de siempre. */}
+      {canManage && (onMoveUp || onMoveDown) && (
+        <span className="org__tm-orden">
+          <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={!onMoveUp} title="Subir">▲</button>
+          <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={!onMoveDown} title="Bajar">▼</button>
+        </span>
+      )}
       <button type="button" className="org__tm-mas" onClick={() => setMenuOpen(true)} aria-label="Acciones">⋯</button>
       {menuOpen && (
         <TaskActionsMenu
@@ -2006,18 +2757,106 @@ function MisTareasMovil({
   addingBlockFor, setAddingBlockFor, addingTaskFor, setAddingTaskFor, onReload,
   postponing, onPostpone, deletingTask, onDelete, editingTask, setEditingTask, onToggleDone,
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
-  onReassign, nombresEquipo, filtroEquip,
+  onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
+  isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
+  moverTarea, moverPieza, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
   const [reasignando, setReasignando] = useState(null) // { taskId, assignmentId, date }
 
   const seccion = a => {
+    // `tareas` (solo tareas) sigue usándose para los apartados que son solo de tareas
+    // (duplicar/reasignar); `piezas` junta tareas y bloques para la pila y el agrupado por día.
     const tareas = ordenarTareasMovil(a.tasks, todayS)
+    const piezas = ordenarPiezasMovil(piezasAssignment(a), todayS)
+    const grupos = agruparPorDia(piezas, a.hoursSummary)
+    const renderLinea = t => {
+      if (t.kind === 'block') {
+        return (
+          <BlockPileTile
+            key={`block-${t.id}`} block={t} holdsets={holdsets} onChanged={onReload}
+            onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
+            onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
+          />
+        )
+      }
+      const idx = tareas.findIndex(x => x.id === t.id)
+      return editingTask === t.id ? (
+        <TaskEditForm
+          key={t.id} task={t} byWorkerId={myWorkerId}
+          assignments={assignments} assignmentId={a.id}
+          onDone={() => { setEditingTask(null); onReload() }}
+          onCancel={() => setEditingTask(null)}
+        />
+      ) : (
+        <TaskLineaMovil
+          key={t.id}
+          task={t}
+          typeName={taskFullLabel(t, taskTypeById, workerById[a.workerId], a.blocks?.length || 0)}
+          isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
+          canManage={canManage}
+          canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
+          postponing={postponing === t.id}
+          deleting={deletingTask === t.id}
+          onToggleDone={onToggleDone}
+          onPostpone={onPostpone}
+          onEdit={() => setEditingTask(t.id)}
+          onDelete={onDelete}
+          onDuplicateOpen={() => { setDuplicandoTask(t.id) }}
+          onReassignOpen={() => setReasignando({ taskId: t.id, assignmentId: a.id, date: t.date })}
+          movedAway={tareaMovida(t)}
+          onMoveUp={idx > 0 ? () => moverTarea(a.id, t.id, -1) : null}
+          onMoveDown={idx >= 0 && idx < tareas.length - 1 ? () => moverTarea(a.id, t.id, 1) : null}
+        />
+      )
+    }
     return (
       <div className="org__tm-seccion">
+        <HoursCounterGrande hoursSummary={a.hoursSummary} />
+        <PonerBloquesHeader
+          a={a} worker={workerById[a.workerId]} canManage={canManage} config={config} holdsets={holdsets}
+          addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
+          onChanged={onReload}
+        />
         {canManage && (
           <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
+        )}
+        {canManage && (
+          <button
+            type="button" className="org__link-btn org__link-btn--danger"
+            disabled={removingAssignmentId === a.id}
+            onClick={() => onRemoveAssignment(a)}
+          >{removingAssignmentId === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
+        )}
+        {isSocio && (
+          <button
+            type="button" className="org__link-btn"
+            onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}
+          >editar horas</button>
+        )}
+        {!isSocio && canManage && (
+          <button
+            type="button" className="org__link-btn"
+            onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}
+          >Proponer cambio</button>
+        )}
+        {proponiendoHorasSemanaDe === a.id && (
+          <ProponerCambioForm
+            kind="horas_semana" targetId={a.id} targetLabel={a.workerName}
+            onDone={() => setProponiendoHorasSemanaDe(null)} onCancel={() => setProponiendoHorasSemanaDe(null)}
+          />
+        )}
+        {a.workHoursOverride && <p className="org__hint">horas cambiadas esta semana ({formatWorkHours(a.workHoursOverride)})</p>}
+        {editingHoursFor === a.id && (
+          <div className="org__add-form">
+            <WorkHoursEditor value={hoursForDraft} onChange={setHoursForDraft} />
+            <div className="org__add-actions">
+              <button className="org__btn org__btn--ghost" onClick={() => { setEditingHoursFor(null); setHoursForDraft(null) }}>Cancelar</button>
+              <button className="org__link-btn" onClick={() => saveAssignmentHours(a.id, null)}>usar las de siempre</button>
+              <button className="org__btn" onClick={() => saveAssignmentHours(a.id, hoursForDraft)}>Guardar horas de esta semana</button>
+            </div>
+          </div>
         )}
         {addingTaskFor === a.id && (
           <LooseTaskForm
@@ -2027,34 +2866,28 @@ function MisTareasMovil({
             assignmentId={a.id}
           />
         )}
-        {tareas.map(t => editingTask === t.id ? (
-          <TaskEditForm
-            key={t.id} task={t} byWorkerId={myWorkerId}
-            assignments={assignments} assignmentId={a.id}
-            onDone={() => { setEditingTask(null); onReload() }}
-            onCancel={() => setEditingTask(null)}
-          />
+        {grupos ? (
+          <>
+            {grupos.dias.map(dia => (
+              <div key={dia.date} className="org__day-group">
+                <p className="org__day-group-title">
+                  {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
+                </p>
+                {dia.tareas.map(renderLinea)}
+                {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
+              </div>
+            ))}
+            {grupos.sueltas.length > 0 && (
+              <div className="org__day-group">
+                <p className="org__day-group-title">Otros días</p>
+                {grupos.sueltas.map(renderLinea)}
+              </div>
+            )}
+          </>
         ) : (
-          <TaskLineaMovil
-            key={t.id}
-            task={t}
-            typeName={taskLabel(t, taskTypeById)}
-            isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
-            isRetrasada={tareaEsRetrasada(t, todayS)}
-            canManage={canManage}
-            canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
-            postponing={postponing === t.id}
-            deleting={deletingTask === t.id}
-            onToggleDone={onToggleDone}
-            onPostpone={onPostpone}
-            onEdit={() => setEditingTask(t.id)}
-            onDelete={onDelete}
-            onDuplicateOpen={() => { setDuplicandoTask(t.id) }}
-            onReassignOpen={() => setReasignando({ taskId: t.id, assignmentId: a.id, date: t.date })}
-            movedAway={tareaMovida(t)}
-          />
-        ))}
-        {tareas.length === 0 && <p className="org__hint">Sin tareas.</p>}
+          piezas.map(renderLinea)
+        )}
+        {!grupos && piezas.length === 0 && <p className="org__hint">Sin tareas.</p>}
         {duplicandoTask && tareas.some(t => t.id === duplicandoTask) && (
           <div className="org__add-form">
             <p className="org__hint">Duplicar a:</p>
@@ -2090,14 +2923,6 @@ function MisTareasMovil({
             </div>
           </div>
         )}
-        {a.blocks.length > 0 && (
-          <ul className="org__block-list">
-            {a.blocks.map(b => <BlockRow key={b.id} block={b} holdsets={holdsets} onChanged={onReload} />)}
-          </ul>
-        )}
-        {addingBlockFor === a.id ? (
-          <AddBlockForm config={config} holdsets={holdsets} assignmentId={a.id} onDone={() => { setAddingBlockFor(null); onReload() }} onCancel={() => setAddingBlockFor(null)} />
-        ) : <button type="button" className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
       </div>
     )
   }
@@ -2131,7 +2956,7 @@ function MisTareasMovil({
                 <button type="button" className="org__tm-acordeon-cabecera" onClick={() => toggleAbierto(a.id)}>
                   <span>
                     {a.workerName}{a.isLead ? ' · responsable' : ''} · {a.tasks.length} tarea{a.tasks.length === 1 ? '' : 's'}
-                    {nAtrasadas > 0 ? ` · ${nAtrasadas} retrasada${nAtrasadas === 1 ? '' : 's'}` : ''}
+                    {nAtrasadas > 0 ? ` · ${nAtrasadas} pendiente${nAtrasadas === 1 ? '' : 's'} de antes` : ''}
                   </span>
                   <span className="org__tm-acordeon-flecha">{abierta ? '▾' : '▸'}</span>
                 </button>
@@ -2151,6 +2976,10 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
   const [editing, setEditing] = useState(null) // id del tipo que se está editando entero
   const [editForm, setEditForm] = useState(null)
   const [showCreate, setShowCreate] = useState(false)
+  // 5/12 (Ramiro): atar un tipo de tarea a una zona de la rotación semanal (p. ej. "Revisar
+  // arañas" solo en la semana de la Cueva) — lista propia, el resto de Normas no la necesitaba.
+  const [zonas, setZonas] = useState([])
+  useEffect(() => { api('GET', '/equipacion/zonas').then(r => setZonas(r.data?.zonas || [])).catch(() => {}) }, [])
 
   const reloadAll = useCallback(() => {
     if (!canManage) return
@@ -2165,7 +2994,8 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
     setEditForm({
       name: t.name, description: t.description || '', periodicityWeeks: t.periodicityWeeks ?? 1,
       preferredDay: t.preferredDay || '', subzone: t.subzone ?? '', durationMin: t.durationMin ?? '',
-      leadOnly: !!t.leadOnly, preferredWorkers: t.preferredWorkers || [],
+      leadOnly: !!t.leadOnly, preferredWorkers: t.preferredWorkers || [], zonaId: t.zonaId ?? '',
+      tiempoAsignacionMin: t.tiempoAsignacionMin ?? 30, periodicidadModo: t.periodicidadModo || 'semanas',
     })
   }
   const save = async id => {
@@ -2176,6 +3006,50 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
     onConfigChanged(); reloadAll()
   }
   const [showInactive, setShowInactive] = useState(false)
+  // 11/12 (Ramiro): los ~20 tipos "Compe: ..." (id empieza por comp_) se usan pocas veces —
+  // plegados por defecto en vez de mezclados con el resto, igual que en el buscador de crear
+  // tareas (TaskTypePicker).
+  const [showCompe, setShowCompe] = useState(false)
+  // 12/12 (bloque 0): quien no es socio no puede editar el catálogo, pero puede proponer un cambio.
+  const [proponiendo, setProponiendo] = useState(null) // { kind, targetId, targetLabel }
+  const renderTipo = t => (
+    <li key={t.id} className="org__task">
+      {editing === t.id ? (
+        <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} zonas={zonas} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
+      ) : (
+        <>
+          <span className="org__task-name">{t.name}</span>
+          {t.description && <span className="org__task-params">{t.description}</span>}
+          <span className="org__task-params">
+            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
+            {t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}
+            {' · '}{t.tiempoAsignacionMin ?? 30} min por asignación{t.durationMin ? ` de ${t.durationMin} min totales` : ''}
+            {t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}
+          </span>
+          {t.preferredWorkers?.length > 0 && (
+            <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
+          )}
+          {canManage && (
+            <span className="org__periodicity-edit">
+              <button className="org__link-btn" onClick={() => startEdit(t)}>Editar</button>
+              <button className="org__link-btn" onClick={() => toggleActive(t)}>Desactivar</button>
+            </span>
+          )}
+          {!canManage && (
+            <span className="org__periodicity-edit">
+              <button className="org__link-btn" onClick={() => setProponiendo(cur => cur?.targetId === t.id ? null : { kind: 'tipo_tarea_editar', targetId: t.id, targetLabel: t.name })}>Proponer cambio</button>
+            </span>
+          )}
+          {proponiendo?.targetId === t.id && (
+            <ProponerCambioForm
+              kind={proponiendo.kind} targetId={proponiendo.targetId} targetLabel={proponiendo.targetLabel}
+              onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+            />
+          )}
+        </>
+      )}
+    </li>
+  )
   const toggleActive = async t => {
     try {
       if (t.active) {
@@ -2188,38 +3062,39 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
 
   return (
     <div>
+      <PropuestasPanel isSocio={canManage} />
       <section className="org__section">
         <h3 className="org__section-title">Catálogo de tareas</h3>
         <p className="org__hint">
           El sistema propone solo las tareas activas que tocan según su periodicidad. Si una tarea tiene
           "personas preferidas" puestas, se reparte entre ellas (la que menos lleve esta semana); si no,
           a quien más la haya hecho antes en esta app, o turno rotatorio sin historial.{' '}
-          {canManage ? 'Puedes crear tareas nuevas, editarlas o desactivarlas (nunca se borran, para no perder el histórico).' : 'Solo un profe, gestión o un socio pueden crear o editar tareas del catálogo.'}
+          {canManage ? 'Puedes crear tareas nuevas, editarlas o desactivarlas (nunca se borran, para no perder el histórico).' : 'Solo un socio puede crear o editar tareas del catálogo (tiempos, periodicidad, duración).'}
+          {!canManage && (
+            <>{' '}<button className="org__link-btn" onClick={() => setProponiendo(cur => cur?.kind === 'tipo_tarea_nuevo' && !cur.targetId ? null : { kind: 'tipo_tarea_nuevo', targetId: null, targetLabel: 'tipo de tarea nuevo' })}>Proponer cambio</button></>
+          )}
         </p>
+        {proponiendo?.kind === 'tipo_tarea_nuevo' && !proponiendo.targetId && (
+          <ProponerCambioForm
+            kind="tipo_tarea_nuevo" targetId={null} targetLabel="tipo de tarea nuevo"
+            onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+          />
+        )}
         <ul className="org__task-list">
-          {types.filter(t => t.active !== false).map(t => (
-            <li key={t.id} className="org__task">
-              {editing === t.id ? (
-                <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
-              ) : (
-                <>
-                  <span className="org__task-name">{t.name}</span>
-                  {t.description && <span className="org__task-params">{t.description}</span>}
-                  <span className="org__task-params">cada {t.periodicityWeeks ?? 1} semana(s){t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}{t.durationMin ? ` · ${t.durationMin} min` : ''}{t.leadOnly ? ' · siempre al responsable' : ''}</span>
-                  {t.preferredWorkers?.length > 0 && (
-                    <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
-                  )}
-                  {canManage && (
-                    <span className="org__periodicity-edit">
-                      <button className="org__link-btn" onClick={() => startEdit(t)}>Editar</button>
-                      <button className="org__link-btn" onClick={() => toggleActive(t)}>Desactivar</button>
-                    </span>
-                  )}
-                </>
-              )}
-            </li>
-          ))}
+          {types.filter(t => t.active !== false && !t.id?.startsWith('comp_')).map(renderTipo)}
         </ul>
+        {types.some(t => t.active !== false && t.id?.startsWith('comp_')) && (
+          <>
+            <button className="org__link-btn" onClick={() => setShowCompe(s => !s)}>
+              {showCompe ? '▾' : '▸'} Compe ({types.filter(t => t.active !== false && t.id?.startsWith('comp_')).length})
+            </button>
+            {showCompe && (
+              <ul className="org__task-list">
+                {types.filter(t => t.active !== false && t.id?.startsWith('comp_')).map(renderTipo)}
+              </ul>
+            )}
+          </>
+        )}
         {canManage && types.some(t => t.active === false) && (
           <>
             <button className="org__link-btn" onClick={() => setShowInactive(s => !s)}>
@@ -2241,7 +3116,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
         )}
         {canManage && !showCreate && <button className="org__add-btn" onClick={() => setShowCreate(true)}>+ Nueva tarea</button>}
         {canManage && showCreate && (
-          <CreateTaskTypeForm config={config} onDone={() => { setShowCreate(false); onConfigChanged(); reloadAll() }} onCancel={() => setShowCreate(false)} />
+          <CreateTaskTypeForm config={config} zonas={zonas} onDone={() => { setShowCreate(false); onConfigChanged(); reloadAll() }} onCancel={() => setShowCreate(false)} />
         )}
       </section>
       <section className="org__section">
@@ -2271,7 +3146,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
   )
 }
 
-function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) {
+function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCancel }) {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
   const toggleWorker = id => set('preferredWorkers', (form.preferredWorkers || []).includes(id)
     ? form.preferredWorkers.filter(x => x !== id) : [...(form.preferredWorkers || []), id])
@@ -2280,8 +3155,16 @@ function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) 
       <div className="org__add-row"><label>Nombre</label><input type="text" value={form.name} onChange={e => set('name', e.target.value)} /></div>
       <div className="org__add-row"><label>Descripción / instrucciones</label><textarea value={form.description} onChange={e => set('description', e.target.value)} /></div>
       <div className="org__add-row"><label>Periodicidad</label>
-        <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s)</span>
+        <select value={form.periodicidadModo || 'semanas'} onChange={e => set('periodicidadModo', e.target.value)}>
+          <option value="semanas">Cada N semanas</option>
+          <option value="compe">Semana de compe y la siguiente</option>
+        </select>
       </div>
+      {(form.periodicidadModo || 'semanas') === 'semanas' && (
+        <div className="org__add-row"><label>Cada cuántas semanas</label>
+          <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s)</span>
+        </div>
+      )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
           <option value="">Cualquiera</option>
@@ -2294,7 +3177,23 @@ function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) 
           {config.subzones.map(s => <option key={s} value={s}>#{s}</option>)}
         </select>
       </div>
-      <div className="org__add-row"><label>Duración estimada (min)</label><input type="number" min="0" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} /></div>
+      {/* 5/12 (Ramiro): zona de la ROTACIÓN semanal (Pasillo/Salón izq./Salón der./Cueva) —
+          distinta de la subzona de arriba. Con esto puesto, la tarea solo se propone sola en la
+          semana cuya zona coincida; "Cualquiera" = como hasta ahora. */}
+      <div className="org__add-row"><label>Solo en la semana de esta zona (opcional)</label>
+        <select value={form.zonaId} onChange={e => set('zonaId', e.target.value)}>
+          <option value="">Cualquiera</option>
+          {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+        </select>
+      </div>
+      {/* 11/12 (bloque 1, "tiempos, horas por equipador..."): tiempo por asignación (siempre, en
+          pasos de 15) y duración total para completarla (vacío = cabe en una sola asignación). */}
+      <div className="org__add-row"><label>Tiempo por asignación (min)</label>
+        <input type="number" min="15" step="15" value={form.tiempoAsignacionMin ?? 30} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
+      </div>
+      <div className="org__add-row"><label>Duración total para completarla (min, opcional)</label>
+        <input type="number" min="0" step="15" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
+      </div>
       {workers?.length > 0 && (
         <div className="org__add-row org__add-row--holdsets">
           <label>Personas preferidas (vacío = reparto automático de siempre)</label>
@@ -2321,8 +3220,11 @@ function TaskTypeEditForm({ form, setForm, config, workers, onSave, onCancel }) 
   )
 }
 
-function CreateTaskTypeForm({ config, onDone, onCancel }) {
-  const [form, setForm] = useState({ name: '', description: '', periodicityWeeks: 1, preferredDay: '', subzone: '', durationMin: '', leadOnly: false })
+function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
+  const [form, setForm] = useState({
+    name: '', description: '', periodicityWeeks: 1, periodicidadModo: 'semanas', preferredDay: '', subzone: '',
+    durationMin: '', tiempoAsignacionMin: 30, leadOnly: false, zonaId: '',
+  })
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
@@ -2339,8 +3241,16 @@ function CreateTaskTypeForm({ config, onDone, onCancel }) {
       <div className="org__add-row"><label>Nombre</label><input type="text" value={form.name} onChange={e => set('name', e.target.value)} /></div>
       <div className="org__add-row"><label>Descripción / instrucciones</label><textarea value={form.description} onChange={e => set('description', e.target.value)} /></div>
       <div className="org__add-row"><label>Periodicidad</label>
-        <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s) (o deja «sola una vez» marcando la tarea a mano, sin pedirla aquí)</span>
+        <select value={form.periodicidadModo || 'semanas'} onChange={e => set('periodicidadModo', e.target.value)}>
+          <option value="semanas">Cada N semanas</option>
+          <option value="compe">Semana de compe y la siguiente</option>
+        </select>
       </div>
+      {(form.periodicidadModo || 'semanas') === 'semanas' && (
+        <div className="org__add-row"><label>Cada cuántas semanas</label>
+          <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s) (o deja «sola una vez» marcando la tarea a mano, sin pedirla aquí)</span>
+        </div>
+      )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
           <option value="">Cualquiera</option>
@@ -2353,7 +3263,18 @@ function CreateTaskTypeForm({ config, onDone, onCancel }) {
           {config.subzones.map(s => <option key={s} value={s}>#{s}</option>)}
         </select>
       </div>
-      <div className="org__add-row"><label>Duración estimada (min)</label><input type="number" min="0" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} /></div>
+      <div className="org__add-row"><label>Solo en la semana de esta zona (opcional)</label>
+        <select value={form.zonaId} onChange={e => set('zonaId', e.target.value)}>
+          <option value="">Cualquiera</option>
+          {(zonas || []).map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+        </select>
+      </div>
+      <div className="org__add-row"><label>Tiempo por asignación (min)</label>
+        <input type="number" min="15" step="15" value={form.tiempoAsignacionMin} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
+      </div>
+      <div className="org__add-row"><label>Duración total para completarla (min, opcional)</label>
+        <input type="number" min="0" step="15" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
+      </div>
       <label className="org__add-row org__add-row--check">
         <input type="checkbox" checked={form.leadOnly} onChange={e => set('leadOnly', e.target.checked)} />
         <span>Siempre al responsable (él la reparte)</span>
@@ -3135,7 +4056,9 @@ const ERROR_LABEL = {
 // categoría de alguien después de elegida — en ningún otro sitio (ni Recepción, ni la
 // clasificación, ni el propio usuario) se puede cambiar una vez puesta; lo hace cumplir
 // progreso_compe_puede_corregir_categoria() en el backend, esto es solo la pantalla.
-function CompeParticipantesView({ compId }) {
+function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
+  const numeroDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.number ?? compBlockId
+  const gradoDeBloque = compBlockId => (blocks || []).find(b => b.id === compBlockId)?.grade
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -3143,6 +4066,9 @@ function CompeParticipantesView({ compId }) {
   const [soloErrores, setSoloErrores] = useState(false)
   const [guardandoClave, setGuardandoClave] = useState(null)
   const showToast = useToast()
+  // 5/12 (Ramiro, compe 7 ya apagada): quitar un resultado de una compe cerrada y corregir el
+  // nombre de un participante rápido — solo socio, desde aquí.
+  const esSocio = window.blokesSiteData?.userRole === 'socio'
 
   const reload = useCallback(() => {
     setLoading(true)
@@ -3159,6 +4085,175 @@ function CompeParticipantesView({ compId }) {
       await api('POST', '/compe/categoria', { competitionId: compId, participanteTipo: p.tipo, participanteId: p.id, categoria })
       await reload()
     } catch (e) { showToast(e.message || 'No se ha podido cambiar la categoría.') } finally { setGuardandoClave(null) }
+  }
+
+  // 30/11 20:25 (URGENTE, bug del bloque 17 Bonus→Top): historial de cada resultado — quién,
+  // cuándo, de qué a qué y desde dónde, al abrir a alguien. Se pide bajo demanda (nunca de
+  // golpe para todos) y se guarda en caché por clave, para no volver a pedirlo si se cierra y
+  // se vuelve a abrir la misma persona.
+  const [historialAbierto, setHistorialAbierto] = useState(null)
+  const [historialPorClave, setHistorialPorClave] = useState({})
+  const [historialCargando, setHistorialCargando] = useState(null)
+  // 5/12: resultados ACTUALES (no el historial de cambios) de la persona abierta — mismo
+  // endpoint que ya usa Recepción (/compe/mis-resultados), profes/gestión/socio cumplen
+  // blokes_can_supervise(). 9/12 (Ana, profe): visible para los tres roles ("Ver bloques"); solo
+  // "Quitar" sigue reservado a un socio.
+  const [resultadosPorClave, setResultadosPorClave] = useState({})
+  const [quitandoBloque, setQuitandoBloque] = useState(null)
+  const paramSujeto = p => p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : p.tipo === 'placeholder' ? `subjectPlaceholderId=${p.id}` : `subjectUserId=${p.id}`
+  const cargarResultadosDe = async p => {
+    try {
+      const r = await api('GET', `/compe/mis-resultados?competitionId=${compId}&${paramSujeto(p)}`)
+      setResultadosPorClave(prev => ({ ...prev, [p.clave]: r.data || {} }))
+    } catch (e) { showToast(e.message || 'No se han podido cargar sus resultados.') }
+  }
+  const toggleHistorial = async p => {
+    if (historialAbierto === p.clave) { setHistorialAbierto(null); return }
+    setHistorialAbierto(p.clave)
+    cargarResultadosDe(p)
+    if (historialPorClave[p.clave]) return
+    setHistorialCargando(p.clave)
+    try {
+      const r = await api('GET', `/compe/participante-historial?competitionId=${compId}&participanteTipo=${p.tipo}&participanteId=${p.id}`)
+      setHistorialPorClave(prev => ({ ...prev, [p.clave]: r.data || [] }))
+    } catch (e) { showToast(e.message || 'No se ha podido cargar el historial.') } finally { setHistorialCargando(null) }
+  }
+  const ORIGEN_LABEL = { movil: 'móvil', tablet: 'tablet', recepcion: 'recepción', desconocido: '—' }
+  const resultadoHistTexto = (v, esNuevo) => v === 'top' ? 'Top' : v === 'bonus' ? 'Bonus' : (esNuevo ? 'nada (quitado)' : 'nada')
+
+  // 5/12 (Ramiro, URGENTE, compe 7 ya apagada): quitar el resultado de un bloque de esta persona
+  // — /compe/resultado exige la compe activa, este camino es solo para Organización (socio) y
+  // funciona esté la compe activa o no. Si el apagado ya le pasó ese top a ligas/zona personal
+  // (solo pasa con cuentas 'user'), el backend lo deshace también, pero solo para esta persona.
+  const quitarResultado = async (p, compBlockId) => {
+    if (!window.confirm('¿Quitar este resultado? No se puede deshacer desde aquí (habría que volver a apuntarlo a mano).')) return
+    setQuitandoBloque(`${p.clave}:${compBlockId}`)
+    try {
+      const r = await api('POST', '/compe/organizacion/quitar-resultado', {
+        competitionId: compId, compBlockId, participanteTipo: p.tipo, participanteId: p.id,
+      })
+      const liga = r.data?.liga
+      if (liga?.quitadoDeLigas) showToast('Quitado — también se ha quitado de ligas/zona personal (no le quedaba ningún otro bloke).')
+      else if (liga?.tocoLigas && liga?.quedanOtrosCompletados > 0) showToast('Quitado de la compe. Ojo: le quedan otros blokes completados — su fila de ligas no se ha tocado, revísalo a mano si hace falta.')
+      else showToast('Resultado quitado.')
+      await Promise.all([reload(), cargarResultadosDe(p)])
+    } catch (e) { showToast(e.message || 'No se ha podido quitar el resultado.') } finally { setQuitandoBloque(null) }
+  }
+
+  // 5/12 (Ramiro): corregir el nombre de un participante rápido ("hugo horn" → "Hugo Horn").
+  const renombrarRapido = async p => {
+    const actual = p.nombre
+    const nuevo = window.prompt('Nuevo nombre para este participante sin cuenta:', actual)
+    if (nuevo === null) return
+    const limpio = nuevo.trim()
+    if (!limpio || limpio === actual) return
+    try {
+      await api('POST', '/compe/participante-rapido/renombrar', { id: p.id, nombre: limpio })
+      await reload()
+    } catch (e) { showToast(e.message || 'No se ha podido corregir el nombre.') }
+  }
+
+  // 10/12 (Ramiro, compe 7 ya cerrada, caso Andrés Chazarra): apuntar un resultado de alguien que
+  // no pudo venir, sin encender el modo compe para todos — solo socio. Busca persona (misma
+  // búsqueda que Recepción), marca varios bloques a la vez con el mismo top/bonus (p. ej. "top en
+  // 1,2,3,4,5,6,7,10") y envía uno a uno — más simple y más fácil de leer el resultado de cada
+  // bloque que un único POST con una lista.
+  const [apAbierto, setApAbierto] = useState(false)
+  const [apQuery, setApQuery] = useState('')
+  const [apBuscando, setApBuscando] = useState(false)
+  const [apResultadosBusqueda, setApResultadosBusqueda] = useState(null)
+  const [apPersona, setApPersona] = useState(null) // { tipo, id, nombre }
+  const [apBloques, setApBloques] = useState(new Set())
+  const [apResultado, setApResultado] = useState('top')
+  const [apCategoria, setApCategoria] = useState('')
+  const [apEnviando, setApEnviando] = useState(false)
+  const [apResumen, setApResumen] = useState(null) // [{numero, ok, mensaje}]
+  // 10/12 (Ramiro, caso Andrés García Seijas: completó bloques en su Colección normal, pero no
+  // contó para la compe) — al elegir la persona, si tiene cuenta, se mira qué bloques de esta
+  // compe completó y todavía no tiene apuntados, para no tener que adivinarlos a mano. Selector
+  // "hoy / cualquier día" (Ramiro: "puede que completara los bloques otro día, no ayer") para
+  // cubrir también el caso de hace más tiempo.
+  const [apSugeridosHoy, setApSugeridosHoy] = useState(null)
+  const [apRangoSugeridos, setApRangoSugeridos] = useState('hoy')
+
+  useEffect(() => {
+    if (!apPersona || apPersona.tipo !== 'user') { setApSugeridosHoy(null); return }
+    let cancelado = false
+    api('GET', `/compe/organizacion/completados-hoy-no-compe?competitionId=${compId}&participanteId=${apPersona.id}&rango=${apRangoSugeridos}`)
+      .then(r => { if (!cancelado) setApSugeridosHoy(r.data || []) })
+      .catch(() => { if (!cancelado) setApSugeridosHoy([]) })
+    return () => { cancelado = true }
+  }, [apPersona, compId, apRangoSugeridos]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const apMarcarSugeridos = () => {
+    if (!apSugeridosHoy || apSugeridosHoy.length === 0) return
+    setApBloques(new Set(apSugeridosHoy.map(s => s.compBlockId)))
+    setApResultado('top')
+  }
+
+  useEffect(() => {
+    if (!apAbierto || apQuery.trim().length < 2) { setApResultadosBusqueda(null); return }
+    const id = setTimeout(async () => {
+      setApBuscando(true)
+      try {
+        const r = await api('GET', `/compe/buscar-participante?q=${encodeURIComponent(apQuery.trim())}&competitionId=${compId}`)
+        setApResultadosBusqueda(r.data || [])
+      } catch (e) { showToast(e.message || 'No se ha podido buscar.') } finally { setApBuscando(false) }
+    }, 350)
+    return () => clearTimeout(id)
+  }, [apQuery, apAbierto, compId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const apToggleBloque = compBlockId => {
+    setApBloques(prev => {
+      const next = new Set(prev)
+      if (next.has(compBlockId)) next.delete(compBlockId); else next.add(compBlockId)
+      return next
+    })
+  }
+  const apReset = () => {
+    setApPersona(null); setApQuery(''); setApResultadosBusqueda(null); setApBloques(new Set())
+    setApResultado('top'); setApCategoria(''); setApResumen(null); setApSugeridosHoy(null); setApRangoSugeridos('hoy')
+  }
+  const apEnviar = async () => {
+    if (!apPersona || apBloques.size === 0) return
+    setApEnviando(true); setApResumen(null)
+    const bloquesOrdenados = [...apBloques].sort((a, b) => numeroDeBloque(a) - numeroDeBloque(b))
+    const resumen = []
+    for (const compBlockId of bloquesOrdenados) {
+      try {
+        const r = await api('POST', '/compe/organizacion/apuntar-resultado', {
+          competitionId: compId, compBlockId, participanteTipo: apPersona.tipo, participanteId: apPersona.id,
+          resultado: apResultado, ...(apCategoria ? { categoria: apCategoria } : {}),
+        })
+        resumen.push({ numero: numeroDeBloque(compBlockId), ok: true, mensaje: `${r.data.resultado === 'top' ? 'Top' : 'Bonus'} (${r.data.puntos} pts)` })
+      } catch (e) {
+        resumen.push({ numero: numeroDeBloque(compBlockId), ok: false, mensaje: e.message || 'Error' })
+      }
+    }
+    setApResumen(resumen)
+    setApEnviando(false)
+    await reload()
+  }
+
+  // 30/11 (Ramiro: "borramos todos los participantes actuales, que eran de prueba") — vacía de
+  // un tirón resultados/categorías/rápidos de ESTA compe. No toca el mapa/bloques/fotos. No se
+  // puede deshacer — doble confirmación con el nº real de participantes antes de mandarlo.
+  const [vaciando, setVaciando] = useState(false)
+  // 9/12 (Ramiro): confirmación escribiendo el nombre de la compe en vez de un simple Sí/No — no
+  // se puede deshacer. Si ya pasó a ligas, el backend lo rechaza (409): vaciar de golpe dejaría
+  // huérfano lo que ya cuenta en Colección/ligas; para corregir a alguien en concreto está
+  // "Quitar" en su fila (sí deshace ligas, persona a persona).
+  const vaciarParticipantes = async () => {
+    const n = data?.participantes?.length || 0
+    const escrito = window.prompt(`Para borrar los ${n} participantes de "${nombre}" (resultados, categorías y pases rápidos; no se puede deshacer), escribe el nombre exacto de la compe:`)
+    if (escrito === null) return
+    if (escrito.trim() !== nombre) { showToast('El nombre no coincide — no se ha borrado nada.'); return }
+    setVaciando(true)
+    try {
+      const r = await api('DELETE', `/equipacion/competitions/${compId}/participantes`)
+      showToast(`Borrados: ${r.data.resultadosBorrados} resultados, ${r.data.categoriasBorradas} categorías, ${r.data.rapidosBorrados} pases rápidos.`)
+      await reload()
+    } catch (e) { showToast(e.message || 'No se han podido borrar los participantes.') } finally { setVaciando(false) }
   }
 
   if (loading && !data) return <p className="org__hint">Cargando participantes...</p>
@@ -3180,6 +4275,131 @@ function CompeParticipantesView({ compId }) {
         Buscador, filtro de posibles errores y corrección de categoría — una vez elegida, solo se
         corrige aquí (profes, gestión o un socio). Queda registrado quién la cambió y cuándo.
       </p>
+      {/* 10/12 (Ramiro, compe 7 ya cerrada): apuntar el resultado de alguien que no pudo venir,
+          sin encender el modo compe para todos — solo socio, funciona esté la compe activa o
+          no (a diferencia de Apuntar normal, que exige el modo compe encendido). */}
+      {esSocio && (
+        <button
+          type="button" className="org__btn" disabled={apEnviando}
+          onClick={() => { if (apAbierto) apReset(); setApAbierto(v => !v) }} style={{ marginBottom: 10, marginRight: 8 }}
+        >
+          {apAbierto ? 'Cerrar «Apuntar resultado»' : '📝 Apuntar resultado (socio)'}
+        </button>
+      )}
+      {apAbierto && (
+        <div className="org__section" style={{ background: 'rgba(0,0,0,0.03)', padding: 12, borderRadius: 8, marginBottom: 10 }}>
+          <p className="org__hint">
+            Para alguien que no pudo venir — no hace falta encender el modo compe. Busca la
+            persona, elige los bloques y si es top o bonus, y envía; cada bloque se apunta por
+            separado (para poder repetir con otro top/bonus en otros bloques).
+          </p>
+          {!apPersona ? (
+            <>
+              <input
+                type="text" className="org__part-buscador" placeholder="Buscar por nombre, alias o teléfono..."
+                value={apQuery} onChange={e => setApQuery(e.target.value)} autoFocus
+              />
+              {apBuscando && <p className="org__hint">Buscando…</p>}
+              {apResultadosBusqueda && apResultadosBusqueda.length === 0 && <p className="org__hint">Nadie coincide.</p>}
+              {apResultadosBusqueda && apResultadosBusqueda.length > 0 && (
+                <ul className="org__hint" style={{ margin: '6px 0 0', listStyle: 'none', padding: 0 }}>
+                  {apResultadosBusqueda.map(r => (
+                    <li key={`${r.tipo}:${r.id}`}>
+                      <button type="button" className="org__btn org__btn--ghost" style={{ margin: '2px 0' }} onClick={() => setApPersona(r)}>
+                        {r.nombre}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <>
+              <p><strong>{apPersona.nombre}</strong> <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apReset}>Cambiar</button></p>
+              <p className="org__hint" style={{ margin: '4px 0' }}>
+                Completados en:{' '}
+                <label style={{ marginRight: 10 }}>
+                  <input type="radio" name="apRangoSugeridos" checked={apRangoSugeridos === 'hoy'} onChange={() => setApRangoSugeridos('hoy')} /> Hoy
+                </label>
+                <label>
+                  <input type="radio" name="apRangoSugeridos" checked={apRangoSugeridos === 'cualquier_dia'} onChange={() => setApRangoSugeridos('cualquier_dia')} /> Cualquier día
+                </label>
+              </p>
+              {apSugeridosHoy === null && <p className="org__hint">Mirando qué completó en su Colección…</p>}
+              {apSugeridosHoy && apSugeridosHoy.length > 0 && (
+                <p className="org__hint" style={{ background: 'rgba(255,200,0,0.15)', padding: '6px 10px', borderRadius: 6 }}>
+                  Completó en su Colección y todavía no cuenta para esta compe: bloque{apSugeridosHoy.length > 1 ? 's' : ''}{' '}
+                  {apSugeridosHoy.map(s => `#${s.number}${apRangoSugeridos === 'cualquier_dia' ? ` (${s.fecha})` : ''}`).join(', ')}.{' '}
+                  <button type="button" className="org__btn org__btn--ghost" style={{ padding: '2px 8px', fontSize: '0.75rem' }} onClick={apMarcarSugeridos}>
+                    Marcar como Top
+                  </button>
+                </p>
+              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '6px 0' }}>
+                {[...(blocks || [])].sort((a, b) => a.number - b.number).map(b => (
+                  <label key={b.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #ccc', borderRadius: 6, padding: '2px 8px' }}>
+                    <input type="checkbox" checked={apBloques.has(b.id)} onChange={() => apToggleBloque(b.id)} />
+                    #{b.number}
+                  </label>
+                ))}
+              </div>
+              <label className="org__add-row--check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 16 }}>
+                <input type="radio" name="apResultado" checked={apResultado === 'top'} onChange={() => setApResultado('top')} /> Top
+              </label>
+              <label className="org__add-row--check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input type="radio" name="apResultado" checked={apResultado === 'bonus'} onChange={() => setApResultado('bonus')} /> Bonus
+              </label>
+              <div style={{ margin: '8px 0' }}>
+                <label>
+                  Categoría (solo si no es participante todavía — si ya tiene, se ignora):{' '}
+                  <select value={apCategoria} onChange={e => setApCategoria(e.target.value)}>
+                    <option value="">Automática si aplica (infantil por sub de Menores)</option>
+                    <option value="masculina">Masculina</option>
+                    <option value="femenina">Femenina</option>
+                    <option value="infantil">Infantil</option>
+                  </select>
+                </label>
+              </div>
+              <button
+                type="button" className="org__btn" disabled={apEnviando || apBloques.size === 0}
+                onClick={apEnviar}
+              >
+                {apEnviando ? 'Enviando…' : `Apuntar ${apResultado === 'top' ? 'Top' : 'Bonus'} en ${apBloques.size} bloque(s)`}
+              </button>
+              {apResumen && (
+                <ul className="org__hint" style={{ margin: '8px 0 0' }}>
+                  {apResumen.map((r, i) => (
+                    <li key={i} style={{ color: r.ok ? undefined : '#b00' }}>
+                      Bloque {r.numero}: {r.ok ? `✓ ${r.mensaje}` : `✗ ${r.mensaje}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {data.participantes.length > 0 && !terminada && (
+        <button
+          type="button" className="org__btn org__btn--danger" disabled={vaciando}
+          onClick={vaciarParticipantes} style={{ marginBottom: 10 }}
+        >
+          {vaciando ? 'Borrando…' : `🗑 Borrar los ${data.participantes.length} participantes (empezar de cero)`}
+        </button>
+      )}
+      {/* 9/12 (Ramiro): con la compe terminada ya no es "borramos los de prueba antes de
+          empezar" — se pliega y se reserva a un socio. */}
+      {data.participantes.length > 0 && terminada && esSocio && (
+        <details className="org__opciones-avanzadas" style={{ marginBottom: 10 }}>
+          <summary>Opciones avanzadas (socio)</summary>
+          <button
+            type="button" className="org__btn org__btn--danger" disabled={vaciando}
+            onClick={vaciarParticipantes} style={{ marginTop: 8 }}
+          >
+            {vaciando ? 'Borrando…' : `🗑 Borrar los ${data.participantes.length} participantes (empezar de cero)`}
+          </button>
+        </details>
+      )}
       <div className="org__add-actions">
         <input
           type="text" className="org__part-buscador" placeholder="Buscar por nombre, alias o teléfono..."
@@ -3194,34 +4414,107 @@ function CompeParticipantesView({ compId }) {
         <table className="org__cp-tabla org__part-tabla">
           <thead>
             <tr>
-              <th>Nombre</th><th>Teléfono</th><th>Categoría</th><th>Puntos</th><th>Bloques</th><th>Posible error</th>
+              <th>Nombre</th><th>Teléfono</th><th>Categoría</th><th>Puntos</th><th>Bloques</th><th>Posible error</th><th>Detalle</th>
             </tr>
           </thead>
           <tbody>
             {filtrados.map(p => (
-              <tr key={p.clave}>
-                <td className="org__cp-tabla-persona">{p.nombre}{p.alias ? ` (${p.alias})` : ''}</td>
-                <td>{p.telefono || '—'}</td>
-                <td>
-                  <select
-                    value={p.categoria} disabled={guardandoClave === p.clave}
-                    onChange={e => cambiarCategoria(p, e.target.value)}
-                  >
-                    <option value="">Sin categoría</option>
-                    <option value="masculina">Masculina</option>
-                    <option value="femenina">Femenina</option>
-                    <option value="infantil">Infantil</option>
-                  </select>
-                </td>
-                <td>{p.puntos}</td>
-                <td>{p.nBloques}</td>
-                <td>
-                  {p.errores.map(e => <span key={e} className="org__part-error-badge">{ERROR_LABEL[e] || e}</span>)}
-                </td>
-              </tr>
+              <Fragment key={p.clave}>
+                <tr>
+                  <td className="org__cp-tabla-persona">
+                    {p.nombre}{p.alias ? ` (${p.alias})` : ''}
+                    {p.tipo === 'rapido' && esSocio && (
+                      <button type="button" className="org__btn org__btn--ghost" style={{ marginLeft: 6, padding: '2px 8px', fontSize: '0.75rem' }} onClick={() => renombrarRapido(p)} title="Corregir nombre (sin cuenta)">✎</button>
+                    )}
+                  </td>
+                  <td>{p.telefono || '—'}</td>
+                  <td>
+                    <select
+                      value={p.categoria} disabled={guardandoClave === p.clave}
+                      onChange={e => cambiarCategoria(p, e.target.value)}
+                    >
+                      <option value="">Sin categoría</option>
+                      <option value="masculina">Masculina</option>
+                      <option value="femenina">Femenina</option>
+                      <option value="infantil">Infantil</option>
+                    </select>
+                  </td>
+                  <td>{p.puntos}</td>
+                  <td>{p.nBloques}</td>
+                  <td>
+                    {p.errores.map(e => <span key={e} className="org__part-error-badge">{ERROR_LABEL[e] || e}</span>)}
+                  </td>
+                  <td>
+                    <button type="button" className="org__btn org__btn--ghost" onClick={() => toggleHistorial(p)}>
+                      {historialAbierto === p.clave ? 'Ocultar' : 'Ver bloques'}
+                    </button>
+                  </td>
+                </tr>
+                {historialAbierto === p.clave && (
+                  <tr>
+                    <td colSpan={7}>
+                      {/* 9/12 (Ana, profe): bloques apuntados, visible para profes/gestión/socio
+                          — número y color, top/bonus, puntos, fuera de tiempo/forzado, quién lo
+                          apuntó y cuándo (del historial de cambios, última fila de ese bloque).
+                          "Quitar" (5/12, Ramiro) sigue solo para un socio: funcione la compe
+                          activa o no, progreso_compe_organizacion_quitar_resultado no lo exige. */}
+                      {resultadosPorClave[p.clave] && Object.keys(resultadosPorClave[p.clave]).length > 0 && (
+                        <div style={{ marginBottom: 10 }}>
+                          <p className="org__hint" style={{ margin: '0 0 4px' }}>Bloques apuntados:</p>
+                          <ul className="org__hint" style={{ margin: 0 }}>
+                            {Object.entries(resultadosPorClave[p.clave]).map(([compBlockId, r]) => {
+                              const numero = numeroDeBloque(Number(compBlockId))
+                              const grado = gradoDeBloque(Number(compBlockId))
+                              const ultimoCambio = (historialPorClave[p.clave] || []).find(h => h.numero === numero)
+                              return (
+                                <li key={compBlockId}>
+                                  {grado && (
+                                    <span className="org__block-grade" style={{ background: GRADE_COLOR[grado] || '#ccc', color: textoSobreGrado(grado), marginRight: 4 }}>{grado}</span>
+                                  )}
+                                  Bloque {numero}: {r.top ? 'Top' : r.zona ? 'Bonus' : '—'} ({r.puntos} pts)
+                                  {r.fueraDeVentana ? ' · fuera de tiempo' : ''}
+                                  {r.forzado ? ' · forzado dentro de tiempo' : ''}
+                                  {ultimoCambio && <> — {ultimoCambio.actorNombre || '—'}, desde {ORIGEN_LABEL[ultimoCambio.origen] || ultimoCambio.origen}, {ultimoCambio.cuando}</>}
+                                  {esSocio && (
+                                    <>
+                                      {' '}
+                                      <button
+                                        type="button" className="org__btn org__btn--danger"
+                                        style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                                        disabled={quitandoBloque === `${p.clave}:${compBlockId}`}
+                                        onClick={() => quitarResultado(p, Number(compBlockId))}
+                                      >
+                                        {quitandoBloque === `${p.clave}:${compBlockId}` ? 'Quitando…' : 'Quitar'}
+                                      </button>
+                                    </>
+                                  )}
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                      {historialCargando === p.clave ? (
+                        <p className="org__hint">Cargando historial...</p>
+                      ) : (historialPorClave[p.clave] || []).length === 0 ? (
+                        <p className="org__hint">Sin cambios registrados todavía (solo quedan los de desde que se añadió el historial, 30/11).</p>
+                      ) : (
+                        <ul className="org__hint" style={{ margin: 0 }}>
+                          {historialPorClave[p.clave].map((h, i) => (
+                            <li key={i}>
+                              Bloque {h.numero}: {resultadoHistTexto(h.valorAnterior, false)} → <strong>{resultadoHistTexto(h.valorNuevo, true)}</strong>
+                              {' '}— {h.actorNombre || '—'}, desde {ORIGEN_LABEL[h.origen] || h.origen}, {h.cuando}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
             {filtrados.length === 0 && (
-              <tr><td colSpan={6}><p className="org__hint">Nadie coincide con el filtro.</p></td></tr>
+              <tr><td colSpan={7}><p className="org__hint">Nadie coincide con el filtro.</p></td></tr>
             )}
           </tbody>
         </table>
@@ -3260,6 +4553,15 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
   const trayPointerRef = useRef(null)
   const [modoActivo, setModoActivo] = useState(!!comp.modoActivo)
   const [cambiandoModo, setCambiandoModo] = useState(false)
+  // 28/11 (Ramiro): filtro "qué presas uso, a qué zona van y con qué número" — útil para
+  // encontrar rápido dónde está cada juego de presas sin recorrer el mapa bloque a bloque.
+  const [filtroPresaId, setFiltroPresaId] = useState('')
+  // 9/12 (Ramiro, botones peligrosos con la compe ya terminada): "terminada" = ya pasó
+  // resultados a ligas (yaPasoALigas, back) o su fecha de fin ya quedó atrás — cualquiera de
+  // las dos. Mientras no esté terminada, estos botones se quedan exactamente como estaban
+  // (se usan a diario mientras se prepara/corre la compe).
+  const esSocio = window.blokesSiteData?.userRole === 'socio'
+  const terminada = !!comp.yaPasoALigas || (comp.compEndDate && comp.compEndDate < todayStr())
 
   useEffect(() => { setBlocks(comp.blocks) }, [comp])
   useEffect(() => { setModoActivo(!!comp.modoActivo) }, [comp.modoActivo])
@@ -3284,7 +4586,12 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
   // quedar claro para el socio") — antes había que llamar a la API a mano.
   const toggleModoCompe = async () => {
     const encender = !modoActivo
-    const confirmacion = encender
+    // 9/12 (Ramiro): reabrir una compe que ya se cerró (pasó a ligas) es un caso distinto de
+    // encenderla por primera vez — no se crea nada nuevo, se reabre la que ya corrió, y vuelve a
+    // aceptar resultados como si no se hubiera cerrado.
+    const confirmacion = encender && terminada
+      ? `¿Volver a abrir "${comp.name}"? Ya estaba cerrada (sus resultados pasaron a ligas/colección).\n\nVolverá a abrir la compe y a aceptar resultados nuevos.`
+      : encender
       ? `¿Encender el modo compe de "${comp.name}"?\n\nSe crea un bloke real (oculto) por cada uno de los ${blocks.length} bloques. A partir de ahí, lo que se apunte en /compe cuenta como resultado de la compe.`
       : `¿Apagar el modo compe de "${comp.name}"?\n\nLos bloques pasan a publicados de verdad en la Colección (con su foto, si la tenían) y todo lo apuntado durante la compe cuenta ya para la zona personal y las ligas de cada uno.`
     if (!window.confirm(confirmacion)) return
@@ -3436,8 +4743,28 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
   const unplaced = blocks.filter(b => b.xPct == null)
   const placed = blocks.filter(b => b.xPct != null)
 
+  const holdsetsOrdenados = useMemo(
+    () => [...holdsets].sort((a, b) => a.name.localeCompare(b.name)),
+    [holdsets]
+  )
+  const filtroPresaIdNum = filtroPresaId === '' ? null : Number(filtroPresaId)
+  const bloquesFiltrados = filtroPresaIdNum == null
+    ? []
+    : blocks
+        .filter(b => (b.holdSetIds || []).includes(filtroPresaIdNum))
+        .sort((a, b) => (a.subzone ?? 99) - (b.subzone ?? 99) || a.number - b.number)
+
+  // 9/12 (Ramiro): confirmación escribiendo el nombre (no un simple Sí/No, para algo que no se
+  // puede deshacer) y, si la compe ya pasó a ligas, aviso de qué se pierde (no lo bloquea del
+  // todo: a veces hace falta limpiar una compe vieja a propósito). Lo que ya está en
+  // Colección/ligas/zona personal de cada uno NO se deshace solo por borrar esto.
   const removeComp = async () => {
-    if (!window.confirm(`¿Borrar la competición "${comp.name}"? No se puede deshacer.`)) return
+    const aviso = terminada
+      ? `Esta compe ya pasó resultados a ligas/colección: al borrarla se pierde su clasificación final guardada y el slide de la tele. Lo que ya está en Colección/ligas/zona personal de cada uno NO se deshace.\n\n`
+      : ''
+    const escrito = window.prompt(`${aviso}Para borrar la competición "${comp.name}" (no se puede deshacer), escribe su nombre exacto:`)
+    if (escrito === null) return
+    if (escrito.trim() !== comp.name) { showToast('El nombre no coincide — no se ha borrado nada.'); return }
     try { await api('DELETE', `/equipacion/competitions/${comp.id}`); onBack() }
     catch { showToast('No se ha podido borrar la competición.') }
   }
@@ -3455,7 +4782,7 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
     setAddingBlock(true)
     try {
       const res = await api('POST', `/equipacion/competitions/${comp.id}/comp-blocks`, {})
-      setBlocks(cur => [...cur, { id: res.id, number: res.number, xPct: null, yPct: null, subzone: null, grade: '', holdSetIds: [], volumes: '', equipador: '', tested: false, photoUrl: '' }])
+      setBlocks(cur => [...cur, { id: res.id, number: res.number, xPct: null, yPct: null, subzone: null, grade: '', holdSetIds: [], volumes: '', equipador: '', tested: false, photoUrl: '', photoRutaUrl: '', videoUrl: '' }])
       setRecienAnadidos(cur => [...cur, res.id])
     } catch (e) {
       showToast(e.message || 'No se ha podido añadir el bloque.')
@@ -3479,12 +4806,12 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
     <div>
       <div className="org__semana-actions">
         <button className="org__link-btn" onClick={onBack}>← Volver a competiciones</button>
-        {canManage && <button className="org__link-btn" onClick={removeComp}>Borrar competición</button>}
+        {canManage && !terminada && <button className="org__link-btn" onClick={removeComp}>Borrar competición</button>}
       </div>
       <h3 className="org__section-title">{comp.name} — {comp.compDate}{comp.compEndDate && comp.compEndDate !== comp.compDate ? ` al ${comp.compEndDate}` : ''}</h3>
       <p className="org__hint">Las tareas de equipación para esta compe empiezan el {comp.tasksStartDate}.</p>
 
-      {canManage && (
+      {canManage && !terminada && (
         <div className={`org__modo-compe${modoActivo ? ' org__modo-compe--activo' : ''}`}>
           <div>
             <p className="org__modo-compe__estado">{modoActivo ? '🟢 Modo compe ENCENDIDO' : '⚪ Modo compe apagado'}</p>
@@ -3500,6 +4827,30 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
             </button>
           )}
         </div>
+      )}
+      {/* 9/12 (Ramiro): con la compe terminada, estos botones ya no hacen falta a diario — se
+          pliegan y se reservan a un socio, para que no se queden ahí tentando un clic de más
+          (borrar competición, reabrir modo compe) en una compe que ya cerró. */}
+      {terminada && esSocio && (
+        <details className="org__opciones-avanzadas">
+          <summary>Opciones avanzadas (socio)</summary>
+          {!comp.isTest && (
+            <div className={`org__modo-compe${modoActivo ? ' org__modo-compe--activo' : ''}`}>
+              <div>
+                <p className="org__modo-compe__estado">{modoActivo ? '🟢 Modo compe ENCENDIDO' : '⚪ Modo compe apagado (cerrada)'}</p>
+                <p className="org__hint" style={{ margin: 0 }}>
+                  {modoActivo
+                    ? 'Los bloques están ocultos en la Colección, apuntando como compe. Al apagarlo se publican de verdad y lo apuntado cuenta para zona personal y ligas.'
+                    : 'Ya cerró y sus resultados pasaron a ligas/colección. Volver a encenderla la reabre y vuelve a aceptar resultados.'}
+                </p>
+              </div>
+              <button className="org__btn" onClick={toggleModoCompe} disabled={cambiandoModo}>
+                {cambiandoModo ? 'Cambiando...' : modoActivo ? 'Apagar modo compe' : 'Encender modo compe'}
+              </button>
+            </div>
+          )}
+          <button className="org__link-btn org__link-btn--danger" onClick={removeComp} style={{ marginTop: 8 }}>Borrar competición</button>
+        </details>
       )}
       {/* 20/11 06:30 (punto 3): una compe de prueba nunca se "enciende" de verdad (la verían
           los usuarios reales) — se ve siempre con ?previewCompeId=, y aquí tiene además el
@@ -3543,6 +4894,37 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
         </div>
       )}
 
+      {/* 28/11 (Ramiro): elige un tipo de presas y dice a qué zona (subzona) y con qué número
+          va cada bloque que las lleva — resalta también las burbujas correspondientes en el
+          mapa, y atenúa el resto para que se vean a simple vista. */}
+      <div className="org__add-row org__comp-filtro-presas">
+        <label>Filtrar por tipo de presas</label>
+        <select value={filtroPresaId} onChange={e => setFiltroPresaId(e.target.value)}>
+          <option value="">Todas</option>
+          {holdsetsOrdenados.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
+        </select>
+      </div>
+      {filtroPresaIdNum != null && (
+        <div className="org__comp-filtro-resultado">
+          {bloquesFiltrados.length === 0 ? (
+            <p className="org__hint">Ningún bloque lleva estas presas todavía.</p>
+          ) : (
+            <>
+              <p className="org__hint">
+                {bloquesFiltrados.length} bloque{bloquesFiltrados.length === 1 ? '' : 's'} con estas presas:
+              </p>
+              <div className="org__comp-tray-chips">
+                {bloquesFiltrados.map(b => (
+                  <span key={b.id} className="org__comp-filtro-chip">
+                    {b.subzone != null ? `Zona #${b.subzone}` : 'sin colocar'} · bloque #{b.number}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       <div
         className="org__comp-map-wrap"
         ref={wrapRef}
@@ -3556,10 +4938,12 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
           // van en el tooltip (hover/toque largo), junto con las instrucciones de siempre.
           const presasBurbuja = (b.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name).filter(Boolean)
           const tituloBase = b.tested ? 'Forerun hecho — toca para ver la ficha, arrastra para mover, doble clic para quitar del mapa' : 'Toca para ver la ficha, arrastra para mover, doble clic para quitar del mapa'
+          const coincideFiltro = filtroPresaIdNum != null && (b.holdSetIds || []).includes(filtroPresaIdNum)
+          const atenuadaPorFiltro = filtroPresaIdNum != null && !coincideFiltro
           return (
           <div
             key={b.id}
-            className={`org__comp-bubble${b.tested ? ' org__comp-bubble--tested' : ''}`}
+            className={`org__comp-bubble${b.tested ? ' org__comp-bubble--tested' : ''}${coincideFiltro ? ' org__comp-bubble--resaltada' : ''}${atenuadaPorFiltro ? ' org__comp-bubble--atenuada' : ''}`}
             style={{ left: `${b.xPct}%`, top: `${b.yPct}%`, borderColor: b.grade ? (GRADE_COLOR[b.grade] || '#fff') : undefined }}
             onPointerDown={startDrag(b.id)}
             onDoubleClick={() => unplace(b.id)}
@@ -3591,9 +4975,11 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
 
       {editingBlockId != null && (
         <CompBlockFicha
+          key={editingBlockId}
           block={blocks.find(b => b.id === editingBlockId)}
           config={config} holdsets={holdsets} holdsetsError={holdsetsError} workers={workers || []} blocks={blocks}
           workerId={workerId}
+          maxUploadMb={comp.maxUploadMb}
           onCreateHoldset={crearHoldset}
           onClose={() => setEditingBlockId(null)}
           onSaved={patch => { setBlocks(cur => cur.map(b => b.id === editingBlockId ? { ...b, ...patch } : b)) }}
@@ -3604,7 +4990,7 @@ function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) 
       )}
 
       <CompePlanView compId={comp.id} taskTypeById={taskTypeById} workers={workers || []} canManage={canManage} workerId={workerId} />
-      <CompeParticipantesView compId={comp.id} />
+      <CompeParticipantesView compId={comp.id} blocks={comp.blocks} nombre={comp.name} terminada={terminada} />
     </div>
   )
 }
@@ -3650,6 +5036,14 @@ function fmtFechaHora(mysqlDatetime) {
   const [y, m, d] = (datePart || '').split('-')
   return `${d}/${m} ${(timePart || '').slice(0, 5)}`
 }
+// 25/11 (cowork: "los cambios de Álvaro salen como Sara"): `nombre` es quién estaba elegido en
+// el selector "¿quién eres?" de ESE dispositivo, no necesariamente quien hizo el cambio de
+// verdad — `usuarioSesion` (sesión real de WordPress) sí lo es. Se muestran los dos cuando no
+// coinciden, para poder ver el caso de un selector mal puesto.
+function etiquetaActor(h) {
+  const nombre = h.nombre || 'alguien'
+  return (h.usuarioSesion && h.usuarioSesion !== h.nombre) ? `${nombre} (sesión: ${h.usuarioSesion})` : nombre
+}
 function nombresPresasDeString(str, holdsets) {
   return (str ?? '').toString().split(',').map(s => s.trim()).filter(Boolean)
     .map(id => holdsets.find(h => h.id === Number(id))?.name || `#${id}`)
@@ -3669,7 +5063,7 @@ function describeCambioFicha(campo, antes, despues, holdsets) {
 // Ficha de un bloque de compe: subzona, color, presas, volúmenes, equipador, foto (subida
 // desde el móvil) y probado sí/no — Álvaro la rellena tocando una burbuja del mapa (Ramiro,
 // 1/11 17:20).
-function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, blocks, workerId, onCreateHoldset, onClose, onSaved, onSwapped }) {
+function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, blocks, workerId, onCreateHoldset, onClose, onSaved, onSwapped, maxUploadMb }) {
   const showToast = useToast()
   const [fijado, setFijado] = useState(false)
   const [swapping, setSwapping] = useState(false)
@@ -3679,6 +5073,12 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
   const [volumes, setVolumes] = useState(block.volumes || '')
   const [tested, setTested] = useState(!!block.tested)
   const [photoUrl, setPhotoUrl] = useState(block.photoUrl || '')
+  // 29/11, punto 3: foto con la ruta marcada y vídeo del bloque — igual que photoUrl de arriba
+  // (foto inicial/destacada), pero cada una con su propio estado de subida.
+  const [photoRutaUrl, setPhotoRutaUrl] = useState(block.photoRutaUrl || '')
+  const [videoUrl, setVideoUrl] = useState(block.videoUrl || '')
+  const [uploadingRuta, setUploadingRuta] = useState(false)
+  const [uploadingVideo, setUploadingVideo] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   // 24/11 17:10 (Álvaro perdió las presas que asignó el 23/11: "Cerrar" las tiraba sin avisar):
@@ -3836,9 +5236,21 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
     } catch (e) { window.alert(e.message) } finally { setSwapping(false); setCambiandoNumero(false) }
   }
 
+  // 29/11 (urgente, Ramiro): avisar ANTES de subir (sobre todo para el vídeo, que puede pesar
+  // bastante más que una foto) en vez de esperar a que el servidor lo rechace — maxUploadMb
+  // viene de verdad del servidor (wp_max_upload_size), no es un número inventado.
+  const demasiadoGrande = file => {
+    if (!maxUploadMb || !file) return false
+    const fileMb = file.size / 1048576
+    if (fileMb <= maxUploadMb) return false
+    window.alert(`El fichero pesa ${fileMb.toFixed(1)} MB y el límite de este servidor es ${maxUploadMb} MB — comprímelo (sobre todo si es vídeo) o pide a cowork que suba el límite del servidor.`)
+    return true
+  }
+
   const uploadPhoto = async e => {
     const file = e.target.files?.[0]
     if (!file) return
+    if (demasiadoGrande(file)) { e.target.value = ''; return }
     setUploading(true)
     try {
       const formData = new FormData()
@@ -3870,6 +5282,44 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
     } catch (e) { window.alert(e.message) } finally { setUploading(false) }
   }
 
+  // 29/11, punto 3: foto con la ruta marcada y vídeo — misma mecánica que la foto inicial de
+  // arriba (subir de inmediato, quitar de inmediato), parametrizada en vez de duplicarla dos
+  // veces más.
+  const [confirmandoQuitarRuta, setConfirmandoQuitarRuta] = useState(false)
+  const [confirmandoQuitarVideo, setConfirmandoQuitarVideo] = useState(false)
+  const uploadMedia = (ruta, setUrl, setSubiendo) => async e => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (demasiadoGrande(file)) { e.target.value = ''; return }
+    setSubiendo(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await fetch(`${CLUB_URL}/wp-json/progreso/v1/equipacion/comp-blocks/${block.id}/${ruta}`, {
+        method: 'POST', credentials: 'include', headers: getAuthHeaders(), body: formData,
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(json?.message || `Error ${res.status}`)
+      setUrl(json.photoRutaUrl ?? json.videoUrl ?? '')
+    } catch (err) {
+      window.alert(err.message)
+    } finally {
+      setSubiendo(false)
+    }
+  }
+  const removeMedia = (campo, setUrl, setSubiendo, setConfirmando) => async () => {
+    setConfirmando(false)
+    setSubiendo(true)
+    try {
+      await api('PUT', `/equipacion/comp-blocks/${block.id}`, { [campo]: '' })
+      setUrl('')
+    } catch (e) { window.alert(e.message) } finally { setSubiendo(false) }
+  }
+  const uploadPhotoRuta = uploadMedia('photo-ruta', setPhotoRutaUrl, setUploadingRuta)
+  const removePhotoRuta = removeMedia('photoRutaUrl', setPhotoRutaUrl, setUploadingRuta, setConfirmandoQuitarRuta)
+  const uploadVideo = uploadMedia('video', setVideoUrl, setUploadingVideo)
+  const removeVideo = removeMedia('videoUrl', setVideoUrl, setUploadingVideo, setConfirmandoQuitarVideo)
+
   const save = async () => {
     setSaving(true)
     setSaveError(null)
@@ -3880,7 +5330,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
       const payload = { subzone: subzone === '' ? null : Number(subzone), grade, holdSetIds, volumes, tested, byWorkerId: workerId }
       if (equipador !== (block.equipador || '')) payload.equipador = equipador
       const res = await api('PUT', `/equipacion/comp-blocks/${block.id}`, payload)
-      onSaved({ subzone: subzone === '' ? null : Number(subzone), grade, holdSetIds, volumes, equipador, tested, photoUrl })
+      onSaved({ subzone: subzone === '' ? null : Number(subzone), grade, holdSetIds, volumes, equipador, tested, photoUrl, photoRutaUrl, videoUrl })
       if (res?.lastChange) setHistorial(h => [res.lastChange, ...h].slice(0, 20))
       setConfirmandoCierre(false)
       onClose()
@@ -3921,7 +5371,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
       </div>
       {historial.length > 0 && (
         <p className="org__hint org__comp-block-ultimo-cambio">
-          Último cambio: {historial[0].nombre || 'alguien'}, {fmtFechaHora(historial[0].fecha)}
+          Último cambio: {etiquetaActor(historial[0])}, {fmtFechaHora(historial[0].fecha)}
           {' · '}
           <button type="button" className="org__link-btn" onClick={() => setVerHistorial(v => !v)}>
             {verHistorial ? 'ocultar historial' : 'ver historial'}
@@ -3932,7 +5382,7 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
         <ul className="org__comp-block-historial">
           {historial.map((h, i) => (
             <li key={i}>
-              <strong>{h.nombre || 'alguien'}</strong>, {fmtFechaHora(h.fecha)}:{' '}
+              <strong>{etiquetaActor(h)}</strong>, {fmtFechaHora(h.fecha)}:{' '}
               {Object.entries(h.cambios || {}).map(([campo, { antes, despues }]) => (
                 <span key={campo} className="org__comp-block-historial-cambio">
                   {describeCambioFicha(campo, antes, despues, holdsets)}
@@ -4074,7 +5524,8 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
         )}
       </div>
       <div className="org__add-row">
-        <label>Foto</label>
+        <label>Foto inicial</label>
+        <span className="org__hint">Esta es la que se verá primero cuando el bloke se publique, al apagar la compe.</span>
         {photoUrl && (
           <>
             <img src={photoUrl} alt={`Bloque #${block.number}`} className="org__comp-block-photo" />
@@ -4090,8 +5541,52 @@ function CompBlockFicha({ block, config, holdsets, holdsetsError, workers, block
             )}
           </>
         )}
-        <input type="file" accept="image/*" capture="environment" onChange={uploadPhoto} disabled={uploading || saving} />
+        <input type="file" accept="image/*" onChange={uploadPhoto} disabled={uploading || saving} />
         {uploading && <span className="org__hint">Subiendo...</span>}
+      </div>
+      {/* 29/11, punto 3: foto con la ruta marcada y vídeo — el público solo ve el número
+          mientras dura la compe; al apagarla, las dos se añaden a la galería del bloke (la
+          inicial de arriba sigue siendo la foto principal). */}
+      <div className="org__add-row">
+        <label>Foto con la ruta marcada</label>
+        {photoRutaUrl && (
+          <>
+            <img src={photoRutaUrl} alt={`Bloque #${block.number} — ruta`} className="org__comp-block-photo" />
+            {confirmandoQuitarRuta ? (
+              <span className="org__hint">
+                ¿Seguro? Se borra también de Medios.{' '}
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={removePhotoRuta} disabled={uploadingRuta || saving}>Sí, quitar</button>
+                {' '}
+                <button type="button" className="org__link-btn" onClick={() => setConfirmandoQuitarRuta(false)} disabled={uploadingRuta || saving}>Cancelar</button>
+              </span>
+            ) : (
+              <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => setConfirmandoQuitarRuta(true)} disabled={uploadingRuta || saving}>✕ Quitar foto</button>
+            )}
+          </>
+        )}
+        <input type="file" accept="image/*" onChange={uploadPhotoRuta} disabled={uploadingRuta || saving} />
+        {uploadingRuta && <span className="org__hint">Subiendo...</span>}
+      </div>
+      <div className="org__add-row">
+        <label>Vídeo</label>
+        {maxUploadMb && <span className="org__hint">Máx. {maxUploadMb} MB (límite de este servidor)</span>}
+        {videoUrl && (
+          <>
+            <video src={videoUrl} controls className="org__comp-block-photo" />
+            {confirmandoQuitarVideo ? (
+              <span className="org__hint">
+                ¿Seguro? Se borra también de Medios.{' '}
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={removeVideo} disabled={uploadingVideo || saving}>Sí, quitar</button>
+                {' '}
+                <button type="button" className="org__link-btn" onClick={() => setConfirmandoQuitarVideo(false)} disabled={uploadingVideo || saving}>Cancelar</button>
+              </span>
+            ) : (
+              <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => setConfirmandoQuitarVideo(true)} disabled={uploadingVideo || saving}>✕ Quitar vídeo</button>
+            )}
+          </>
+        )}
+        <input type="file" accept="video/*" onChange={uploadVideo} disabled={uploadingVideo || saving} />
+        {uploadingVideo && <span className="org__hint">Subiendo...</span>}
       </div>
       <label className="org__add-row org__add-row--check">
         <input type="checkbox" checked={tested} onChange={e => setTested(e.target.checked)} />

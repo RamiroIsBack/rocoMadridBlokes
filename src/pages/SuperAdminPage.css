@@ -960,6 +960,12 @@ details[open] .sa-collapsible__arrow {
 
 /* ── Nóminas: fichas ── */
 .sa-pay-print { margin-right: 8px; }
+.sa-pay-print--main { background: var(--color-accent); border-color: var(--color-accent); color: #1d1d1b; font-weight: 800; box-shadow: 0 2px 8px rgba(208, 156, 1, 0.35); }
+.sa-pay-print--main:hover { background: var(--color-accent-hover, var(--color-accent)); color: #1d1d1b; }
+.sa-pedido { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sa-pedido > li > ul { margin: 2px 0 0 26px; padding: 0; list-style: none; font-size: 0.85rem; }
+.sa-pedido label, .sa-pedido__rect { cursor: pointer; }
+.sa-pedido__rect { display: block; margin: 6px 0 10px; font-size: 0.9rem; }
 .sa-pay-people { margin-bottom: 20px; padding: 14px 16px; }
 .sa-pay-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .sa-pay-chip {
@@ -1438,6 +1444,8 @@ details[open] .sa-collapsible__arrow {
 .gestoria__veredicto--mal { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-text-primary); }
 .gestoria__veredicto ul { margin: 6px 0 0 18px; padding: 0; }
 .nomina-edit { margin-left: 6px; padding: 2px 8px; }
+.nomina-add { margin-left: 12px; font-size: 0.8rem; vertical-align: middle; }
+.nomina-nueva { margin: 8px 0 12px; }
 
 /* Nóminas › Configuración › Socios con nómina (23/11) */
 .sa-socios { margin: 0.75rem 0 1.25rem; padding: 0.75rem 1rem; border: 1px solid var(--color-border, rgba(255,255,255,0.12)); border-radius: 10px; }
@@ -1458,3 +1466,27 @@ details[open] .sa-collapsible__arrow {
 .bud-sticky-head thead th { position: sticky; top: 0; z-index: 2; background: var(--color-surface); box-shadow: inset 0 -1px 0 var(--color-border); }
 .bud-sticky-head thead th.bud-mx-name { left: 0; z-index: 3; }
 @media print { .bud-sticky-head { max-height: none; overflow: visible; } }
+/* Informe del mes por forma de cobro y pedido a la gestoría (25/11) */
+.pr-grupo { margin: 0 0 12px; break-inside: avoid; }
+.pr-subtitle { font-size: 10pt; font-weight: 700; margin: 10px 0 2px; }
+.pr-muted { color: var(--pr-muted); font-size: 8.5pt; margin: 0 0 4px; }
+.pr-warn, .pr-warn td { color: #b91c1c; font-weight: 700; }
+.pr-control td { vertical-align: top; }
+.pr-control__chk { width: 14pt; text-align: center; font-size: 11pt; }
+.pr-control--hecho td { color: var(--pr-muted); }
+.pr-control--hecho .pr-control__chk { color: #15803d; font-weight: 700; }
+.pr-muted-cell { color: var(--pr-muted); font-size: 8.5pt; }
+.pr-list { margin: 4px 0 0 16px; padding: 0; }
+.pr-list li { margin-bottom: 3px; }
+.pr-subtotal td { background: var(--pr-soft); font-size: 9pt; }
+.pr-vias { max-width: 70%; }
+.pr-table tr { break-inside: avoid; }
+.sa-pay-monthnav { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.sa-alta { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.sa-alta .sa-pay-file__input { max-width: 260px; }
+
+/* 30/11: Nóminas › 🏦 Pagos del banco */
+.banco__remesa { border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.banco__remesa p { margin: 4px 0; }
+.banco__hechos { margin-top: 10px; }
+.banco__hechos ul { margin: 6px 0 0 18px; padding: 0; }

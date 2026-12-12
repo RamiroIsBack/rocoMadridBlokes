@@ -319,10 +319,41 @@ add_action('template_redirect', function() {
     $app_dir = trailingslashit(ABSPATH) . $slug . '/';
     $app_url = trailingslashit(home_url($slug));
 
-    $css_files = glob($app_dir . 'assets/*.css');
-    $js_files  = glob($app_dir . 'assets/*.js');
-    $css_url   = $css_files ? $app_url . 'assets/' . basename($css_files[0]) : '';
-    $js_url    = $js_files  ? $app_url . 'assets/' . basename($js_files[0])  : '';
+    // 6/12 (URGENTE, caída en producción): antes se cogía "el primer .js/.css que encuentre
+    // glob() en assets/" — con varios chunks sueltos en la carpeta (ffmpeg-core, mp4-muxer, y
+    // hasta dos ficheros que empiezan por "index-") el orden de glob() no es fiable y podía
+    // servir un chunk que NO es la entrada real de la app. dist/index.html (la fuente de verdad
+    // de Vite) nunca llega al servidor — el propio workflow de despliegue lo borra a propósito,
+    // index.php hace esa función — así que no se puede leer ahí. En su lugar, vite.config.js
+    // genera dist/assets/entry.json en cada build (plugin emitEntryManifest) con los nombres
+    // reales {"js":"index-HASH.js","css":"index-HASH.css"}; ese fichero SÍ viaja al servidor
+    // porque es uno más de dist/assets/. Solo si entry.json faltara (build viejo sin ese
+    // plugin, o fallo de subida), se cae al glob() de antes por fecha de modificación, como
+    // red de seguridad, nunca como camino principal.
+    $css_url = '';
+    $js_url  = '';
+    $entry_json = @file_get_contents($app_dir . 'assets/entry.json');
+    $entry = $entry_json ? json_decode($entry_json, true) : null;
+    if (!empty($entry['js'])) {
+        $js_url = $app_url . 'assets/' . basename($entry['js']);
+    }
+    if (!empty($entry['css'])) {
+        $css_url = $app_url . 'assets/' . basename($entry['css']);
+    }
+    if (!$js_url) {
+        $js_files = glob($app_dir . 'assets/*.js');
+        if ($js_files) {
+            usort($js_files, function($a, $b) { return filemtime($b) - filemtime($a); });
+            $js_url = $app_url . 'assets/' . basename($js_files[0]);
+        }
+    }
+    if (!$css_url) {
+        $css_files = glob($app_dir . 'assets/*.css');
+        if ($css_files) {
+            usort($css_files, function($a, $b) { return filemtime($b) - filemtime($a); });
+            $css_url = $app_url . 'assets/' . basename($css_files[0]);
+        }
+    }
 
     header('Content-Type: text/html; charset=UTF-8');
     ?><!DOCTYPE html>
@@ -380,6 +411,12 @@ add_action('template_redirect', function() {
 add_filter('rest_prepare_blokes', function($response, $post, $request) {
     $data = $response->get_data();
     $data['bloke_colorPresa']       = get_post_meta($post->ID, 'bloke_colorPresa', true);
+    // 6/12 (Ramiro, "elegir destacado, incluso si es vídeo"): WordPress solo recuerda el
+    // featured_media nativo si es una IMAGEN (set_post_thumbnail descarta un vídeo en
+    // silencio) — este post meta guarda la portada elegida a mano SEA LO QUE SEA, para que el
+    // frontend (useWordPressPosts.js) sepa qué archivo de la galería poner primero aunque sea
+    // un vídeo. Ver blokes_create_with_acf/blokes_update_acf más abajo.
+    $data['bloke_featured_id']      = (int) get_post_meta($post->ID, 'bloke_featured_id', true) ?: null;
     $data['bloke_completion_count'] = (int) get_post_meta($post->ID, '_bloke_completion_count', true);
     $fa = get_post_meta($post->ID, '_bloke_first_ascent', true);
     $data['bloke_first_ascent']     = is_array($fa) ? $fa : null;
@@ -523,6 +560,801 @@ add_filter('allowed_redirect_hosts', function($hosts) {
 });
 
 // ============================================================
+//  "Continuar con Google" — fase 1: verificación del ID token + botón en
+//  wp-login.php. Mi cuenta/checkout de WooCommerce y el botón en /blokes
+//  quedan para la fase 2 (NOTAS_PARA_CODE_pestanas_grupos.md).
+//
+//  Solo necesita GOOGLE_CLIENT_ID en wp-config.php (constante, nunca en el
+//  repo) — NO hace falta un client secret: solo verificamos el ID token que
+//  manda el botón de Google, no intercambiamos ningún código. Mientras la
+//  constante no esté definida, el botón no se pinta y el endpoint rechaza.
+//
+//  Verificación local (sin vendor/, igual que el JWT a mano de
+//  blokes_sync_grupos_access_token más abajo): se descarga el JWKS público
+//  de Google (cacheado 1h), se reconstruye la clave RSA a partir de n/e
+//  (ASN.1 DER a mano) y se comprueba la firma con openssl_verify. Así no
+//  dependemos de llamar a Google en cada login.
+//
+//  Emparejamiento (orden pedido por Ramiro):
+//   1) meta _blokes_google_sub = sub del token → entra.
+//   2) si no, user_email EXACTO igual al email verificado de Google → entra
+//      y guarda _blokes_google_sub (primera vez).
+//   3) si no, no se crea usuario — error "cuenta_no_encontrada".
+//  Una cuenta con permisos de administración (manage_options) NUNCA entra
+//  por el camino 2) — hay que vincular Google a mano desde Mi cuenta antes
+//  (evita que alguien tome una cuenta de admin solo por controlar ese
+//  email en Google). Por el camino 1) sí entra siempre: ya se vinculó a
+//  mano una vez.
+// ============================================================
+
+// El sitio principal (blog 1) está en revisión del Kit Digital y tiene que seguir
+// funcionando EXACTAMENTE igual hasta que lo revisen — nada de Google ni del rediseño puede
+// verse ahí (Ramiro, 27/11 17:xx). Todo lo nuevo de login va solo en el club (blog 3, el
+// mismo que usa switch_to_blog(3) en server-index.php).
+if (!defined('BLOKES_CLUB_BLOG_ID')) {
+    define('BLOKES_CLUB_BLOG_ID', 3);
+}
+function blokes_es_blog_club() {
+    return (int) get_current_blog_id() === BLOKES_CLUB_BLOG_ID;
+}
+
+function blokes_google_base64url_decode($data) {
+    $resto = strlen($data) % 4;
+    if ($resto) {
+        $data .= str_repeat('=', 4 - $resto);
+    }
+    return base64_decode(strtr($data, '-_', '+/'));
+}
+
+function blokes_google_asn1_longitud($len) {
+    if ($len <= 0x7f) return chr($len);
+    $tmp = ltrim(pack('N', $len), "\x00");
+    return pack('Ca*', 0x80 | strlen($tmp), $tmp);
+}
+
+function blokes_google_asn1_entero($bin) {
+    if (strlen($bin) === 0 || ord($bin[0]) > 0x7f) {
+        $bin = "\x00" . $bin;
+    }
+    return "\x02" . blokes_google_asn1_longitud(strlen($bin)) . $bin;
+}
+
+// Reconstruye la clave pública RSA (PEM) a partir del "n"/"e" del JWKS de
+// Google — sin vendor/, igual que el resto del plugin. DER estándar
+// (RSAPublicKey dentro de SubjectPublicKeyInfo), el mismo que usan las
+// librerías JWT habituales.
+function blokes_google_jwk_a_pem($n_b64url, $e_b64url) {
+    $modulo    = blokes_google_asn1_entero(blokes_google_base64url_decode($n_b64url));
+    $exponente = blokes_google_asn1_entero(blokes_google_base64url_decode($e_b64url));
+    $rsa_pub   = "\x30" . blokes_google_asn1_longitud(strlen($modulo . $exponente)) . $modulo . $exponente;
+    $alg_id    = "\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00"; // rsaEncryption
+    $bitstring = "\x00" . $rsa_pub; // 1 byte de "bits sin usar" = 0
+    $bitstring = "\x03" . blokes_google_asn1_longitud(strlen($bitstring)) . $bitstring;
+    $spki      = "\x30" . blokes_google_asn1_longitud(strlen($alg_id . $bitstring)) . $alg_id . $bitstring;
+    return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($spki), 64, "\n") . "-----END PUBLIC KEY-----\n";
+}
+
+function blokes_google_jwks($forzar = false) {
+    if (!$forzar) {
+        $cache = get_transient('blokes_google_jwks');
+        if ($cache) return $cache;
+    }
+    $res = wp_remote_get('https://www.googleapis.com/oauth2/v3/certs', array('timeout' => 15));
+    if (is_wp_error($res)) return $res;
+    $body = json_decode(wp_remote_retrieve_body($res), true);
+    if (wp_remote_retrieve_response_code($res) >= 300 || empty($body['keys']) || !is_array($body['keys'])) {
+        return new WP_Error('jwks_error', 'No se pudieron obtener las claves públicas de Google.');
+    }
+    set_transient('blokes_google_jwks', $body['keys'], HOUR_IN_SECONDS);
+    return $body['keys'];
+}
+
+// Verifica un ID token de Google Identity Services: firma RS256 contra el
+// JWKS público, y las claims aud/iss/exp/email_verified. Devuelve las
+// claims (array) o un WP_Error — nunca confía en nada del token sin pasar
+// por aquí primero.
+function blokes_google_verify_id_token($id_token) {
+    if (!defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) {
+        return new WP_Error('sin_configurar', 'Falta definir GOOGLE_CLIENT_ID en wp-config.php.');
+    }
+    $partes = explode('.', (string) $id_token);
+    if (count($partes) !== 3) {
+        return new WP_Error('token_invalido', 'El token de Google no tiene el formato esperado.');
+    }
+    list($header_b64, $claims_b64, $firma_b64) = $partes;
+    $header = json_decode(blokes_google_base64url_decode($header_b64), true);
+    $claims = json_decode(blokes_google_base64url_decode($claims_b64), true);
+    $firma  = blokes_google_base64url_decode($firma_b64);
+    if (!is_array($header) || !is_array($claims) || empty($header['kid']) || ($header['alg'] ?? '') !== 'RS256') {
+        return new WP_Error('token_invalido', 'El token de Google no se pudo decodificar.');
+    }
+
+    $jwks  = blokes_google_jwks();
+    if (is_wp_error($jwks)) return $jwks;
+    $clave = null;
+    foreach ($jwks as $k) {
+        if (($k['kid'] ?? null) === $header['kid']) { $clave = $k; break; }
+    }
+    if (!$clave) {
+        // La clave puede haber rotado justo ahora — una sola vez, sin cache.
+        $jwks = blokes_google_jwks(true);
+        if (is_wp_error($jwks)) return $jwks;
+        foreach ($jwks as $k) {
+            if (($k['kid'] ?? null) === $header['kid']) { $clave = $k; break; }
+        }
+    }
+    if (!$clave || ($clave['kty'] ?? '') !== 'RSA' || empty($clave['n']) || empty($clave['e'])) {
+        return new WP_Error('clave_no_encontrada', 'No se encontró la clave pública de Google para este token.');
+    }
+
+    $pem = blokes_google_jwk_a_pem($clave['n'], $clave['e']);
+    if (openssl_verify($header_b64 . '.' . $claims_b64, $firma, $pem, OPENSSL_ALGO_SHA256) !== 1) {
+        return new WP_Error('firma_invalida', 'La firma del token de Google no es válida.');
+    }
+
+    $ahora = time();
+    if (empty($claims['exp']) || $claims['exp'] < $ahora) {
+        return new WP_Error('token_expirado', 'El token de Google ha caducado, vuelve a intentarlo.');
+    }
+    if (empty($claims['aud']) || $claims['aud'] !== GOOGLE_CLIENT_ID) {
+        return new WP_Error('aud_invalido', 'Este token de Google no es para esta aplicación.');
+    }
+    if (empty($claims['iss']) || !in_array($claims['iss'], array('accounts.google.com', 'https://accounts.google.com'), true)) {
+        return new WP_Error('iss_invalido', 'El emisor del token de Google no es válido.');
+    }
+    if (empty($claims['email']) || empty($claims['email_verified'])) {
+        return new WP_Error('email_no_verificado', 'Tu cuenta de Google no tiene el email verificado.');
+    }
+    return $claims;
+}
+
+function blokes_google_login_redirect_seguro($redirect_to) {
+    $redirect_to = is_string($redirect_to) ? $redirect_to : '';
+    if ($redirect_to === '') return home_url('/');
+    // Por si llega con entidades HTML (&amp; en vez de &, de un escape de
+    // más en algún sitio que lo generó) — decodificar antes de validar,
+    // nunca al revés (cowork, 28/11).
+    $redirect_to = html_entity_decode($redirect_to, ENT_QUOTES);
+    $validado = wp_validate_redirect($redirect_to, home_url('/'));
+    return $validado ? $validado : home_url('/');
+}
+
+// Gmail trata "nombre.apellido+loquesea@gmail.com" y "nombreapellido@googlemail.com" como el
+// mismo buzón — si no normalizamos así, el mismo alumno con el email escrito distinto en WP
+// y en su cuenta de Google no encontraría su cuenta (Ramiro, 27/11).
+function blokes_google_normalizar_email($email) {
+    $email = strtolower(trim((string) $email));
+    if (strpos($email, '@') === false) return $email;
+    list($local, $dominio) = explode('@', $email, 2);
+    if ($dominio === 'gmail.com' || $dominio === 'googlemail.com') {
+        $local   = explode('+', $local, 2)[0];
+        $local   = str_replace('.', '', $local);
+        $dominio = 'gmail.com';
+    }
+    return $local . '@' . $dominio;
+}
+
+// Todas las cuentas de la red cuyo user_email o billing_email (WooCommerce, pedidos/subs
+// viejas enlazadas solo por ahí) normalizan igual que $email_normalizado. Es un recorrido de
+// toda la tabla porque la normalización (puntos/+) no se puede indexar — la red tiene unos
+// pocos miles de usuarios, así que es barato y solo pasa una vez por login con Google.
+function blokes_google_cuentas_por_email_normalizado($email_normalizado) {
+    global $wpdb;
+    $candidatos = array();
+
+    $todos_users = $wpdb->get_results("SELECT ID, user_email FROM {$wpdb->users}");
+    foreach ($todos_users as $u) {
+        if ($u->user_email && blokes_google_normalizar_email($u->user_email) === $email_normalizado) {
+            $candidatos[(int) $u->ID]['via_user_email'] = true;
+        }
+    }
+
+    $todos_billing = $wpdb->get_results($wpdb->prepare(
+        "SELECT user_id, meta_value FROM {$wpdb->usermeta} WHERE meta_key = %s",
+        'billing_email'
+    ));
+    foreach ($todos_billing as $m) {
+        if ($m->meta_value && blokes_google_normalizar_email($m->meta_value) === $email_normalizado) {
+            $candidatos[(int) $m->user_id]['via_billing_email'] = true;
+        }
+    }
+
+    return $candidatos;
+}
+
+function blokes_google_login_endpoint($request) {
+    $credential = $request->get_param('credential');
+    if (!$credential) {
+        return new WP_Error('sin_credential', 'Falta el token de Google.', array('status' => 400));
+    }
+    $claims = blokes_google_verify_id_token($credential);
+    if (is_wp_error($claims)) {
+        error_log('[blokes-google-login] token rechazado (' . $claims->get_error_code() . '): ' . $claims->get_error_message());
+        return new WP_Error('google_no_valido', 'No se pudo verificar tu cuenta de Google. Vuelve a intentarlo.', array('status' => 401));
+    }
+
+    $sub   = sanitize_text_field($claims['sub']);
+    $email = sanitize_email($claims['email']);
+
+    $por_sub = get_users(array('meta_key' => '_blokes_google_sub', 'meta_value' => $sub, 'number' => 1));
+    $user    = $por_sub ? $por_sub[0] : false;
+
+    if (!$user) {
+        $email_normalizado = blokes_google_normalizar_email($email);
+        $candidatos = blokes_google_cuentas_por_email_normalizado($email_normalizado);
+        $ids        = array_keys($candidatos);
+
+        if (count($ids) > 1) {
+            error_log('[blokes-google-login] varias cuentas para ' . $email . ' (normalizado ' . $email_normalizado . '): usuarios ' . implode(',', $ids) . ' — no se entra en ninguna.');
+            return new WP_Error('varias_cuentas', 'Tienes varias cuentas con este email. Pide a recepción que las unan antes de entrar con Google.', array('status' => 409));
+        }
+
+        if (count($ids) === 1) {
+            $candidato = get_user_by('id', $ids[0]);
+            if ($candidato && !empty($candidatos[$ids[0]]['via_user_email'])) {
+                // Email real de la cuenta (no solo de facturación) — se puede confiar y entrar
+                // en ESA misma cuenta, conservando todo su historial (pedidos, subs, progreso).
+                if (user_can($candidato, 'manage_options')) {
+                    error_log('[blokes-google-login] bloqueado: ' . $email . ' tiene permisos de administración y todavía no vinculó Google a mano.');
+                    return new WP_Error('admin_sin_vincular', 'Esta cuenta tiene permisos de administración. Entra con tu usuario y contraseña, y vincula Google desde Mi cuenta.', array('status' => 403));
+                }
+                $user = $candidato;
+                update_user_meta($user->ID, '_blokes_google_sub', $sub);
+            } elseif ($candidato) {
+                // Solo coincide por billing_email (sub/pedido viejo enlazado solo así) — no es
+                // prueba suficiente de que esa cuenta es la suya: avisar, nunca entrar sola.
+                error_log('[blokes-google-login] ' . $email . ' solo coincide con billing_email de la cuenta ' . $candidato->ID . ' (' . $candidato->user_login . ') — no se entra automáticamente, revisar a mano.');
+                return new WP_Error('solo_billing_email', 'Encontramos una suscripción antigua con este email, pero no tu cuenta. Pide a recepción que lo revise, o entra con tu usuario y contraseña.', array('status' => 404));
+            }
+        }
+    }
+
+    if (!$user) {
+        // 1/12 (Ramiro: "si no tienen cuenta creada ya, les da error al crear un usuario nuevo
+        // con Google") — hasta ahora esto solo servía para ENTRAR o VINCULAR una cuenta YA
+        // existente (fase 1: "nunca se crea nada solo"); quien no tenía cuenta se quedaba aquí
+        // con un error, en los 3 sitios donde sale el botón (login, Mi cuenta, checkout). Ahora,
+        // si de verdad no hay ninguna cuenta (ni por _blokes_google_sub, ni por email, ni
+        // ambigüedad de varias) se crea una cuenta normal de cliente con wc_create_new_customer
+        // (mismo camino que cualquier alta manual en este fichero, ver blokes_rm_crear_nino) —
+        // así sale con rol customer, el hook user_register del tema la añade al principal solo,
+        // y WooCommerce manda su email de bienvenida de siempre (nunca envuelto en
+        // blokes_gestion_sin_emails, que es justo para lo contrario). Nombre y email ya
+        // verificados por Google (email_verified lo exige blokes_google_verify_id_token antes
+        // de llegar aquí) — nunca hace falta contraseña, se entra directo.
+        if (!function_exists('wc_create_new_customer')) {
+            return new WP_Error('class_not_found', 'WooCommerce no disponible.', array('status' => 503));
+        }
+        $nombre_pila = sanitize_text_field($claims['given_name'] ?? '');
+        $apellidos   = sanitize_text_field($claims['family_name'] ?? '');
+        $nuevo_id = wc_create_new_customer($email, '', '', array('first_name' => $nombre_pila, 'last_name' => $apellidos));
+        if (is_wp_error($nuevo_id)) {
+            error_log('[blokes-google-login] no se pudo crear cuenta nueva para ' . $email . ': ' . $nuevo_id->get_error_message());
+            return new WP_Error('no_se_pudo_crear', 'No se pudo crear tu cuenta. Prueba a registrarte con tu email y contraseña.', array('status' => 500));
+        }
+        $user = get_user_by('id', $nuevo_id);
+        update_user_meta($user->ID, '_blokes_google_sub', $sub);
+        // Punto 3: también en facturación, con los mismos datos (mismo patrón que el resto de
+        // altas manuales de este fichero — ver el bloque de "billing_first_name" en el alta de
+        // Grupos).
+        update_user_meta($user->ID, 'billing_first_name', $nombre_pila);
+        update_user_meta($user->ID, 'billing_last_name', $apellidos);
+        update_user_meta($user->ID, 'billing_email', $email);
+        // Punto 1: fecha de aceptación del aviso legal que sale debajo del botón — al usar
+        // Google para una cuenta nueva, aceptar es parte del mismo gesto (sin pantalla aparte,
+        // como pidió Ramiro: "lo más fácil posible").
+        update_user_meta($user->ID, '_rm_terminos_aceptados_en', current_time('mysql'));
+        update_user_meta($user->ID, '_rm_terminos_aceptados_via', 'google');
+        // Multisite: wc_create_new_customer() → wp_insert_user() crea la cuenta a nivel de RED,
+        // pero no la hace miembro de ESTE sitio (club) por sí solo — sin esto, podría entrar pero
+        // sin "pertenecer" al club donde está el checkout/Mi cuenta (comprobado que esto se
+        // llama siempre desde el sitio del club, ver blokes_es_blog_club() en los 3 sitios donde
+        // sale el botón).
+        if (is_multisite() && !is_user_member_of_blog($user->ID, get_current_blog_id())) {
+            add_user_to_blog(get_current_blog_id(), $user->ID, 'customer');
+        }
+        error_log('[blokes-google-login] cuenta nueva creada para ' . $email . ' (' . $user->user_login . ')');
+        // Punto 2: ¿coincide con otra cuenta ya existente (mismo nombre y apellidos)? Se marca
+        // para que Eva lo revise en Grupos — nunca se fusiona sola.
+        blokes_google_marcar_posible_duplicado($user->ID, $nombre_pila, $apellidos);
+    }
+
+    wp_set_current_user($user->ID, $user->user_login);
+    wp_set_auth_cookie($user->ID, true);
+    do_action('wp_login', $user->user_login, $user);
+    update_user_meta($user->ID, '_blokes_google_last_login', current_time('mysql'));
+    error_log('[blokes-google-login] login correcto: ' . $user->user_login . ' (' . $email . ')');
+
+    return rest_ensure_response(array(
+        'success'      => true,
+        'redirect_to'  => blokes_google_login_redirect_seguro($request->get_param('redirect_to')),
+    ));
+}
+
+// 1/12 (Ramiro, punto 2): al crear una cuenta nueva por Google, ¿coincide (mismo nombre y
+// apellidos tal cual) con otra cuenta YA existente? Google no da teléfono en el perfil básico,
+// así que de momento solo se puede comparar por nombre en el momento de crear la cuenta — el
+// teléfono de facturación se compara en la pantalla de revisión si esa persona llega a tener uno
+// más adelante (ver blokes_google_cuentas_repetidas_listar). Nunca fusiona sola: solo marca.
+function blokes_google_marcar_posible_duplicado($nuevo_uid, $nombre_pila, $apellidos) {
+    if ($nombre_pila === '' || $apellidos === '') return;
+    $otros = get_users(array(
+        'exclude' => array($nuevo_uid),
+        'meta_query' => array(
+            'relation' => 'AND',
+            array('key' => 'first_name', 'value' => $nombre_pila, 'compare' => '='),
+            array('key' => 'last_name', 'value' => $apellidos, 'compare' => '='),
+        ),
+        'number' => 1,
+    ));
+    if ($otros) {
+        update_user_meta($nuevo_uid, '_rm_posible_duplicado_de', intval($otros[0]->ID));
+        error_log('[blokes-google-login] posible duplicado: cuenta nueva ' . $nuevo_uid . ' ↔ ' . intval($otros[0]->ID) . ' (mismo nombre y apellidos) — marcado para revisar en Grupos.');
+    }
+}
+
+// GET /superadmin/v1/gestion/cuentas-repetidas-google — Grupos (Eva): cuentas nuevas creadas por
+// Google que coinciden con otra ya existente, pendientes de revisar. Solo lectura.
+function blokes_google_cuentas_repetidas_listar($request) {
+    $marcadas = get_users(array('meta_key' => '_rm_posible_duplicado_de', 'meta_compare' => 'EXISTS'));
+    $out = array();
+    foreach ($marcadas as $nuevo) {
+        $existente_id = intval(get_user_meta($nuevo->ID, '_rm_posible_duplicado_de', true));
+        $existente = $existente_id ? get_user_by('id', $existente_id) : null;
+        if (!$existente) { delete_user_meta($nuevo->ID, '_rm_posible_duplicado_de'); continue; }
+        $out[] = array(
+            'nuevoUid' => intval($nuevo->ID),
+            'nuevoNombre' => trim($nuevo->first_name . ' ' . $nuevo->last_name) ?: $nuevo->display_name,
+            'nuevoEmail' => $nuevo->user_email,
+            'existenteUid' => intval($existente->ID),
+            'existenteNombre' => trim($existente->first_name . ' ' . $existente->last_name) ?: $existente->display_name,
+            'existenteEmail' => $existente->user_email,
+            'existenteTelefono' => (string) get_user_meta($existente->ID, 'billing_phone', true),
+        );
+    }
+    return rest_ensure_response(array('success' => true, 'data' => $out));
+}
+
+// POST /superadmin/v1/gestion/cuentas-repetidas-google/fusionar — Eva confirma. Nunca borra la
+// cuenta nueva (puede tener ya algo, p. ej. estrellas o tops de la compe) — mueve el enlace de
+// Google ({$sub}) a la cuenta de verdad, para que la próxima vez entre directo en esa, y quita
+// la marca. Simular primero, como el resto de Grupos.
+function blokes_google_cuentas_repetidas_fusionar($request) {
+    $nuevo_uid = intval($request->get_param('nuevoUid'));
+    $existente_uid = intval($request->get_param('existenteUid'));
+    $simular = (bool) $request->get_param('simular');
+    $nuevo = get_user_by('id', $nuevo_uid);
+    $existente = get_user_by('id', $existente_uid);
+    if (!$nuevo || !$existente) return new WP_Error('not_found', 'Alguna de las dos cuentas no existe.', array('status' => 404));
+    if (intval(get_user_meta($nuevo_uid, '_rm_posible_duplicado_de', true)) !== $existente_uid) {
+        return new WP_Error('no_marcada', 'Esto ya no está marcado como posible duplicado (puede que alguien ya lo revisara).', array('status' => 409));
+    }
+    $sub = get_user_meta($nuevo_uid, '_blokes_google_sub', true);
+    if ($simular) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'aviso' => "Se vinculará la cuenta de Google de \"{$nuevo->display_name}\" a \"{$existente->display_name}\" — a partir de ahora entrará ahí directo. La cuenta nueva no se borra.",
+        )));
+    }
+    if ($sub) {
+        update_user_meta($existente_uid, '_blokes_google_sub', $sub);
+        delete_user_meta($nuevo_uid, '_blokes_google_sub');
+    }
+    delete_user_meta($nuevo_uid, '_rm_posible_duplicado_de');
+    blokes_gestion_log(0, 'google_cuenta_repetida_fusionada', array('nuevoUid' => $nuevo_uid), array('existenteUid' => $existente_uid));
+    return rest_ensure_response(array('success' => true));
+}
+
+add_action('rest_api_init', function() {
+    register_rest_route('blokes/v1', '/google-login', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_google_login_endpoint',
+        'permission_callback' => '__return_true',
+        'args' => array(
+            'credential'   => array('required' => true),
+            'redirect_to'  => array('required' => false),
+        ),
+    ));
+});
+
+// ============================================================
+//  "Continuar con Google" — wp-login.php, Mi cuenta y login del
+//  checkout del club. Mismo flujo "callback" (JS) de la fase 1: el
+//  token llega por fetch a nuestro endpoint, nunca por una
+//  redirección de Google — así no hace falta ninguna "Authorized
+//  redirect URI" en Google Cloud, solo el origen JS
+//  (https://rocomadrid.com). GSI (accounts.google.com/gsi/client) se
+//  carga SOLO donde hace falta: wp-login del club, /club/mi-cuenta/
+//  sin sesión y el checkout del club sin sesión — nunca en el resto
+//  del sitio ni en el principal.
+// ============================================================
+
+// Logo del club a una tinta mostaza (manual corporativo), recortado al
+// contenido real del SVG oficial — para pintar sobre fondos oscuros
+// (login). No es el logo normal de la cabecera (ese sigue siendo
+// get_custom_logo()): es solo la versión para fondo oscuro del login.
+function blokes_google_logo_mostaza_svg() {
+    return <<<'SVG'
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="400 -23 4000 2747" version="1.2">
+<g id="surface1">
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3039.179688 673.109375 C 3039.179688 1030.070312 2749.804688 1319.441406 2392.84375 1319.441406 C 2035.882812 1319.441406 1746.511719 1030.070312 1746.511719 673.109375 C 1746.511719 316.148438 2035.882812 26.777344 2392.84375 26.777344 C 2749.804688 26.777344 3039.179688 316.148438 3039.179688 673.109375 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(100%,100%,100%);fill-opacity:1;" d="M 2696.488281 541.65625 C 2621.617188 502.371094 2520.195312 451.105469 2444.652344 413.429688 C 2442.484375 432.539062 2433.589844 449.605469 2420.390625 462.25 C 2495.46875 499.683594 2596.402344 550.699219 2670.671875 589.671875 C 2673.449219 570.703125 2682.84375 553.90625 2696.488281 541.65625 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(100%,100%,100%);fill-opacity:1;" d="M 2774.625 583.925781 C 2771.164062 581.933594 2767.324219 579.773438 2763.214844 577.484375 C 2750.078125 570.230469 2733.535156 574.941406 2726.21875 588.058594 C 2718.882812 601.214844 2723.597656 617.824219 2736.746094 625.15625 C 2740.601562 627.300781 2744.222656 629.347656 2747.488281 631.222656 C 2813.75 669.253906 2827.664062 728.707031 2827.664062 771.890625 C 2827.664062 857.316406 2765.832031 926.808594 2689.839844 926.808594 L 2164.589844 926.808594 L 2307.429688 740.914062 L 2380.558594 836.082031 C 2389.734375 848.015625 2406.859375 850.257812 2418.792969 841.085938 C 2421.203125 839.238281 2423.101562 837.003906 2424.695312 834.617188 L 2533.46875 693.070312 L 2536.578125 689.015625 L 2634.0625 815.882812 L 2568.304688 815.882812 L 2536.53125 774.507812 L 2502.140625 819.269531 L 2533.5 860.035156 C 2538.496094 866.34375 2546.203125 870.417969 2554.882812 870.417969 L 2689.398438 870.417969 C 2699.78125 870.417969 2709.265625 864.503906 2713.859375 855.199219 C 2718.449219 845.878906 2717.347656 834.757812 2711.023438 826.535156 L 2558.199219 627.65625 C 2553.042969 620.9375 2545.050781 617.003906 2536.578125 617.003906 C 2528.105469 617.003906 2520.117188 620.9375 2514.960938 627.65625 L 2402.074219 774.5625 L 2329.050781 679.550781 C 2323.890625 672.835938 2315.902344 668.894531 2307.429688 668.894531 C 2298.96875 668.894531 2290.96875 672.835938 2285.808594 679.550781 L 2088.796875 935.933594 C 2079.625 947.886719 2081.964844 964.863281 2093.804688 974.171875 C 2101.285156 980.046875 2112.132812 981.339844 2136.308594 981.339844 L 2689.839844 981.339844 C 2795.902344 981.339844 2882.195312 887.375 2882.195312 771.890625 C 2882.195312 690.480469 2843.996094 623.734375 2774.625 583.925781 M 2307.429688 565.871094 L 2028.207031 929.261719 C 2022.839844 936.242188 2014.75 939.910156 2006.570312 939.910156 C 2000.953125 939.910156 1995.316406 938.136719 1990.464844 934.585938 C 1990.367188 934.527344 1990.261719 934.507812 1990.164062 934.4375 C 1950.628906 904.648438 1903.492188 847.625 1903.492188 745.09375 C 1903.492188 683.425781 1937.78125 593.132812 1995.203125 503.546875 C 2048.960938 419.703125 2114.945312 330.246094 2218.039062 330.246094 C 2256.066406 330.246094 2294.390625 340.636719 2346.179688 364.992188 C 2352.417969 367.925781 2363.167969 373.140625 2377.257812 380.050781 C 2390.503906 386.792969 2395.945312 402.933594 2389.382812 416.328125 C 2384.648438 425.988281 2374.957031 431.605469 2364.878906 431.605469 C 2360.847656 431.605469 2356.761719 430.710938 2352.898438 428.816406 C 2352.898438 428.820312 2352.894531 428.820312 2352.894531 428.828125 C 2339.367188 422.195312 2329.027344 417.1875 2322.972656 414.339844 C 2278.910156 393.617188 2247.53125 384.777344 2218.039062 384.777344 C 2150.054688 384.777344 2098.144531 444.027344 2041.109375 532.984375 C 1989.863281 612.925781 1958.023438 694.203125 1958.023438 745.09375 C 1958.023438 797.5625 1973.46875 841.109375 2002.882812 872.707031 L 2285.808594 504.507812 C 2290.96875 497.789062 2298.96875 493.855469 2307.429688 493.855469 C 2315.902344 493.855469 2323.890625 497.789062 2329.050781 504.507812 L 2436.503906 644.332031 L 2402.117188 689.089844 Z M 2307.429688 565.871094 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 552.863281 1618.863281 L 552.863281 1840.863281 L 610.863281 1840.863281 C 628.863281 1840.863281 643.191406 1838.363281 653.863281 1833.363281 C 664.519531 1828.363281 672.863281 1821.207031 678.863281 1811.863281 C 684.191406 1802.535156 687.863281 1791.035156 689.863281 1777.363281 C 691.863281 1763.707031 692.863281 1747.863281 692.863281 1729.863281 C 692.863281 1711.863281 691.863281 1696.035156 689.863281 1682.363281 C 687.863281 1668.707031 683.863281 1656.863281 677.863281 1646.863281 C 665.191406 1628.207031 641.191406 1618.863281 605.863281 1618.863281 Z M 450.863281 2234.863281 L 450.863281 1522.863281 L 614.863281 1522.863281 C 734.863281 1522.863281 794.863281 1592.535156 794.863281 1731.863281 C 794.863281 1773.863281 788.363281 1809.535156 775.363281 1838.863281 C 762.363281 1868.207031 739.519531 1891.863281 706.863281 1909.863281 L 816.863281 2234.863281 L 708.863281 2234.863281 L 613.863281 1930.863281 L 552.863281 1930.863281 L 552.863281 2234.863281 Z M 450.863281 2234.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 957.859375 2066.863281 C 957.859375 2091.535156 964.6875 2109.707031 978.359375 2121.363281 C 992.015625 2133.035156 1008.1875 2138.863281 1026.859375 2138.863281 C 1045.515625 2138.863281 1061.6875 2133.035156 1075.359375 2121.363281 C 1089.015625 2109.707031 1095.859375 2091.535156 1095.859375 2066.863281 L 1095.859375 1690.863281 C 1095.859375 1666.207031 1089.015625 1648.035156 1075.359375 1636.363281 C 1061.6875 1624.707031 1045.515625 1618.863281 1026.859375 1618.863281 C 1008.1875 1618.863281 992.015625 1624.707031 978.359375 1636.363281 C 964.6875 1648.035156 957.859375 1666.207031 957.859375 1690.863281 Z M 855.859375 1690.863281 C 855.859375 1662.207031 860.859375 1636.863281 870.859375 1614.863281 C 880.859375 1592.863281 894.1875 1574.535156 910.859375 1559.863281 C 926.859375 1545.863281 945.015625 1535.207031 965.359375 1527.863281 C 985.6875 1520.535156 1006.1875 1516.863281 1026.859375 1516.863281 C 1047.515625 1516.863281 1068.015625 1520.535156 1088.359375 1527.863281 C 1108.6875 1535.207031 1127.1875 1545.863281 1143.859375 1559.863281 C 1159.859375 1574.535156 1172.859375 1592.863281 1182.859375 1614.863281 C 1192.859375 1636.863281 1197.859375 1662.207031 1197.859375 1690.863281 L 1197.859375 2066.863281 C 1197.859375 2096.863281 1192.859375 2122.535156 1182.859375 2143.863281 C 1172.859375 2165.207031 1159.859375 2182.863281 1143.859375 2196.863281 C 1127.1875 2211.535156 1108.6875 2222.535156 1088.359375 2229.863281 C 1068.015625 2237.191406 1047.515625 2240.863281 1026.859375 2240.863281 C 1006.1875 2240.863281 985.6875 2237.191406 965.359375 2229.863281 C 945.015625 2222.535156 926.859375 2211.535156 910.859375 2196.863281 C 894.1875 2182.863281 880.859375 2165.207031 870.859375 2143.863281 C 860.859375 2122.535156 855.859375 2096.863281 855.859375 2066.863281 Z M 855.859375 1690.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1596.855469 2031.863281 L 1596.855469 2075.863281 C 1596.855469 2097.863281 1592.683594 2118.707031 1584.355469 2138.363281 C 1576.011719 2158.035156 1564.511719 2175.535156 1549.855469 2190.863281 C 1535.183594 2206.207031 1518.011719 2218.363281 1498.355469 2227.363281 C 1478.683594 2236.363281 1457.511719 2240.863281 1434.855469 2240.863281 C 1415.511719 2240.863281 1395.855469 2238.191406 1375.855469 2232.863281 C 1355.855469 2227.535156 1337.855469 2218.207031 1321.855469 2204.863281 C 1305.855469 2191.535156 1292.683594 2174.363281 1282.355469 2153.363281 C 1272.011719 2132.363281 1266.855469 2105.535156 1266.855469 2072.863281 L 1266.855469 1680.863281 C 1266.855469 1657.535156 1270.855469 1635.863281 1278.855469 1615.863281 C 1286.855469 1595.863281 1298.183594 1578.535156 1312.855469 1563.863281 C 1327.511719 1549.207031 1345.011719 1537.707031 1365.355469 1529.363281 C 1385.683594 1521.035156 1408.183594 1516.863281 1432.855469 1516.863281 C 1480.855469 1516.863281 1519.855469 1532.535156 1549.855469 1563.863281 C 1564.511719 1579.207031 1576.011719 1597.363281 1584.355469 1618.363281 C 1592.683594 1639.363281 1596.855469 1662.207031 1596.855469 1686.863281 L 1596.855469 1726.863281 L 1494.855469 1726.863281 L 1494.855469 1692.863281 C 1494.855469 1672.863281 1489.183594 1655.535156 1477.855469 1640.863281 C 1466.511719 1626.207031 1451.183594 1618.863281 1431.855469 1618.863281 C 1406.511719 1618.863281 1389.683594 1626.707031 1381.355469 1642.363281 C 1373.011719 1658.035156 1368.855469 1677.863281 1368.855469 1701.863281 L 1368.855469 2065.863281 C 1368.855469 2086.535156 1373.355469 2103.863281 1382.355469 2117.863281 C 1391.355469 2131.863281 1407.511719 2138.863281 1430.855469 2138.863281 C 1437.511719 2138.863281 1444.683594 2137.707031 1452.355469 2135.363281 C 1460.011719 2133.035156 1467.183594 2129.207031 1473.855469 2123.863281 C 1479.855469 2118.535156 1484.855469 2111.207031 1488.855469 2101.863281 C 1492.855469 2092.535156 1494.855469 2080.863281 1494.855469 2066.863281 L 1494.855469 2031.863281 Z M 1596.855469 2031.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1760.851562 2066.863281 C 1760.851562 2091.535156 1767.679688 2109.707031 1781.351562 2121.363281 C 1795.007812 2133.035156 1811.179688 2138.863281 1829.851562 2138.863281 C 1848.507812 2138.863281 1864.679688 2133.035156 1878.351562 2121.363281 C 1892.007812 2109.707031 1898.851562 2091.535156 1898.851562 2066.863281 L 1898.851562 1690.863281 C 1898.851562 1666.207031 1892.007812 1648.035156 1878.351562 1636.363281 C 1864.679688 1624.707031 1848.507812 1618.863281 1829.851562 1618.863281 C 1811.179688 1618.863281 1795.007812 1624.707031 1781.351562 1636.363281 C 1767.679688 1648.035156 1760.851562 1666.207031 1760.851562 1690.863281 Z M 1658.851562 1690.863281 C 1658.851562 1662.207031 1663.851562 1636.863281 1673.851562 1614.863281 C 1683.851562 1592.863281 1697.179688 1574.535156 1713.851562 1559.863281 C 1729.851562 1545.863281 1748.007812 1535.207031 1768.351562 1527.863281 C 1788.679688 1520.535156 1809.179688 1516.863281 1829.851562 1516.863281 C 1850.507812 1516.863281 1871.007812 1520.535156 1891.351562 1527.863281 C 1911.679688 1535.207031 1930.179688 1545.863281 1946.851562 1559.863281 C 1962.851562 1574.535156 1975.851562 1592.863281 1985.851562 1614.863281 C 1995.851562 1636.863281 2000.851562 1662.207031 2000.851562 1690.863281 L 2000.851562 2066.863281 C 2000.851562 2096.863281 1995.851562 2122.535156 1985.851562 2143.863281 C 1975.851562 2165.207031 1962.851562 2182.863281 1946.851562 2196.863281 C 1930.179688 2211.535156 1911.679688 2222.535156 1891.351562 2229.863281 C 1871.007812 2237.191406 1850.507812 2240.863281 1829.851562 2240.863281 C 1809.179688 2240.863281 1788.679688 2237.191406 1768.351562 2229.863281 C 1748.007812 2222.535156 1729.851562 2211.535156 1713.851562 2196.863281 C 1697.179688 2182.863281 1683.851562 2165.207031 1673.851562 2143.863281 C 1663.851562 2122.535156 1658.851562 2096.863281 1658.851562 2066.863281 Z M 1658.851562 1690.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 2075.847656 2234.863281 L 2075.847656 1522.863281 L 2173.847656 1522.863281 L 2304.847656 1899.863281 L 2306.847656 1899.863281 L 2436.847656 1522.863281 L 2535.847656 1522.863281 L 2535.847656 2234.863281 L 2433.847656 2234.863281 L 2433.847656 1801.863281 L 2431.847656 1801.863281 L 2330.847656 2107.863281 L 2279.847656 2107.863281 L 2179.847656 1801.863281 L 2177.847656 1801.863281 L 2177.847656 2234.863281 Z M 2075.847656 2234.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 2822.847656 1985.863281 L 2772.847656 1727.863281 L 2770.847656 1727.863281 L 2720.847656 1985.863281 Z M 2570.847656 2234.863281 L 2729.847656 1522.863281 L 2814.847656 1522.863281 L 2973.847656 2234.863281 L 2871.847656 2234.863281 L 2841.847656 2081.863281 L 2702.847656 2081.863281 L 2672.847656 2234.863281 Z M 2570.847656 2234.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3110.84375 1618.863281 L 3110.84375 2138.863281 L 3157.84375 2138.863281 C 3186.5 2138.863281 3206.84375 2131.707031 3218.84375 2117.363281 C 3230.84375 2103.035156 3236.84375 2080.535156 3236.84375 2049.863281 L 3236.84375 1706.863281 C 3236.84375 1678.863281 3231.171875 1657.207031 3219.84375 1641.863281 C 3208.5 1626.535156 3187.84375 1618.863281 3157.84375 1618.863281 Z M 3008.84375 2234.863281 L 3008.84375 1522.863281 L 3159.84375 1522.863281 C 3218.5 1522.863281 3263 1538.863281 3293.34375 1570.863281 C 3323.671875 1602.863281 3338.84375 1648.207031 3338.84375 1706.863281 L 3338.84375 2039.863281 C 3338.84375 2106.535156 3322.671875 2155.707031 3290.34375 2187.363281 C 3258 2219.035156 3211.5 2234.863281 3150.84375 2234.863281 Z M 3008.84375 2234.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3521.839844 1618.863281 L 3521.839844 1840.863281 L 3579.839844 1840.863281 C 3597.839844 1840.863281 3612.167969 1838.363281 3622.839844 1833.363281 C 3633.496094 1828.363281 3641.839844 1821.207031 3647.839844 1811.863281 C 3653.167969 1802.535156 3656.839844 1791.035156 3658.839844 1777.363281 C 3660.839844 1763.707031 3661.839844 1747.863281 3661.839844 1729.863281 C 3661.839844 1711.863281 3660.839844 1696.035156 3658.839844 1682.363281 C 3656.839844 1668.707031 3652.839844 1656.863281 3646.839844 1646.863281 C 3634.167969 1628.207031 3610.167969 1618.863281 3574.839844 1618.863281 Z M 3419.839844 2234.863281 L 3419.839844 1522.863281 L 3583.839844 1522.863281 C 3703.839844 1522.863281 3763.839844 1592.535156 3763.839844 1731.863281 C 3763.839844 1773.863281 3757.339844 1809.535156 3744.339844 1838.863281 C 3731.339844 1868.207031 3708.496094 1891.863281 3675.839844 1909.863281 L 3785.839844 2234.863281 L 3677.839844 2234.863281 L 3582.839844 1930.863281 L 3521.839844 1930.863281 L 3521.839844 2234.863281 Z M 3419.839844 2234.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3833.835938 1522.863281 L 3935.835938 1522.863281 L 3935.835938 2234.863281 L 3833.835938 2234.863281 Z M 3833.835938 1522.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 4121.828125 1618.863281 L 4121.828125 2138.863281 L 4168.828125 2138.863281 C 4197.484375 2138.863281 4217.828125 2131.707031 4229.828125 2117.363281 C 4241.828125 2103.035156 4247.828125 2080.535156 4247.828125 2049.863281 L 4247.828125 1706.863281 C 4247.828125 1678.863281 4242.15625 1657.207031 4230.828125 1641.863281 C 4219.484375 1626.535156 4198.828125 1618.863281 4168.828125 1618.863281 Z M 4019.828125 2234.863281 L 4019.828125 1522.863281 L 4170.828125 1522.863281 C 4229.484375 1522.863281 4273.984375 1538.863281 4304.328125 1570.863281 C 4334.65625 1602.863281 4349.828125 1648.207031 4349.828125 1706.863281 L 4349.828125 2039.863281 C 4349.828125 2106.535156 4333.65625 2155.707031 4301.328125 2187.363281 C 4268.984375 2219.035156 4222.484375 2234.863281 4161.828125 2234.863281 Z M 4019.828125 2234.863281 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 941.046875 2654.976562 L 1026.320312 2654.976562 L 1026.320312 2669.828125 L 924.84375 2669.828125 L 924.84375 2510.527344 L 1023.621094 2510.527344 L 1023.621094 2525.375 L 941.046875 2525.375 L 941.046875 2579.601562 L 1018.21875 2579.601562 L 1018.21875 2594.453125 L 941.046875 2594.453125 Z M 941.046875 2654.976562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1155.917969 2536.851562 C 1148.867188 2526.5 1138.59375 2521.328125 1125.09375 2521.328125 C 1120.890625 2521.328125 1116.765625 2521.890625 1112.71875 2523.015625 C 1108.667969 2524.140625 1105.027344 2525.867188 1101.804688 2528.191406 C 1098.578125 2530.515625 1095.992188 2533.515625 1094.042969 2537.191406 C 1092.089844 2540.867188 1091.117188 2545.175781 1091.117188 2550.125 C 1091.117188 2557.328125 1093.140625 2562.917969 1097.191406 2566.890625 C 1101.242188 2570.867188 1106.265625 2574.128906 1112.265625 2576.675781 C 1118.265625 2579.230469 1124.828125 2581.515625 1131.953125 2583.539062 C 1139.078125 2585.566406 1145.640625 2588.265625 1151.640625 2591.640625 C 1157.640625 2595.015625 1162.667969 2599.480469 1166.71875 2605.027344 C 1170.765625 2610.578125 1172.792969 2618.15625 1172.792969 2627.75 C 1172.792969 2634.953125 1171.253906 2641.441406 1168.179688 2647.214844 C 1165.101562 2652.992188 1161.054688 2657.828125 1156.03125 2661.726562 C 1151.003906 2665.628906 1145.378906 2668.628906 1139.15625 2670.726562 C 1132.929688 2672.828125 1126.667969 2673.875 1120.367188 2673.875 C 1110.617188 2673.875 1101.355469 2672.039062 1092.578125 2668.363281 C 1083.804688 2664.691406 1076.339844 2658.65625 1070.191406 2650.25 L 1085.042969 2639.675781 C 1088.480469 2645.527344 1093.265625 2650.214844 1099.398438 2653.738281 C 1105.527344 2657.265625 1112.777344 2659.027344 1121.152344 2659.027344 C 1125.1875 2659.027344 1129.226562 2658.390625 1133.261719 2657.113281 C 1137.296875 2655.839844 1140.925781 2653.964844 1144.140625 2651.488281 C 1147.351562 2649.015625 1150.007812 2645.976562 1152.101562 2642.375 C 1154.195312 2638.777344 1155.242188 2634.652344 1155.242188 2630 C 1155.242188 2624.453125 1154.078125 2619.839844 1151.753906 2616.164062 C 1149.425781 2612.492188 1146.355469 2609.414062 1142.53125 2606.941406 C 1138.703125 2604.464844 1134.351562 2602.40625 1129.480469 2600.75 C 1124.601562 2599.105469 1119.578125 2597.453125 1114.40625 2595.800781 C 1109.230469 2594.152344 1104.203125 2592.28125 1099.328125 2590.175781 C 1094.453125 2588.078125 1090.105469 2585.417969 1086.28125 2582.191406 C 1082.453125 2578.964844 1079.378906 2574.914062 1077.054688 2570.039062 C 1074.726562 2565.167969 1073.566406 2559.054688 1073.566406 2551.703125 C 1073.566406 2544.050781 1075.03125 2537.378906 1077.953125 2531.675781 C 1080.878906 2525.980469 1084.777344 2521.253906 1089.65625 2517.5 C 1094.527344 2513.753906 1100.039062 2510.976562 1106.191406 2509.175781 C 1112.339844 2507.375 1118.640625 2506.476562 1125.09375 2506.476562 C 1134.09375 2506.476562 1142.265625 2507.90625 1149.617188 2510.75 C 1156.964844 2513.605469 1163.792969 2518.625 1170.09375 2525.828125 Z M 1155.917969 2536.851562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1359.09375 2644.628906 C 1356.390625 2648.675781 1353.050781 2652.503906 1349.082031 2656.101562 C 1345.105469 2659.703125 1340.566406 2662.816406 1335.46875 2665.4375 C 1330.367188 2668.066406 1324.855469 2670.125 1318.929688 2671.628906 C 1313.003906 2673.125 1306.742188 2673.878906 1300.140625 2673.878906 C 1288.292969 2673.878906 1277.304688 2671.773438 1267.179688 2667.578125 C 1257.054688 2663.378906 1248.28125 2657.566406 1240.855469 2650.140625 C 1233.429688 2642.714844 1227.613281 2633.902344 1223.417969 2623.703125 C 1219.214844 2613.503906 1217.117188 2602.328125 1217.117188 2590.175781 C 1217.117188 2578.027344 1219.214844 2566.855469 1223.417969 2556.652344 C 1227.613281 2546.453125 1233.429688 2537.640625 1240.855469 2530.214844 C 1248.28125 2522.789062 1257.054688 2516.980469 1267.179688 2512.777344 C 1277.304688 2508.578125 1288.292969 2506.476562 1300.140625 2506.476562 C 1310.042969 2506.476562 1319.941406 2508.429688 1329.84375 2512.328125 C 1339.742188 2516.230469 1348.214844 2522.675781 1355.265625 2531.675781 L 1341.09375 2542.253906 C 1339.441406 2539.703125 1337.191406 2537.152344 1334.34375 2534.601562 C 1331.492188 2532.054688 1328.230469 2529.804688 1324.554688 2527.851562 C 1320.878906 2525.902344 1316.941406 2524.328125 1312.742188 2523.128906 C 1308.542969 2521.929688 1304.339844 2521.328125 1300.140625 2521.328125 C 1289.941406 2521.328125 1280.792969 2523.203125 1272.691406 2526.953125 C 1264.59375 2530.703125 1257.730469 2535.726562 1252.105469 2542.027344 C 1246.480469 2548.328125 1242.167969 2555.640625 1239.167969 2563.964844 C 1236.164062 2572.289062 1234.667969 2581.027344 1234.667969 2590.175781 C 1234.667969 2599.328125 1236.164062 2608.0625 1239.167969 2616.390625 C 1242.167969 2624.714844 1246.480469 2632.027344 1252.105469 2638.328125 C 1257.730469 2644.628906 1264.59375 2649.652344 1272.691406 2653.402344 C 1280.792969 2657.152344 1289.941406 2659.027344 1300.140625 2659.027344 C 1304.339844 2659.027344 1308.503906 2658.652344 1312.628906 2657.902344 C 1316.753906 2657.152344 1320.804688 2655.878906 1324.777344 2654.078125 C 1328.753906 2652.277344 1332.503906 2649.839844 1336.03125 2646.765625 C 1339.550781 2643.691406 1342.816406 2639.828125 1345.816406 2635.175781 Z M 1359.09375 2644.628906 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1522.441406 2610.425781 C 1522.441406 2617.03125 1521.652344 2624.039062 1520.078125 2631.464844 C 1518.503906 2638.890625 1515.539062 2645.75 1511.191406 2652.050781 C 1506.839844 2658.351562 1500.875 2663.566406 1493.304688 2667.691406 C 1485.726562 2671.8125 1476.015625 2673.875 1464.164062 2673.875 C 1452.164062 2673.875 1442.414062 2671.8125 1434.914062 2667.691406 C 1427.414062 2663.566406 1421.488281 2658.351562 1417.140625 2652.050781 C 1412.789062 2645.75 1409.828125 2638.890625 1408.253906 2631.464844 C 1406.679688 2624.039062 1405.890625 2617.03125 1405.890625 2610.425781 L 1405.890625 2510.527344 L 1422.089844 2510.527344 L 1422.089844 2608.625 C 1422.089844 2616.277344 1422.839844 2622.839844 1424.339844 2628.316406 C 1425.839844 2633.792969 1427.828125 2638.40625 1430.304688 2642.152344 C 1432.777344 2645.902344 1435.550781 2648.867188 1438.628906 2651.039062 C 1441.699219 2653.214844 1444.777344 2654.902344 1447.855469 2656.101562 C 1450.925781 2657.304688 1453.890625 2658.09375 1456.742188 2658.464844 C 1459.589844 2658.839844 1462.0625 2659.027344 1464.164062 2659.027344 C 1466.113281 2659.027344 1468.554688 2658.839844 1471.480469 2658.464844 C 1474.402344 2658.09375 1477.402344 2657.304688 1480.480469 2656.101562 C 1483.550781 2654.902344 1486.625 2653.214844 1489.703125 2651.039062 C 1492.777344 2648.867188 1495.554688 2645.902344 1498.027344 2642.152344 C 1500.503906 2638.40625 1502.488281 2633.792969 1503.992188 2628.316406 C 1505.488281 2622.839844 1506.242188 2616.277344 1506.242188 2608.625 L 1506.242188 2510.527344 L 1522.441406 2510.527344 Z M 1522.441406 2610.425781 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1601.414062 2654.976562 L 1686.6875 2654.976562 L 1686.6875 2669.828125 L 1585.214844 2669.828125 L 1585.214844 2510.527344 L 1683.988281 2510.527344 L 1683.988281 2525.375 L 1601.414062 2525.375 L 1601.414062 2579.601562 L 1678.589844 2579.601562 L 1678.589844 2594.453125 L 1601.414062 2594.453125 Z M 1601.414062 2654.976562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1757.109375 2654.976562 L 1831.359375 2654.976562 L 1831.359375 2669.828125 L 1740.910156 2669.828125 L 1740.910156 2510.527344 L 1757.109375 2510.527344 Z M 1757.109375 2654.976562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 1896.609375 2613.128906 L 1965.6875 2613.128906 L 1931.261719 2529.425781 Z M 1872.984375 2669.828125 L 1854.085938 2669.828125 L 1923.386719 2510.527344 L 1939.136719 2510.527344 L 2008.4375 2669.828125 L 1989.535156 2669.828125 L 1971.984375 2627.976562 L 1890.535156 2627.976562 Z M 1872.984375 2669.828125 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 2151.082031 2654.976562 L 2182.582031 2654.976562 C 2194.734375 2654.976562 2205.269531 2653.140625 2214.195312 2649.464844 C 2223.117188 2645.789062 2230.542969 2640.914062 2236.46875 2634.839844 C 2242.394531 2628.765625 2246.78125 2621.867188 2249.632812 2614.140625 C 2252.480469 2606.414062 2253.910156 2598.429688 2253.910156 2590.175781 C 2253.910156 2581.929688 2252.480469 2573.941406 2249.632812 2566.214844 C 2246.78125 2558.492188 2242.394531 2551.589844 2236.46875 2545.515625 C 2230.542969 2539.441406 2223.117188 2534.566406 2214.195312 2530.890625 C 2205.269531 2527.214844 2194.734375 2525.375 2182.582031 2525.375 L 2151.082031 2525.375 Z M 2134.882812 2510.527344 L 2187.757812 2510.527344 C 2197.660156 2510.527344 2207.59375 2512.179688 2217.570312 2515.476562 C 2227.542969 2518.777344 2236.542969 2523.765625 2244.570312 2530.441406 C 2252.59375 2537.117188 2259.082031 2545.441406 2264.035156 2555.414062 C 2268.984375 2565.390625 2271.457031 2576.980469 2271.457031 2590.175781 C 2271.457031 2603.53125 2268.984375 2615.152344 2264.035156 2625.050781 C 2259.082031 2634.953125 2252.59375 2643.242188 2244.570312 2649.914062 C 2236.542969 2656.589844 2227.542969 2661.578125 2217.570312 2664.875 C 2207.59375 2668.179688 2197.660156 2669.828125 2187.757812 2669.828125 L 2134.882812 2669.828125 Z M 2134.882812 2510.527344 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 2342.332031 2654.976562 L 2427.609375 2654.976562 L 2427.609375 2669.828125 L 2326.132812 2669.828125 L 2326.132812 2510.527344 L 2424.90625 2510.527344 L 2424.90625 2525.375 L 2342.332031 2525.375 L 2342.332031 2579.601562 L 2419.507812 2579.601562 L 2419.507812 2594.453125 L 2342.332031 2594.453125 Z M 2342.332031 2654.976562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 2582.855469 2654.976562 L 2668.128906 2654.976562 L 2668.128906 2669.828125 L 2566.65625 2669.828125 L 2566.65625 2510.527344 L 2665.429688 2510.527344 L 2665.429688 2525.375 L 2582.855469 2525.375 L 2582.855469 2579.601562 L 2660.03125 2579.601562 L 2660.03125 2594.453125 L 2582.855469 2594.453125 Z M 2582.855469 2654.976562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 2797.726562 2536.851562 C 2790.675781 2526.5 2780.402344 2521.328125 2766.902344 2521.328125 C 2762.699219 2521.328125 2758.578125 2521.890625 2754.527344 2523.015625 C 2750.476562 2524.140625 2746.835938 2525.867188 2743.613281 2528.191406 C 2740.386719 2530.515625 2737.800781 2533.515625 2735.851562 2537.191406 C 2733.902344 2540.867188 2732.925781 2545.175781 2732.925781 2550.125 C 2732.925781 2557.328125 2734.953125 2562.917969 2739 2566.890625 C 2743.050781 2570.867188 2748.074219 2574.128906 2754.078125 2576.675781 C 2760.074219 2579.230469 2766.636719 2581.515625 2773.765625 2583.539062 C 2780.886719 2585.566406 2787.449219 2588.265625 2793.453125 2591.640625 C 2799.449219 2595.015625 2804.476562 2599.480469 2808.527344 2605.027344 C 2812.578125 2610.578125 2814.601562 2618.15625 2814.601562 2627.75 C 2814.601562 2634.953125 2813.0625 2641.441406 2809.988281 2647.214844 C 2806.914062 2652.992188 2802.863281 2657.828125 2797.839844 2661.726562 C 2792.8125 2665.628906 2787.1875 2668.628906 2780.964844 2670.726562 C 2774.738281 2672.828125 2768.476562 2673.875 2762.175781 2673.875 C 2752.425781 2673.875 2743.164062 2672.039062 2734.390625 2668.363281 C 2725.613281 2664.691406 2718.152344 2658.65625 2712 2650.25 L 2726.851562 2639.675781 C 2730.289062 2645.527344 2735.074219 2650.214844 2741.207031 2653.738281 C 2747.335938 2657.265625 2754.585938 2659.027344 2762.960938 2659.027344 C 2766.996094 2659.027344 2771.035156 2658.390625 2775.070312 2657.113281 C 2779.109375 2655.839844 2782.734375 2653.964844 2785.949219 2651.488281 C 2789.164062 2649.015625 2791.816406 2645.976562 2793.914062 2642.375 C 2796.003906 2638.777344 2797.050781 2634.652344 2797.050781 2630 C 2797.050781 2624.453125 2795.886719 2619.839844 2793.5625 2616.164062 C 2791.238281 2612.492188 2788.164062 2609.414062 2784.339844 2606.941406 C 2780.515625 2604.464844 2776.160156 2602.40625 2771.289062 2600.75 C 2766.414062 2599.105469 2761.390625 2597.453125 2756.214844 2595.800781 C 2751.039062 2594.152344 2746.011719 2592.28125 2741.140625 2590.175781 C 2736.261719 2588.078125 2731.914062 2585.417969 2728.089844 2582.191406 C 2724.265625 2578.964844 2721.1875 2574.914062 2718.863281 2570.039062 C 2716.535156 2565.167969 2715.375 2559.054688 2715.375 2551.703125 C 2715.375 2544.050781 2716.839844 2537.378906 2719.765625 2531.675781 C 2722.6875 2525.980469 2726.585938 2521.253906 2731.464844 2517.5 C 2736.335938 2513.753906 2741.851562 2510.976562 2748 2509.175781 C 2754.152344 2507.375 2760.449219 2506.476562 2766.902344 2506.476562 C 2775.902344 2506.476562 2784.074219 2507.90625 2791.425781 2510.75 C 2798.773438 2513.605469 2805.601562 2518.625 2811.902344 2525.828125 Z M 2797.726562 2536.851562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3000.902344 2644.628906 C 2998.203125 2648.675781 2994.863281 2652.503906 2990.890625 2656.101562 C 2986.914062 2659.703125 2982.375 2662.816406 2977.277344 2665.4375 C 2972.175781 2668.066406 2966.664062 2670.125 2960.738281 2671.628906 C 2954.8125 2673.125 2948.550781 2673.878906 2941.953125 2673.878906 C 2930.101562 2673.878906 2919.113281 2671.773438 2908.988281 2667.578125 C 2898.863281 2663.378906 2890.089844 2657.566406 2882.664062 2650.140625 C 2875.238281 2642.714844 2869.425781 2633.902344 2865.226562 2623.703125 C 2861.027344 2613.503906 2858.925781 2602.328125 2858.925781 2590.175781 C 2858.925781 2578.027344 2861.027344 2566.855469 2865.226562 2556.652344 C 2869.425781 2546.453125 2875.238281 2537.640625 2882.664062 2530.214844 C 2890.089844 2522.789062 2898.863281 2516.980469 2908.988281 2512.777344 C 2919.113281 2508.578125 2930.101562 2506.476562 2941.953125 2506.476562 C 2951.851562 2506.476562 2961.75 2508.429688 2971.652344 2512.328125 C 2981.550781 2516.230469 2990.023438 2522.675781 2997.078125 2531.675781 L 2982.902344 2542.253906 C 2981.25 2539.703125 2979 2537.152344 2976.152344 2534.601562 C 2973.300781 2532.054688 2970.039062 2529.804688 2966.363281 2527.851562 C 2962.6875 2525.902344 2958.75 2524.328125 2954.550781 2523.128906 C 2950.351562 2521.929688 2946.148438 2521.328125 2941.953125 2521.328125 C 2931.75 2521.328125 2922.601562 2523.203125 2914.5 2526.953125 C 2906.402344 2530.703125 2899.539062 2535.726562 2893.914062 2542.027344 C 2888.289062 2548.328125 2883.976562 2555.640625 2880.976562 2563.964844 C 2877.972656 2572.289062 2876.476562 2581.027344 2876.476562 2590.175781 C 2876.476562 2599.328125 2877.972656 2608.0625 2880.976562 2616.390625 C 2883.976562 2624.714844 2888.289062 2632.027344 2893.914062 2638.328125 C 2899.539062 2644.628906 2906.402344 2649.652344 2914.5 2653.402344 C 2922.601562 2657.152344 2931.75 2659.027344 2941.953125 2659.027344 C 2946.148438 2659.027344 2950.3125 2658.652344 2954.441406 2657.902344 C 2958.5625 2657.152344 2962.613281 2655.878906 2966.589844 2654.078125 C 2970.5625 2652.277344 2974.3125 2649.839844 2977.839844 2646.765625 C 2981.363281 2643.691406 2984.625 2639.828125 2987.625 2635.175781 Z M 3000.902344 2644.628906 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3071.324219 2613.128906 L 3140.402344 2613.128906 L 3105.976562 2529.425781 Z M 3047.699219 2669.828125 L 3028.800781 2669.828125 L 3098.101562 2510.527344 L 3113.851562 2510.527344 L 3183.152344 2669.828125 L 3164.25 2669.828125 L 3146.699219 2627.976562 L 3065.25 2627.976562 Z M 3047.699219 2669.828125 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3243.222656 2654.976562 L 3317.472656 2654.976562 L 3317.472656 2669.828125 L 3227.023438 2669.828125 L 3227.023438 2510.527344 L 3243.222656 2510.527344 Z M 3243.222656 2654.976562 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3382.722656 2613.128906 L 3451.796875 2613.128906 L 3417.375 2529.425781 Z M 3359.097656 2669.828125 L 3340.199219 2669.828125 L 3409.5 2510.527344 L 3425.25 2510.527344 L 3494.546875 2669.828125 L 3475.648438 2669.828125 L 3458.097656 2627.976562 L 3376.648438 2627.976562 Z M 3359.097656 2669.828125 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3552.371094 2654.976562 L 3583.871094 2654.976562 C 3596.019531 2654.976562 3606.558594 2653.140625 3615.484375 2649.464844 C 3624.40625 2645.789062 3631.832031 2640.914062 3637.757812 2634.839844 C 3643.683594 2628.765625 3648.070312 2621.867188 3650.921875 2614.140625 C 3653.769531 2606.414062 3655.195312 2598.429688 3655.195312 2590.175781 C 3655.195312 2581.929688 3653.769531 2573.941406 3650.921875 2566.214844 C 3648.070312 2558.492188 3643.683594 2551.589844 3637.757812 2545.515625 C 3631.832031 2539.441406 3624.40625 2534.566406 3615.484375 2530.890625 C 3606.558594 2527.214844 3596.019531 2525.375 3583.871094 2525.375 L 3552.371094 2525.375 Z M 3536.171875 2510.527344 L 3589.046875 2510.527344 C 3598.945312 2510.527344 3608.878906 2512.179688 3618.859375 2515.476562 C 3628.832031 2518.777344 3637.832031 2523.765625 3645.859375 2530.441406 C 3653.878906 2537.117188 3660.371094 2545.441406 3665.320312 2555.414062 C 3670.269531 2565.390625 3672.746094 2576.980469 3672.746094 2590.175781 C 3672.746094 2603.53125 3670.269531 2615.152344 3665.320312 2625.050781 C 3660.371094 2634.953125 3653.878906 2643.242188 3645.859375 2649.914062 C 3637.832031 2656.589844 3628.832031 2661.578125 3618.859375 2664.875 C 3608.878906 2668.179688 3598.945312 2669.828125 3589.046875 2669.828125 L 3536.171875 2669.828125 Z M 3536.171875 2510.527344 "/>
+<path style=" stroke:none;fill-rule:nonzero;fill:rgb(77.285767%,58.399963%,10.762024%);fill-opacity:1;" d="M 3748.34375 2613.128906 L 3817.421875 2613.128906 L 3782.996094 2529.425781 Z M 3724.71875 2669.828125 L 3705.820312 2669.828125 L 3775.121094 2510.527344 L 3790.871094 2510.527344 L 3860.171875 2669.828125 L 3841.269531 2669.828125 L 3823.71875 2627.976562 L 3742.269531 2627.976562 Z M 3724.71875 2669.828125 "/>
+</g>
+</svg>
+SVG;
+}
+
+define('BLOKES_LOGO_MOSTAZA_B64', 'PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB2aWV3Qm94PSI0MDAgLTIzIDQwMDAgMjc0NyIgdmVyc2lvbj0iMS4yIj4KPGcgaWQ9InN1cmZhY2UxIj4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDMwMzkuMTc5Njg4IDY3My4xMDkzNzUgQyAzMDM5LjE3OTY4OCAxMDMwLjA3MDMxMiAyNzQ5LjgwNDY4OCAxMzE5LjQ0MTQwNiAyMzkyLjg0Mzc1IDEzMTkuNDQxNDA2IEMgMjAzNS44ODI4MTIgMTMxOS40NDE0MDYgMTc0Ni41MTE3MTkgMTAzMC4wNzAzMTIgMTc0Ni41MTE3MTkgNjczLjEwOTM3NSBDIDE3NDYuNTExNzE5IDMxNi4xNDg0MzggMjAzNS44ODI4MTIgMjYuNzc3MzQ0IDIzOTIuODQzNzUgMjYuNzc3MzQ0IEMgMjc0OS44MDQ2ODggMjYuNzc3MzQ0IDMwMzkuMTc5Njg4IDMxNi4xNDg0MzggMzAzOS4xNzk2ODggNjczLjEwOTM3NSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYigxMDAlLDEwMCUsMTAwJSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDI2OTYuNDg4MjgxIDU0MS42NTYyNSBDIDI2MjEuNjE3MTg4IDUwMi4zNzEwOTQgMjUyMC4xOTUzMTIgNDUxLjEwNTQ2OSAyNDQ0LjY1MjM0NCA0MTMuNDI5Njg4IEMgMjQ0Mi40ODQzNzUgNDMyLjUzOTA2MiAyNDMzLjU4OTg0NCA0NDkuNjA1NDY5IDI0MjAuMzkwNjI1IDQ2Mi4yNSBDIDI0OTUuNDY4NzUgNDk5LjY4MzU5NCAyNTk2LjQwMjM0NCA1NTAuNjk5MjE5IDI2NzAuNjcxODc1IDU4OS42NzE4NzUgQyAyNjczLjQ0OTIxOSA1NzAuNzAzMTI1IDI2ODIuODQzNzUgNTUzLjkwNjI1IDI2OTYuNDg4MjgxIDU0MS42NTYyNSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYigxMDAlLDEwMCUsMTAwJSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDI3NzQuNjI1IDU4My45MjU3ODEgQyAyNzcxLjE2NDA2MiA1ODEuOTMzNTk0IDI3NjcuMzI0MjE5IDU3OS43NzM0MzggMjc2My4yMTQ4NDQgNTc3LjQ4NDM3NSBDIDI3NTAuMDc4MTI1IDU3MC4yMzA0NjkgMjczMy41MzUxNTYgNTc0Ljk0MTQwNiAyNzI2LjIxODc1IDU4OC4wNTg1OTQgQyAyNzE4Ljg4MjgxMiA2MDEuMjE0ODQ0IDI3MjMuNTk3NjU2IDYxNy44MjQyMTkgMjczNi43NDYwOTQgNjI1LjE1NjI1IEMgMjc0MC42MDE1NjIgNjI3LjMwMDc4MSAyNzQ0LjIyMjY1NiA2MjkuMzQ3NjU2IDI3NDcuNDg4MjgxIDYzMS4yMjI2NTYgQyAyODEzLjc1IDY2OS4yNTM5MDYgMjgyNy42NjQwNjIgNzI4LjcwNzAzMSAyODI3LjY2NDA2MiA3NzEuODkwNjI1IEMgMjgyNy42NjQwNjIgODU3LjMxNjQwNiAyNzY1LjgzMjAzMSA5MjYuODA4NTk0IDI2ODkuODM5ODQ0IDkyNi44MDg1OTQgTCAyMTY0LjU4OTg0NCA5MjYuODA4NTk0IEwgMjMwNy40Mjk2ODggNzQwLjkxNDA2MiBMIDIzODAuNTU4NTk0IDgzNi4wODIwMzEgQyAyMzg5LjczNDM3NSA4NDguMDE1NjI1IDI0MDYuODU5Mzc1IDg1MC4yNTc4MTIgMjQxOC43OTI5NjkgODQxLjA4NTkzOCBDIDI0MjEuMjAzMTI1IDgzOS4yMzgyODEgMjQyMy4xMDE1NjIgODM3LjAwMzkwNiAyNDI0LjY5NTMxMiA4MzQuNjE3MTg4IEwgMjUzMy40Njg3NSA2OTMuMDcwMzEyIEwgMjUzNi41NzgxMjUgNjg5LjAxNTYyNSBMIDI2MzQuMDYyNSA4MTUuODgyODEyIEwgMjU2OC4zMDQ2ODggODE1Ljg4MjgxMiBMIDI1MzYuNTMxMjUgNzc0LjUwNzgxMiBMIDI1MDIuMTQwNjI1IDgxOS4yNjk1MzEgTCAyNTMzLjUgODYwLjAzNTE1NiBDIDI1MzguNDk2MDk0IDg2Ni4zNDM3NSAyNTQ2LjIwMzEyNSA4NzAuNDE3OTY5IDI1NTQuODgyODEyIDg3MC40MTc5NjkgTCAyNjg5LjM5ODQzOCA4NzAuNDE3OTY5IEMgMjY5OS43ODEyNSA4NzAuNDE3OTY5IDI3MDkuMjY1NjI1IDg2NC41MDM5MDYgMjcxMy44NTkzNzUgODU1LjE5OTIxOSBDIDI3MTguNDQ5MjE5IDg0NS44Nzg5MDYgMjcxNy4zNDc2NTYgODM0Ljc1NzgxMiAyNzExLjAyMzQzOCA4MjYuNTM1MTU2IEwgMjU1OC4xOTkyMTkgNjI3LjY1NjI1IEMgMjU1My4wNDI5NjkgNjIwLjkzNzUgMjU0NS4wNTA3ODEgNjE3LjAwMzkwNiAyNTM2LjU3ODEyNSA2MTcuMDAzOTA2IEMgMjUyOC4xMDU0NjkgNjE3LjAwMzkwNiAyNTIwLjExNzE4OCA2MjAuOTM3NSAyNTE0Ljk2MDkzOCA2MjcuNjU2MjUgTCAyNDAyLjA3NDIxOSA3NzQuNTYyNSBMIDIzMjkuMDUwNzgxIDY3OS41NTA3ODEgQyAyMzIzLjg5MDYyNSA2NzIuODM1OTM4IDIzMTUuOTAyMzQ0IDY2OC44OTQ1MzEgMjMwNy40Mjk2ODggNjY4Ljg5NDUzMSBDIDIyOTguOTY4NzUgNjY4Ljg5NDUzMSAyMjkwLjk2ODc1IDY3Mi44MzU5MzggMjI4NS44MDg1OTQgNjc5LjU1MDc4MSBMIDIwODguNzk2ODc1IDkzNS45MzM1OTQgQyAyMDc5LjYyNSA5NDcuODg2NzE5IDIwODEuOTY0ODQ0IDk2NC44NjMyODEgMjA5My44MDQ2ODggOTc0LjE3MTg3NSBDIDIxMDEuMjg1MTU2IDk4MC4wNDY4NzUgMjExMi4xMzI4MTIgOTgxLjMzOTg0NCAyMTM2LjMwODU5NCA5ODEuMzM5ODQ0IEwgMjY4OS44Mzk4NDQgOTgxLjMzOTg0NCBDIDI3OTUuOTAyMzQ0IDk4MS4zMzk4NDQgMjg4Mi4xOTUzMTIgODg3LjM3NSAyODgyLjE5NTMxMiA3NzEuODkwNjI1IEMgMjg4Mi4xOTUzMTIgNjkwLjQ4MDQ2OSAyODQzLjk5NjA5NCA2MjMuNzM0Mzc1IDI3NzQuNjI1IDU4My45MjU3ODEgTSAyMzA3LjQyOTY4OCA1NjUuODcxMDk0IEwgMjAyOC4yMDcwMzEgOTI5LjI2MTcxOSBDIDIwMjIuODM5ODQ0IDkzNi4yNDIxODggMjAxNC43NSA5MzkuOTEwMTU2IDIwMDYuNTcwMzEyIDkzOS45MTAxNTYgQyAyMDAwLjk1MzEyNSA5MzkuOTEwMTU2IDE5OTUuMzE2NDA2IDkzOC4xMzY3MTkgMTk5MC40NjQ4NDQgOTM0LjU4NTkzOCBDIDE5OTAuMzY3MTg4IDkzNC41MjczNDQgMTk5MC4yNjE3MTkgOTM0LjUwNzgxMiAxOTkwLjE2NDA2MiA5MzQuNDM3NSBDIDE5NTAuNjI4OTA2IDkwNC42NDg0MzggMTkwMy40OTIxODggODQ3LjYyNSAxOTAzLjQ5MjE4OCA3NDUuMDkzNzUgQyAxOTAzLjQ5MjE4OCA2ODMuNDI1NzgxIDE5MzcuNzgxMjUgNTkzLjEzMjgxMiAxOTk1LjIwMzEyNSA1MDMuNTQ2ODc1IEMgMjA0OC45NjA5MzggNDE5LjcwMzEyNSAyMTE0Ljk0NTMxMiAzMzAuMjQ2MDk0IDIyMTguMDM5MDYyIDMzMC4yNDYwOTQgQyAyMjU2LjA2NjQwNiAzMzAuMjQ2MDk0IDIyOTQuMzkwNjI1IDM0MC42MzY3MTkgMjM0Ni4xNzk2ODggMzY0Ljk5MjE4OCBDIDIzNTIuNDE3OTY5IDM2Ny45MjU3ODEgMjM2My4xNjc5NjkgMzczLjE0MDYyNSAyMzc3LjI1NzgxMiAzODAuMDUwNzgxIEMgMjM5MC41MDM5MDYgMzg2Ljc5Mjk2OSAyMzk1Ljk0NTMxMiA0MDIuOTMzNTk0IDIzODkuMzgyODEyIDQxNi4zMjgxMjUgQyAyMzg0LjY0ODQzOCA0MjUuOTg4MjgxIDIzNzQuOTU3MDMxIDQzMS42MDU0NjkgMjM2NC44Nzg5MDYgNDMxLjYwNTQ2OSBDIDIzNjAuODQ3NjU2IDQzMS42MDU0NjkgMjM1Ni43NjE3MTkgNDMwLjcxMDkzOCAyMzUyLjg5ODQzOCA0MjguODE2NDA2IEMgMjM1Mi44OTg0MzggNDI4LjgyMDMxMiAyMzUyLjg5NDUzMSA0MjguODIwMzEyIDIzNTIuODk0NTMxIDQyOC44MjgxMjUgQyAyMzM5LjM2NzE4OCA0MjIuMTk1MzEyIDIzMjkuMDI3MzQ0IDQxNy4xODc1IDIzMjIuOTcyNjU2IDQxNC4zMzk4NDQgQyAyMjc4LjkxMDE1NiAzOTMuNjE3MTg4IDIyNDcuNTMxMjUgMzg0Ljc3NzM0NCAyMjE4LjAzOTA2MiAzODQuNzc3MzQ0IEMgMjE1MC4wNTQ2ODggMzg0Ljc3NzM0NCAyMDk4LjE0NDUzMSA0NDQuMDI3MzQ0IDIwNDEuMTA5Mzc1IDUzMi45ODQzNzUgQyAxOTg5Ljg2MzI4MSA2MTIuOTI1NzgxIDE5NTguMDIzNDM4IDY5NC4yMDMxMjUgMTk1OC4wMjM0MzggNzQ1LjA5Mzc1IEMgMTk1OC4wMjM0MzggNzk3LjU2MjUgMTk3My40Njg3NSA4NDEuMTA5Mzc1IDIwMDIuODgyODEyIDg3Mi43MDcwMzEgTCAyMjg1LjgwODU5NCA1MDQuNTA3ODEyIEMgMjI5MC45Njg3NSA0OTcuNzg5MDYyIDIyOTguOTY4NzUgNDkzLjg1NTQ2OSAyMzA3LjQyOTY4OCA0OTMuODU1NDY5IEMgMjMxNS45MDIzNDQgNDkzLjg1NTQ2OSAyMzIzLjg5MDYyNSA0OTcuNzg5MDYyIDIzMjkuMDUwNzgxIDUwNC41MDc4MTIgTCAyNDM2LjUwMzkwNiA2NDQuMzMyMDMxIEwgMjQwMi4xMTcxODggNjg5LjA4OTg0NCBaIE0gMjMwNy40Mjk2ODggNTY1Ljg3MTA5NCAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDU1Mi44NjMyODEgMTYxOC44NjMyODEgTCA1NTIuODYzMjgxIDE4NDAuODYzMjgxIEwgNjEwLjg2MzI4MSAxODQwLjg2MzI4MSBDIDYyOC44NjMyODEgMTg0MC44NjMyODEgNjQzLjE5MTQwNiAxODM4LjM2MzI4MSA2NTMuODYzMjgxIDE4MzMuMzYzMjgxIEMgNjY0LjUxOTUzMSAxODI4LjM2MzI4MSA2NzIuODYzMjgxIDE4MjEuMjA3MDMxIDY3OC44NjMyODEgMTgxMS44NjMyODEgQyA2ODQuMTkxNDA2IDE4MDIuNTM1MTU2IDY4Ny44NjMyODEgMTc5MS4wMzUxNTYgNjg5Ljg2MzI4MSAxNzc3LjM2MzI4MSBDIDY5MS44NjMyODEgMTc2My43MDcwMzEgNjkyLjg2MzI4MSAxNzQ3Ljg2MzI4MSA2OTIuODYzMjgxIDE3MjkuODYzMjgxIEMgNjkyLjg2MzI4MSAxNzExLjg2MzI4MSA2OTEuODYzMjgxIDE2OTYuMDM1MTU2IDY4OS44NjMyODEgMTY4Mi4zNjMyODEgQyA2ODcuODYzMjgxIDE2NjguNzA3MDMxIDY4My44NjMyODEgMTY1Ni44NjMyODEgNjc3Ljg2MzI4MSAxNjQ2Ljg2MzI4MSBDIDY2NS4xOTE0MDYgMTYyOC4yMDcwMzEgNjQxLjE5MTQwNiAxNjE4Ljg2MzI4MSA2MDUuODYzMjgxIDE2MTguODYzMjgxIFogTSA0NTAuODYzMjgxIDIyMzQuODYzMjgxIEwgNDUwLjg2MzI4MSAxNTIyLjg2MzI4MSBMIDYxNC44NjMyODEgMTUyMi44NjMyODEgQyA3MzQuODYzMjgxIDE1MjIuODYzMjgxIDc5NC44NjMyODEgMTU5Mi41MzUxNTYgNzk0Ljg2MzI4MSAxNzMxLjg2MzI4MSBDIDc5NC44NjMyODEgMTc3My44NjMyODEgNzg4LjM2MzI4MSAxODA5LjUzNTE1NiA3NzUuMzYzMjgxIDE4MzguODYzMjgxIEMgNzYyLjM2MzI4MSAxODY4LjIwNzAzMSA3MzkuNTE5NTMxIDE4OTEuODYzMjgxIDcwNi44NjMyODEgMTkwOS44NjMyODEgTCA4MTYuODYzMjgxIDIyMzQuODYzMjgxIEwgNzA4Ljg2MzI4MSAyMjM0Ljg2MzI4MSBMIDYxMy44NjMyODEgMTkzMC44NjMyODEgTCA1NTIuODYzMjgxIDE5MzAuODYzMjgxIEwgNTUyLjg2MzI4MSAyMjM0Ljg2MzI4MSBaIE0gNDUwLjg2MzI4MSAyMjM0Ljg2MzI4MSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDk1Ny44NTkzNzUgMjA2Ni44NjMyODEgQyA5NTcuODU5Mzc1IDIwOTEuNTM1MTU2IDk2NC42ODc1IDIxMDkuNzA3MDMxIDk3OC4zNTkzNzUgMjEyMS4zNjMyODEgQyA5OTIuMDE1NjI1IDIxMzMuMDM1MTU2IDEwMDguMTg3NSAyMTM4Ljg2MzI4MSAxMDI2Ljg1OTM3NSAyMTM4Ljg2MzI4MSBDIDEwNDUuNTE1NjI1IDIxMzguODYzMjgxIDEwNjEuNjg3NSAyMTMzLjAzNTE1NiAxMDc1LjM1OTM3NSAyMTIxLjM2MzI4MSBDIDEwODkuMDE1NjI1IDIxMDkuNzA3MDMxIDEwOTUuODU5Mzc1IDIwOTEuNTM1MTU2IDEwOTUuODU5Mzc1IDIwNjYuODYzMjgxIEwgMTA5NS44NTkzNzUgMTY5MC44NjMyODEgQyAxMDk1Ljg1OTM3NSAxNjY2LjIwNzAzMSAxMDg5LjAxNTYyNSAxNjQ4LjAzNTE1NiAxMDc1LjM1OTM3NSAxNjM2LjM2MzI4MSBDIDEwNjEuNjg3NSAxNjI0LjcwNzAzMSAxMDQ1LjUxNTYyNSAxNjE4Ljg2MzI4MSAxMDI2Ljg1OTM3NSAxNjE4Ljg2MzI4MSBDIDEwMDguMTg3NSAxNjE4Ljg2MzI4MSA5OTIuMDE1NjI1IDE2MjQuNzA3MDMxIDk3OC4zNTkzNzUgMTYzNi4zNjMyODEgQyA5NjQuNjg3NSAxNjQ4LjAzNTE1NiA5NTcuODU5Mzc1IDE2NjYuMjA3MDMxIDk1Ny44NTkzNzUgMTY5MC44NjMyODEgWiBNIDg1NS44NTkzNzUgMTY5MC44NjMyODEgQyA4NTUuODU5Mzc1IDE2NjIuMjA3MDMxIDg2MC44NTkzNzUgMTYzNi44NjMyODEgODcwLjg1OTM3NSAxNjE0Ljg2MzI4MSBDIDg4MC44NTkzNzUgMTU5Mi44NjMyODEgODk0LjE4NzUgMTU3NC41MzUxNTYgOTEwLjg1OTM3NSAxNTU5Ljg2MzI4MSBDIDkyNi44NTkzNzUgMTU0NS44NjMyODEgOTQ1LjAxNTYyNSAxNTM1LjIwNzAzMSA5NjUuMzU5Mzc1IDE1MjcuODYzMjgxIEMgOTg1LjY4NzUgMTUyMC41MzUxNTYgMTAwNi4xODc1IDE1MTYuODYzMjgxIDEwMjYuODU5Mzc1IDE1MTYuODYzMjgxIEMgMTA0Ny41MTU2MjUgMTUxNi44NjMyODEgMTA2OC4wMTU2MjUgMTUyMC41MzUxNTYgMTA4OC4zNTkzNzUgMTUyNy44NjMyODEgQyAxMTA4LjY4NzUgMTUzNS4yMDcwMzEgMTEyNy4xODc1IDE1NDUuODYzMjgxIDExNDMuODU5Mzc1IDE1NTkuODYzMjgxIEMgMTE1OS44NTkzNzUgMTU3NC41MzUxNTYgMTE3Mi44NTkzNzUgMTU5Mi44NjMyODEgMTE4Mi44NTkzNzUgMTYxNC44NjMyODEgQyAxMTkyLjg1OTM3NSAxNjM2Ljg2MzI4MSAxMTk3Ljg1OTM3NSAxNjYyLjIwNzAzMSAxMTk3Ljg1OTM3NSAxNjkwLjg2MzI4MSBMIDExOTcuODU5Mzc1IDIwNjYuODYzMjgxIEMgMTE5Ny44NTkzNzUgMjA5Ni44NjMyODEgMTE5Mi44NTkzNzUgMjEyMi41MzUxNTYgMTE4Mi44NTkzNzUgMjE0My44NjMyODEgQyAxMTcyLjg1OTM3NSAyMTY1LjIwNzAzMSAxMTU5Ljg1OTM3NSAyMTgyLjg2MzI4MSAxMTQzLjg1OTM3NSAyMTk2Ljg2MzI4MSBDIDExMjcuMTg3NSAyMjExLjUzNTE1NiAxMTA4LjY4NzUgMjIyMi41MzUxNTYgMTA4OC4zNTkzNzUgMjIyOS44NjMyODEgQyAxMDY4LjAxNTYyNSAyMjM3LjE5MTQwNiAxMDQ3LjUxNTYyNSAyMjQwLjg2MzI4MSAxMDI2Ljg1OTM3NSAyMjQwLjg2MzI4MSBDIDEwMDYuMTg3NSAyMjQwLjg2MzI4MSA5ODUuNjg3NSAyMjM3LjE5MTQwNiA5NjUuMzU5Mzc1IDIyMjkuODYzMjgxIEMgOTQ1LjAxNTYyNSAyMjIyLjUzNTE1NiA5MjYuODU5Mzc1IDIyMTEuNTM1MTU2IDkxMC44NTkzNzUgMjE5Ni44NjMyODEgQyA4OTQuMTg3NSAyMTgyLjg2MzI4MSA4ODAuODU5Mzc1IDIxNjUuMjA3MDMxIDg3MC44NTkzNzUgMjE0My44NjMyODEgQyA4NjAuODU5Mzc1IDIxMjIuNTM1MTU2IDg1NS44NTkzNzUgMjA5Ni44NjMyODEgODU1Ljg1OTM3NSAyMDY2Ljg2MzI4MSBaIE0gODU1Ljg1OTM3NSAxNjkwLjg2MzI4MSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDE1OTYuODU1NDY5IDIwMzEuODYzMjgxIEwgMTU5Ni44NTU0NjkgMjA3NS44NjMyODEgQyAxNTk2Ljg1NTQ2OSAyMDk3Ljg2MzI4MSAxNTkyLjY4MzU5NCAyMTE4LjcwNzAzMSAxNTg0LjM1NTQ2OSAyMTM4LjM2MzI4MSBDIDE1NzYuMDExNzE5IDIxNTguMDM1MTU2IDE1NjQuNTExNzE5IDIxNzUuNTM1MTU2IDE1NDkuODU1NDY5IDIxOTAuODYzMjgxIEMgMTUzNS4xODM1OTQgMjIwNi4yMDcwMzEgMTUxOC4wMTE3MTkgMjIxOC4zNjMyODEgMTQ5OC4zNTU0NjkgMjIyNy4zNjMyODEgQyAxNDc4LjY4MzU5NCAyMjM2LjM2MzI4MSAxNDU3LjUxMTcxOSAyMjQwLjg2MzI4MSAxNDM0Ljg1NTQ2OSAyMjQwLjg2MzI4MSBDIDE0MTUuNTExNzE5IDIyNDAuODYzMjgxIDEzOTUuODU1NDY5IDIyMzguMTkxNDA2IDEzNzUuODU1NDY5IDIyMzIuODYzMjgxIEMgMTM1NS44NTU0NjkgMjIyNy41MzUxNTYgMTMzNy44NTU0NjkgMjIxOC4yMDcwMzEgMTMyMS44NTU0NjkgMjIwNC44NjMyODEgQyAxMzA1Ljg1NTQ2OSAyMTkxLjUzNTE1NiAxMjkyLjY4MzU5NCAyMTc0LjM2MzI4MSAxMjgyLjM1NTQ2OSAyMTUzLjM2MzI4MSBDIDEyNzIuMDExNzE5IDIxMzIuMzYzMjgxIDEyNjYuODU1NDY5IDIxMDUuNTM1MTU2IDEyNjYuODU1NDY5IDIwNzIuODYzMjgxIEwgMTI2Ni44NTU0NjkgMTY4MC44NjMyODEgQyAxMjY2Ljg1NTQ2OSAxNjU3LjUzNTE1NiAxMjcwLjg1NTQ2OSAxNjM1Ljg2MzI4MSAxMjc4Ljg1NTQ2OSAxNjE1Ljg2MzI4MSBDIDEyODYuODU1NDY5IDE1OTUuODYzMjgxIDEyOTguMTgzNTk0IDE1NzguNTM1MTU2IDEzMTIuODU1NDY5IDE1NjMuODYzMjgxIEMgMTMyNy41MTE3MTkgMTU0OS4yMDcwMzEgMTM0NS4wMTE3MTkgMTUzNy43MDcwMzEgMTM2NS4zNTU0NjkgMTUyOS4zNjMyODEgQyAxMzg1LjY4MzU5NCAxNTIxLjAzNTE1NiAxNDA4LjE4MzU5NCAxNTE2Ljg2MzI4MSAxNDMyLjg1NTQ2OSAxNTE2Ljg2MzI4MSBDIDE0ODAuODU1NDY5IDE1MTYuODYzMjgxIDE1MTkuODU1NDY5IDE1MzIuNTM1MTU2IDE1NDkuODU1NDY5IDE1NjMuODYzMjgxIEMgMTU2NC41MTE3MTkgMTU3OS4yMDcwMzEgMTU3Ni4wMTE3MTkgMTU5Ny4zNjMyODEgMTU4NC4zNTU0NjkgMTYxOC4zNjMyODEgQyAxNTkyLjY4MzU5NCAxNjM5LjM2MzI4MSAxNTk2Ljg1NTQ2OSAxNjYyLjIwNzAzMSAxNTk2Ljg1NTQ2OSAxNjg2Ljg2MzI4MSBMIDE1OTYuODU1NDY5IDE3MjYuODYzMjgxIEwgMTQ5NC44NTU0NjkgMTcyNi44NjMyODEgTCAxNDk0Ljg1NTQ2OSAxNjkyLjg2MzI4MSBDIDE0OTQuODU1NDY5IDE2NzIuODYzMjgxIDE0ODkuMTgzNTk0IDE2NTUuNTM1MTU2IDE0NzcuODU1NDY5IDE2NDAuODYzMjgxIEMgMTQ2Ni41MTE3MTkgMTYyNi4yMDcwMzEgMTQ1MS4xODM1OTQgMTYxOC44NjMyODEgMTQzMS44NTU0NjkgMTYxOC44NjMyODEgQyAxNDA2LjUxMTcxOSAxNjE4Ljg2MzI4MSAxMzg5LjY4MzU5NCAxNjI2LjcwNzAzMSAxMzgxLjM1NTQ2OSAxNjQyLjM2MzI4MSBDIDEzNzMuMDExNzE5IDE2NTguMDM1MTU2IDEzNjguODU1NDY5IDE2NzcuODYzMjgxIDEzNjguODU1NDY5IDE3MDEuODYzMjgxIEwgMTM2OC44NTU0NjkgMjA2NS44NjMyODEgQyAxMzY4Ljg1NTQ2OSAyMDg2LjUzNTE1NiAxMzczLjM1NTQ2OSAyMTAzLjg2MzI4MSAxMzgyLjM1NTQ2OSAyMTE3Ljg2MzI4MSBDIDEzOTEuMzU1NDY5IDIxMzEuODYzMjgxIDE0MDcuNTExNzE5IDIxMzguODYzMjgxIDE0MzAuODU1NDY5IDIxMzguODYzMjgxIEMgMTQzNy41MTE3MTkgMjEzOC44NjMyODEgMTQ0NC42ODM1OTQgMjEzNy43MDcwMzEgMTQ1Mi4zNTU0NjkgMjEzNS4zNjMyODEgQyAxNDYwLjAxMTcxOSAyMTMzLjAzNTE1NiAxNDY3LjE4MzU5NCAyMTI5LjIwNzAzMSAxNDczLjg1NTQ2OSAyMTIzLjg2MzI4MSBDIDE0NzkuODU1NDY5IDIxMTguNTM1MTU2IDE0ODQuODU1NDY5IDIxMTEuMjA3MDMxIDE0ODguODU1NDY5IDIxMDEuODYzMjgxIEMgMTQ5Mi44NTU0NjkgMjA5Mi41MzUxNTYgMTQ5NC44NTU0NjkgMjA4MC44NjMyODEgMTQ5NC44NTU0NjkgMjA2Ni44NjMyODEgTCAxNDk0Ljg1NTQ2OSAyMDMxLjg2MzI4MSBaIE0gMTU5Ni44NTU0NjkgMjAzMS44NjMyODEgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSAxNzYwLjg1MTU2MiAyMDY2Ljg2MzI4MSBDIDE3NjAuODUxNTYyIDIwOTEuNTM1MTU2IDE3NjcuNjc5Njg4IDIxMDkuNzA3MDMxIDE3ODEuMzUxNTYyIDIxMjEuMzYzMjgxIEMgMTc5NS4wMDc4MTIgMjEzMy4wMzUxNTYgMTgxMS4xNzk2ODggMjEzOC44NjMyODEgMTgyOS44NTE1NjIgMjEzOC44NjMyODEgQyAxODQ4LjUwNzgxMiAyMTM4Ljg2MzI4MSAxODY0LjY3OTY4OCAyMTMzLjAzNTE1NiAxODc4LjM1MTU2MiAyMTIxLjM2MzI4MSBDIDE4OTIuMDA3ODEyIDIxMDkuNzA3MDMxIDE4OTguODUxNTYyIDIwOTEuNTM1MTU2IDE4OTguODUxNTYyIDIwNjYuODYzMjgxIEwgMTg5OC44NTE1NjIgMTY5MC44NjMyODEgQyAxODk4Ljg1MTU2MiAxNjY2LjIwNzAzMSAxODkyLjAwNzgxMiAxNjQ4LjAzNTE1NiAxODc4LjM1MTU2MiAxNjM2LjM2MzI4MSBDIDE4NjQuNjc5Njg4IDE2MjQuNzA3MDMxIDE4NDguNTA3ODEyIDE2MTguODYzMjgxIDE4MjkuODUxNTYyIDE2MTguODYzMjgxIEMgMTgxMS4xNzk2ODggMTYxOC44NjMyODEgMTc5NS4wMDc4MTIgMTYyNC43MDcwMzEgMTc4MS4zNTE1NjIgMTYzNi4zNjMyODEgQyAxNzY3LjY3OTY4OCAxNjQ4LjAzNTE1NiAxNzYwLjg1MTU2MiAxNjY2LjIwNzAzMSAxNzYwLjg1MTU2MiAxNjkwLjg2MzI4MSBaIE0gMTY1OC44NTE1NjIgMTY5MC44NjMyODEgQyAxNjU4Ljg1MTU2MiAxNjYyLjIwNzAzMSAxNjYzLjg1MTU2MiAxNjM2Ljg2MzI4MSAxNjczLjg1MTU2MiAxNjE0Ljg2MzI4MSBDIDE2ODMuODUxNTYyIDE1OTIuODYzMjgxIDE2OTcuMTc5Njg4IDE1NzQuNTM1MTU2IDE3MTMuODUxNTYyIDE1NTkuODYzMjgxIEMgMTcyOS44NTE1NjIgMTU0NS44NjMyODEgMTc0OC4wMDc4MTIgMTUzNS4yMDcwMzEgMTc2OC4zNTE1NjIgMTUyNy44NjMyODEgQyAxNzg4LjY3OTY4OCAxNTIwLjUzNTE1NiAxODA5LjE3OTY4OCAxNTE2Ljg2MzI4MSAxODI5Ljg1MTU2MiAxNTE2Ljg2MzI4MSBDIDE4NTAuNTA3ODEyIDE1MTYuODYzMjgxIDE4NzEuMDA3ODEyIDE1MjAuNTM1MTU2IDE4OTEuMzUxNTYyIDE1MjcuODYzMjgxIEMgMTkxMS42Nzk2ODggMTUzNS4yMDcwMzEgMTkzMC4xNzk2ODggMTU0NS44NjMyODEgMTk0Ni44NTE1NjIgMTU1OS44NjMyODEgQyAxOTYyLjg1MTU2MiAxNTc0LjUzNTE1NiAxOTc1Ljg1MTU2MiAxNTkyLjg2MzI4MSAxOTg1Ljg1MTU2MiAxNjE0Ljg2MzI4MSBDIDE5OTUuODUxNTYyIDE2MzYuODYzMjgxIDIwMDAuODUxNTYyIDE2NjIuMjA3MDMxIDIwMDAuODUxNTYyIDE2OTAuODYzMjgxIEwgMjAwMC44NTE1NjIgMjA2Ni44NjMyODEgQyAyMDAwLjg1MTU2MiAyMDk2Ljg2MzI4MSAxOTk1Ljg1MTU2MiAyMTIyLjUzNTE1NiAxOTg1Ljg1MTU2MiAyMTQzLjg2MzI4MSBDIDE5NzUuODUxNTYyIDIxNjUuMjA3MDMxIDE5NjIuODUxNTYyIDIxODIuODYzMjgxIDE5NDYuODUxNTYyIDIxOTYuODYzMjgxIEMgMTkzMC4xNzk2ODggMjIxMS41MzUxNTYgMTkxMS42Nzk2ODggMjIyMi41MzUxNTYgMTg5MS4zNTE1NjIgMjIyOS44NjMyODEgQyAxODcxLjAwNzgxMiAyMjM3LjE5MTQwNiAxODUwLjUwNzgxMiAyMjQwLjg2MzI4MSAxODI5Ljg1MTU2MiAyMjQwLjg2MzI4MSBDIDE4MDkuMTc5Njg4IDIyNDAuODYzMjgxIDE3ODguNjc5Njg4IDIyMzcuMTkxNDA2IDE3NjguMzUxNTYyIDIyMjkuODYzMjgxIEMgMTc0OC4wMDc4MTIgMjIyMi41MzUxNTYgMTcyOS44NTE1NjIgMjIxMS41MzUxNTYgMTcxMy44NTE1NjIgMjE5Ni44NjMyODEgQyAxNjk3LjE3OTY4OCAyMTgyLjg2MzI4MSAxNjgzLjg1MTU2MiAyMTY1LjIwNzAzMSAxNjczLjg1MTU2MiAyMTQzLjg2MzI4MSBDIDE2NjMuODUxNTYyIDIxMjIuNTM1MTU2IDE2NTguODUxNTYyIDIwOTYuODYzMjgxIDE2NTguODUxNTYyIDIwNjYuODYzMjgxIFogTSAxNjU4Ljg1MTU2MiAxNjkwLjg2MzI4MSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDIwNzUuODQ3NjU2IDIyMzQuODYzMjgxIEwgMjA3NS44NDc2NTYgMTUyMi44NjMyODEgTCAyMTczLjg0NzY1NiAxNTIyLjg2MzI4MSBMIDIzMDQuODQ3NjU2IDE4OTkuODYzMjgxIEwgMjMwNi44NDc2NTYgMTg5OS44NjMyODEgTCAyNDM2Ljg0NzY1NiAxNTIyLjg2MzI4MSBMIDI1MzUuODQ3NjU2IDE1MjIuODYzMjgxIEwgMjUzNS44NDc2NTYgMjIzNC44NjMyODEgTCAyNDMzLjg0NzY1NiAyMjM0Ljg2MzI4MSBMIDI0MzMuODQ3NjU2IDE4MDEuODYzMjgxIEwgMjQzMS44NDc2NTYgMTgwMS44NjMyODEgTCAyMzMwLjg0NzY1NiAyMTA3Ljg2MzI4MSBMIDIyNzkuODQ3NjU2IDIxMDcuODYzMjgxIEwgMjE3OS44NDc2NTYgMTgwMS44NjMyODEgTCAyMTc3Ljg0NzY1NiAxODAxLjg2MzI4MSBMIDIxNzcuODQ3NjU2IDIyMzQuODYzMjgxIFogTSAyMDc1Ljg0NzY1NiAyMjM0Ljg2MzI4MSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDI4MjIuODQ3NjU2IDE5ODUuODYzMjgxIEwgMjc3Mi44NDc2NTYgMTcyNy44NjMyODEgTCAyNzcwLjg0NzY1NiAxNzI3Ljg2MzI4MSBMIDI3MjAuODQ3NjU2IDE5ODUuODYzMjgxIFogTSAyNTcwLjg0NzY1NiAyMjM0Ljg2MzI4MSBMIDI3MjkuODQ3NjU2IDE1MjIuODYzMjgxIEwgMjgxNC44NDc2NTYgMTUyMi44NjMyODEgTCAyOTczLjg0NzY1NiAyMjM0Ljg2MzI4MSBMIDI4NzEuODQ3NjU2IDIyMzQuODYzMjgxIEwgMjg0MS44NDc2NTYgMjA4MS44NjMyODEgTCAyNzAyLjg0NzY1NiAyMDgxLjg2MzI4MSBMIDI2NzIuODQ3NjU2IDIyMzQuODYzMjgxIFogTSAyNTcwLjg0NzY1NiAyMjM0Ljg2MzI4MSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDMxMTAuODQzNzUgMTYxOC44NjMyODEgTCAzMTEwLjg0Mzc1IDIxMzguODYzMjgxIEwgMzE1Ny44NDM3NSAyMTM4Ljg2MzI4MSBDIDMxODYuNSAyMTM4Ljg2MzI4MSAzMjA2Ljg0Mzc1IDIxMzEuNzA3MDMxIDMyMTguODQzNzUgMjExNy4zNjMyODEgQyAzMjMwLjg0Mzc1IDIxMDMuMDM1MTU2IDMyMzYuODQzNzUgMjA4MC41MzUxNTYgMzIzNi44NDM3NSAyMDQ5Ljg2MzI4MSBMIDMyMzYuODQzNzUgMTcwNi44NjMyODEgQyAzMjM2Ljg0Mzc1IDE2NzguODYzMjgxIDMyMzEuMTcxODc1IDE2NTcuMjA3MDMxIDMyMTkuODQzNzUgMTY0MS44NjMyODEgQyAzMjA4LjUgMTYyNi41MzUxNTYgMzE4Ny44NDM3NSAxNjE4Ljg2MzI4MSAzMTU3Ljg0Mzc1IDE2MTguODYzMjgxIFogTSAzMDA4Ljg0Mzc1IDIyMzQuODYzMjgxIEwgMzAwOC44NDM3NSAxNTIyLjg2MzI4MSBMIDMxNTkuODQzNzUgMTUyMi44NjMyODEgQyAzMjE4LjUgMTUyMi44NjMyODEgMzI2MyAxNTM4Ljg2MzI4MSAzMjkzLjM0Mzc1IDE1NzAuODYzMjgxIEMgMzMyMy42NzE4NzUgMTYwMi44NjMyODEgMzMzOC44NDM3NSAxNjQ4LjIwNzAzMSAzMzM4Ljg0Mzc1IDE3MDYuODYzMjgxIEwgMzMzOC44NDM3NSAyMDM5Ljg2MzI4MSBDIDMzMzguODQzNzUgMjEwNi41MzUxNTYgMzMyMi42NzE4NzUgMjE1NS43MDcwMzEgMzI5MC4zNDM3NSAyMTg3LjM2MzI4MSBDIDMyNTggMjIxOS4wMzUxNTYgMzIxMS41IDIyMzQuODYzMjgxIDMxNTAuODQzNzUgMjIzNC44NjMyODEgWiBNIDMwMDguODQzNzUgMjIzNC44NjMyODEgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSAzNTIxLjgzOTg0NCAxNjE4Ljg2MzI4MSBMIDM1MjEuODM5ODQ0IDE4NDAuODYzMjgxIEwgMzU3OS44Mzk4NDQgMTg0MC44NjMyODEgQyAzNTk3LjgzOTg0NCAxODQwLjg2MzI4MSAzNjEyLjE2Nzk2OSAxODM4LjM2MzI4MSAzNjIyLjgzOTg0NCAxODMzLjM2MzI4MSBDIDM2MzMuNDk2MDk0IDE4MjguMzYzMjgxIDM2NDEuODM5ODQ0IDE4MjEuMjA3MDMxIDM2NDcuODM5ODQ0IDE4MTEuODYzMjgxIEMgMzY1My4xNjc5NjkgMTgwMi41MzUxNTYgMzY1Ni44Mzk4NDQgMTc5MS4wMzUxNTYgMzY1OC44Mzk4NDQgMTc3Ny4zNjMyODEgQyAzNjYwLjgzOTg0NCAxNzYzLjcwNzAzMSAzNjYxLjgzOTg0NCAxNzQ3Ljg2MzI4MSAzNjYxLjgzOTg0NCAxNzI5Ljg2MzI4MSBDIDM2NjEuODM5ODQ0IDE3MTEuODYzMjgxIDM2NjAuODM5ODQ0IDE2OTYuMDM1MTU2IDM2NTguODM5ODQ0IDE2ODIuMzYzMjgxIEMgMzY1Ni44Mzk4NDQgMTY2OC43MDcwMzEgMzY1Mi44Mzk4NDQgMTY1Ni44NjMyODEgMzY0Ni44Mzk4NDQgMTY0Ni44NjMyODEgQyAzNjM0LjE2Nzk2OSAxNjI4LjIwNzAzMSAzNjEwLjE2Nzk2OSAxNjE4Ljg2MzI4MSAzNTc0LjgzOTg0NCAxNjE4Ljg2MzI4MSBaIE0gMzQxOS44Mzk4NDQgMjIzNC44NjMyODEgTCAzNDE5LjgzOTg0NCAxNTIyLjg2MzI4MSBMIDM1ODMuODM5ODQ0IDE1MjIuODYzMjgxIEMgMzcwMy44Mzk4NDQgMTUyMi44NjMyODEgMzc2My44Mzk4NDQgMTU5Mi41MzUxNTYgMzc2My44Mzk4NDQgMTczMS44NjMyODEgQyAzNzYzLjgzOTg0NCAxNzczLjg2MzI4MSAzNzU3LjMzOTg0NCAxODA5LjUzNTE1NiAzNzQ0LjMzOTg0NCAxODM4Ljg2MzI4MSBDIDM3MzEuMzM5ODQ0IDE4NjguMjA3MDMxIDM3MDguNDk2MDk0IDE4OTEuODYzMjgxIDM2NzUuODM5ODQ0IDE5MDkuODYzMjgxIEwgMzc4NS44Mzk4NDQgMjIzNC44NjMyODEgTCAzNjc3LjgzOTg0NCAyMjM0Ljg2MzI4MSBMIDM1ODIuODM5ODQ0IDE5MzAuODYzMjgxIEwgMzUyMS44Mzk4NDQgMTkzMC44NjMyODEgTCAzNTIxLjgzOTg0NCAyMjM0Ljg2MzI4MSBaIE0gMzQxOS44Mzk4NDQgMjIzNC44NjMyODEgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSAzODMzLjgzNTkzOCAxNTIyLjg2MzI4MSBMIDM5MzUuODM1OTM4IDE1MjIuODYzMjgxIEwgMzkzNS44MzU5MzggMjIzNC44NjMyODEgTCAzODMzLjgzNTkzOCAyMjM0Ljg2MzI4MSBaIE0gMzgzMy44MzU5MzggMTUyMi44NjMyODEgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSA0MTIxLjgyODEyNSAxNjE4Ljg2MzI4MSBMIDQxMjEuODI4MTI1IDIxMzguODYzMjgxIEwgNDE2OC44MjgxMjUgMjEzOC44NjMyODEgQyA0MTk3LjQ4NDM3NSAyMTM4Ljg2MzI4MSA0MjE3LjgyODEyNSAyMTMxLjcwNzAzMSA0MjI5LjgyODEyNSAyMTE3LjM2MzI4MSBDIDQyNDEuODI4MTI1IDIxMDMuMDM1MTU2IDQyNDcuODI4MTI1IDIwODAuNTM1MTU2IDQyNDcuODI4MTI1IDIwNDkuODYzMjgxIEwgNDI0Ny44MjgxMjUgMTcwNi44NjMyODEgQyA0MjQ3LjgyODEyNSAxNjc4Ljg2MzI4MSA0MjQyLjE1NjI1IDE2NTcuMjA3MDMxIDQyMzAuODI4MTI1IDE2NDEuODYzMjgxIEMgNDIxOS40ODQzNzUgMTYyNi41MzUxNTYgNDE5OC44MjgxMjUgMTYxOC44NjMyODEgNDE2OC44MjgxMjUgMTYxOC44NjMyODEgWiBNIDQwMTkuODI4MTI1IDIyMzQuODYzMjgxIEwgNDAxOS44MjgxMjUgMTUyMi44NjMyODEgTCA0MTcwLjgyODEyNSAxNTIyLjg2MzI4MSBDIDQyMjkuNDg0Mzc1IDE1MjIuODYzMjgxIDQyNzMuOTg0Mzc1IDE1MzguODYzMjgxIDQzMDQuMzI4MTI1IDE1NzAuODYzMjgxIEMgNDMzNC42NTYyNSAxNjAyLjg2MzI4MSA0MzQ5LjgyODEyNSAxNjQ4LjIwNzAzMSA0MzQ5LjgyODEyNSAxNzA2Ljg2MzI4MSBMIDQzNDkuODI4MTI1IDIwMzkuODYzMjgxIEMgNDM0OS44MjgxMjUgMjEwNi41MzUxNTYgNDMzMy42NTYyNSAyMTU1LjcwNzAzMSA0MzAxLjMyODEyNSAyMTg3LjM2MzI4MSBDIDQyNjguOTg0Mzc1IDIyMTkuMDM1MTU2IDQyMjIuNDg0Mzc1IDIyMzQuODYzMjgxIDQxNjEuODI4MTI1IDIyMzQuODYzMjgxIFogTSA0MDE5LjgyODEyNSAyMjM0Ljg2MzI4MSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDk0MS4wNDY4NzUgMjY1NC45NzY1NjIgTCAxMDI2LjMyMDMxMiAyNjU0Ljk3NjU2MiBMIDEwMjYuMzIwMzEyIDI2NjkuODI4MTI1IEwgOTI0Ljg0Mzc1IDI2NjkuODI4MTI1IEwgOTI0Ljg0Mzc1IDI1MTAuNTI3MzQ0IEwgMTAyMy42MjEwOTQgMjUxMC41MjczNDQgTCAxMDIzLjYyMTA5NCAyNTI1LjM3NSBMIDk0MS4wNDY4NzUgMjUyNS4zNzUgTCA5NDEuMDQ2ODc1IDI1NzkuNjAxNTYyIEwgMTAxOC4yMTg3NSAyNTc5LjYwMTU2MiBMIDEwMTguMjE4NzUgMjU5NC40NTMxMjUgTCA5NDEuMDQ2ODc1IDI1OTQuNDUzMTI1IFogTSA5NDEuMDQ2ODc1IDI2NTQuOTc2NTYyICIvPgo8cGF0aCBzdHlsZT0iIHN0cm9rZTpub25lO2ZpbGwtcnVsZTpub256ZXJvO2ZpbGw6cmdiKDc3LjI4NTc2NyUsNTguMzk5OTYzJSwxMC43NjIwMjQlKTtmaWxsLW9wYWNpdHk6MTsiIGQ9Ik0gMTE1NS45MTc5NjkgMjUzNi44NTE1NjIgQyAxMTQ4Ljg2NzE4OCAyNTI2LjUgMTEzOC41OTM3NSAyNTIxLjMyODEyNSAxMTI1LjA5Mzc1IDI1MjEuMzI4MTI1IEMgMTEyMC44OTA2MjUgMjUyMS4zMjgxMjUgMTExNi43NjU2MjUgMjUyMS44OTA2MjUgMTExMi43MTg3NSAyNTIzLjAxNTYyNSBDIDExMDguNjY3OTY5IDI1MjQuMTQwNjI1IDExMDUuMDI3MzQ0IDI1MjUuODY3MTg4IDExMDEuODA0Njg4IDI1MjguMTkxNDA2IEMgMTA5OC41NzgxMjUgMjUzMC41MTU2MjUgMTA5NS45OTIxODggMjUzMy41MTU2MjUgMTA5NC4wNDI5NjkgMjUzNy4xOTE0MDYgQyAxMDkyLjA4OTg0NCAyNTQwLjg2NzE4OCAxMDkxLjExNzE4OCAyNTQ1LjE3NTc4MSAxMDkxLjExNzE4OCAyNTUwLjEyNSBDIDEwOTEuMTE3MTg4IDI1NTcuMzI4MTI1IDEwOTMuMTQwNjI1IDI1NjIuOTE3OTY5IDEwOTcuMTkxNDA2IDI1NjYuODkwNjI1IEMgMTEwMS4yNDIxODggMjU3MC44NjcxODggMTEwNi4yNjU2MjUgMjU3NC4xMjg5MDYgMTExMi4yNjU2MjUgMjU3Ni42NzU3ODEgQyAxMTE4LjI2NTYyNSAyNTc5LjIzMDQ2OSAxMTI0LjgyODEyNSAyNTgxLjUxNTYyNSAxMTMxLjk1MzEyNSAyNTgzLjUzOTA2MiBDIDExMzkuMDc4MTI1IDI1ODUuNTY2NDA2IDExNDUuNjQwNjI1IDI1ODguMjY1NjI1IDExNTEuNjQwNjI1IDI1OTEuNjQwNjI1IEMgMTE1Ny42NDA2MjUgMjU5NS4wMTU2MjUgMTE2Mi42Njc5NjkgMjU5OS40ODA0NjkgMTE2Ni43MTg3NSAyNjA1LjAyNzM0NCBDIDExNzAuNzY1NjI1IDI2MTAuNTc4MTI1IDExNzIuNzkyOTY5IDI2MTguMTU2MjUgMTE3Mi43OTI5NjkgMjYyNy43NSBDIDExNzIuNzkyOTY5IDI2MzQuOTUzMTI1IDExNzEuMjUzOTA2IDI2NDEuNDQxNDA2IDExNjguMTc5Njg4IDI2NDcuMjE0ODQ0IEMgMTE2NS4xMDE1NjIgMjY1Mi45OTIxODggMTE2MS4wNTQ2ODggMjY1Ny44MjgxMjUgMTE1Ni4wMzEyNSAyNjYxLjcyNjU2MiBDIDExNTEuMDAzOTA2IDI2NjUuNjI4OTA2IDExNDUuMzc4OTA2IDI2NjguNjI4OTA2IDExMzkuMTU2MjUgMjY3MC43MjY1NjIgQyAxMTMyLjkyOTY4OCAyNjcyLjgyODEyNSAxMTI2LjY2Nzk2OSAyNjczLjg3NSAxMTIwLjM2NzE4OCAyNjczLjg3NSBDIDExMTAuNjE3MTg4IDI2NzMuODc1IDExMDEuMzU1NDY5IDI2NzIuMDM5MDYyIDEwOTIuNTc4MTI1IDI2NjguMzYzMjgxIEMgMTA4My44MDQ2ODggMjY2NC42OTE0MDYgMTA3Ni4zMzk4NDQgMjY1OC42NTYyNSAxMDcwLjE5MTQwNiAyNjUwLjI1IEwgMTA4NS4wNDI5NjkgMjYzOS42NzU3ODEgQyAxMDg4LjQ4MDQ2OSAyNjQ1LjUyNzM0NCAxMDkzLjI2NTYyNSAyNjUwLjIxNDg0NCAxMDk5LjM5ODQzOCAyNjUzLjczODI4MSBDIDExMDUuNTI3MzQ0IDI2NTcuMjY1NjI1IDExMTIuNzc3MzQ0IDI2NTkuMDI3MzQ0IDExMjEuMTUyMzQ0IDI2NTkuMDI3MzQ0IEMgMTEyNS4xODc1IDI2NTkuMDI3MzQ0IDExMjkuMjI2NTYyIDI2NTguMzkwNjI1IDExMzMuMjYxNzE5IDI2NTcuMTEzMjgxIEMgMTEzNy4yOTY4NzUgMjY1NS44Mzk4NDQgMTE0MC45MjU3ODEgMjY1My45NjQ4NDQgMTE0NC4xNDA2MjUgMjY1MS40ODgyODEgQyAxMTQ3LjM1MTU2MiAyNjQ5LjAxNTYyNSAxMTUwLjAwNzgxMiAyNjQ1Ljk3NjU2MiAxMTUyLjEwMTU2MiAyNjQyLjM3NSBDIDExNTQuMTk1MzEyIDI2MzguNzc3MzQ0IDExNTUuMjQyMTg4IDI2MzQuNjUyMzQ0IDExNTUuMjQyMTg4IDI2MzAgQyAxMTU1LjI0MjE4OCAyNjI0LjQ1MzEyNSAxMTU0LjA3ODEyNSAyNjE5LjgzOTg0NCAxMTUxLjc1MzkwNiAyNjE2LjE2NDA2MiBDIDExNDkuNDI1NzgxIDI2MTIuNDkyMTg4IDExNDYuMzU1NDY5IDI2MDkuNDE0MDYyIDExNDIuNTMxMjUgMjYwNi45NDE0MDYgQyAxMTM4LjcwMzEyNSAyNjA0LjQ2NDg0NCAxMTM0LjM1MTU2MiAyNjAyLjQwNjI1IDExMjkuNDgwNDY5IDI2MDAuNzUgQyAxMTI0LjYwMTU2MiAyNTk5LjEwNTQ2OSAxMTE5LjU3ODEyNSAyNTk3LjQ1MzEyNSAxMTE0LjQwNjI1IDI1OTUuODAwNzgxIEMgMTEwOS4yMzA0NjkgMjU5NC4xNTIzNDQgMTEwNC4yMDMxMjUgMjU5Mi4yODEyNSAxMDk5LjMyODEyNSAyNTkwLjE3NTc4MSBDIDEwOTQuNDUzMTI1IDI1ODguMDc4MTI1IDEwOTAuMTA1NDY5IDI1ODUuNDE3OTY5IDEwODYuMjgxMjUgMjU4Mi4xOTE0MDYgQyAxMDgyLjQ1MzEyNSAyNTc4Ljk2NDg0NCAxMDc5LjM3ODkwNiAyNTc0LjkxNDA2MiAxMDc3LjA1NDY4OCAyNTcwLjAzOTA2MiBDIDEwNzQuNzI2NTYyIDI1NjUuMTY3OTY5IDEwNzMuNTY2NDA2IDI1NTkuMDU0Njg4IDEwNzMuNTY2NDA2IDI1NTEuNzAzMTI1IEMgMTA3My41NjY0MDYgMjU0NC4wNTA3ODEgMTA3NS4wMzEyNSAyNTM3LjM3ODkwNiAxMDc3Ljk1MzEyNSAyNTMxLjY3NTc4MSBDIDEwODAuODc4OTA2IDI1MjUuOTgwNDY5IDEwODQuNzc3MzQ0IDI1MjEuMjUzOTA2IDEwODkuNjU2MjUgMjUxNy41IEMgMTA5NC41MjczNDQgMjUxMy43NTM5MDYgMTEwMC4wMzkwNjIgMjUxMC45NzY1NjIgMTEwNi4xOTE0MDYgMjUwOS4xNzU3ODEgQyAxMTEyLjMzOTg0NCAyNTA3LjM3NSAxMTE4LjY0MDYyNSAyNTA2LjQ3NjU2MiAxMTI1LjA5Mzc1IDI1MDYuNDc2NTYyIEMgMTEzNC4wOTM3NSAyNTA2LjQ3NjU2MiAxMTQyLjI2NTYyNSAyNTA3LjkwNjI1IDExNDkuNjE3MTg4IDI1MTAuNzUgQyAxMTU2Ljk2NDg0NCAyNTEzLjYwNTQ2OSAxMTYzLjc5Mjk2OSAyNTE4LjYyNSAxMTcwLjA5Mzc1IDI1MjUuODI4MTI1IFogTSAxMTU1LjkxNzk2OSAyNTM2Ljg1MTU2MiAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDEzNTkuMDkzNzUgMjY0NC42Mjg5MDYgQyAxMzU2LjM5MDYyNSAyNjQ4LjY3NTc4MSAxMzUzLjA1MDc4MSAyNjUyLjUwMzkwNiAxMzQ5LjA4MjAzMSAyNjU2LjEwMTU2MiBDIDEzNDUuMTA1NDY5IDI2NTkuNzAzMTI1IDEzNDAuNTY2NDA2IDI2NjIuODE2NDA2IDEzMzUuNDY4NzUgMjY2NS40Mzc1IEMgMTMzMC4zNjcxODggMjY2OC4wNjY0MDYgMTMyNC44NTU0NjkgMjY3MC4xMjUgMTMxOC45Mjk2ODggMjY3MS42Mjg5MDYgQyAxMzEzLjAwMzkwNiAyNjczLjEyNSAxMzA2Ljc0MjE4OCAyNjczLjg3ODkwNiAxMzAwLjE0MDYyNSAyNjczLjg3ODkwNiBDIDEyODguMjkyOTY5IDI2NzMuODc4OTA2IDEyNzcuMzA0Njg4IDI2NzEuNzczNDM4IDEyNjcuMTc5Njg4IDI2NjcuNTc4MTI1IEMgMTI1Ny4wNTQ2ODggMjY2My4zNzg5MDYgMTI0OC4yODEyNSAyNjU3LjU2NjQwNiAxMjQwLjg1NTQ2OSAyNjUwLjE0MDYyNSBDIDEyMzMuNDI5Njg4IDI2NDIuNzE0ODQ0IDEyMjcuNjEzMjgxIDI2MzMuOTAyMzQ0IDEyMjMuNDE3OTY5IDI2MjMuNzAzMTI1IEMgMTIxOS4yMTQ4NDQgMjYxMy41MDM5MDYgMTIxNy4xMTcxODggMjYwMi4zMjgxMjUgMTIxNy4xMTcxODggMjU5MC4xNzU3ODEgQyAxMjE3LjExNzE4OCAyNTc4LjAyNzM0NCAxMjE5LjIxNDg0NCAyNTY2Ljg1NTQ2OSAxMjIzLjQxNzk2OSAyNTU2LjY1MjM0NCBDIDEyMjcuNjEzMjgxIDI1NDYuNDUzMTI1IDEyMzMuNDI5Njg4IDI1MzcuNjQwNjI1IDEyNDAuODU1NDY5IDI1MzAuMjE0ODQ0IEMgMTI0OC4yODEyNSAyNTIyLjc4OTA2MiAxMjU3LjA1NDY4OCAyNTE2Ljk4MDQ2OSAxMjY3LjE3OTY4OCAyNTEyLjc3NzM0NCBDIDEyNzcuMzA0Njg4IDI1MDguNTc4MTI1IDEyODguMjkyOTY5IDI1MDYuNDc2NTYyIDEzMDAuMTQwNjI1IDI1MDYuNDc2NTYyIEMgMTMxMC4wNDI5NjkgMjUwNi40NzY1NjIgMTMxOS45NDE0MDYgMjUwOC40Mjk2ODggMTMyOS44NDM3NSAyNTEyLjMyODEyNSBDIDEzMzkuNzQyMTg4IDI1MTYuMjMwNDY5IDEzNDguMjE0ODQ0IDI1MjIuNjc1NzgxIDEzNTUuMjY1NjI1IDI1MzEuNjc1NzgxIEwgMTM0MS4wOTM3NSAyNTQyLjI1MzkwNiBDIDEzMzkuNDQxNDA2IDI1MzkuNzAzMTI1IDEzMzcuMTkxNDA2IDI1MzcuMTUyMzQ0IDEzMzQuMzQzNzUgMjUzNC42MDE1NjIgQyAxMzMxLjQ5MjE4OCAyNTMyLjA1NDY4OCAxMzI4LjIzMDQ2OSAyNTI5LjgwNDY4OCAxMzI0LjU1NDY4OCAyNTI3Ljg1MTU2MiBDIDEzMjAuODc4OTA2IDI1MjUuOTAyMzQ0IDEzMTYuOTQxNDA2IDI1MjQuMzI4MTI1IDEzMTIuNzQyMTg4IDI1MjMuMTI4OTA2IEMgMTMwOC41NDI5NjkgMjUyMS45Mjk2ODggMTMwNC4zMzk4NDQgMjUyMS4zMjgxMjUgMTMwMC4xNDA2MjUgMjUyMS4zMjgxMjUgQyAxMjg5Ljk0MTQwNiAyNTIxLjMyODEyNSAxMjgwLjc5Mjk2OSAyNTIzLjIwMzEyNSAxMjcyLjY5MTQwNiAyNTI2Ljk1MzEyNSBDIDEyNjQuNTkzNzUgMjUzMC43MDMxMjUgMTI1Ny43MzA0NjkgMjUzNS43MjY1NjIgMTI1Mi4xMDU0NjkgMjU0Mi4wMjczNDQgQyAxMjQ2LjQ4MDQ2OSAyNTQ4LjMyODEyNSAxMjQyLjE2Nzk2OSAyNTU1LjY0MDYyNSAxMjM5LjE2Nzk2OSAyNTYzLjk2NDg0NCBDIDEyMzYuMTY0MDYyIDI1NzIuMjg5MDYyIDEyMzQuNjY3OTY5IDI1ODEuMDI3MzQ0IDEyMzQuNjY3OTY5IDI1OTAuMTc1NzgxIEMgMTIzNC42Njc5NjkgMjU5OS4zMjgxMjUgMTIzNi4xNjQwNjIgMjYwOC4wNjI1IDEyMzkuMTY3OTY5IDI2MTYuMzkwNjI1IEMgMTI0Mi4xNjc5NjkgMjYyNC43MTQ4NDQgMTI0Ni40ODA0NjkgMjYzMi4wMjczNDQgMTI1Mi4xMDU0NjkgMjYzOC4zMjgxMjUgQyAxMjU3LjczMDQ2OSAyNjQ0LjYyODkwNiAxMjY0LjU5Mzc1IDI2NDkuNjUyMzQ0IDEyNzIuNjkxNDA2IDI2NTMuNDAyMzQ0IEMgMTI4MC43OTI5NjkgMjY1Ny4xNTIzNDQgMTI4OS45NDE0MDYgMjY1OS4wMjczNDQgMTMwMC4xNDA2MjUgMjY1OS4wMjczNDQgQyAxMzA0LjMzOTg0NCAyNjU5LjAyNzM0NCAxMzA4LjUwMzkwNiAyNjU4LjY1MjM0NCAxMzEyLjYyODkwNiAyNjU3LjkwMjM0NCBDIDEzMTYuNzUzOTA2IDI2NTcuMTUyMzQ0IDEzMjAuODA0Njg4IDI2NTUuODc4OTA2IDEzMjQuNzc3MzQ0IDI2NTQuMDc4MTI1IEMgMTMyOC43NTM5MDYgMjY1Mi4yNzczNDQgMTMzMi41MDM5MDYgMjY0OS44Mzk4NDQgMTMzNi4wMzEyNSAyNjQ2Ljc2NTYyNSBDIDEzMzkuNTUwNzgxIDI2NDMuNjkxNDA2IDEzNDIuODE2NDA2IDI2MzkuODI4MTI1IDEzNDUuODE2NDA2IDI2MzUuMTc1NzgxIFogTSAxMzU5LjA5Mzc1IDI2NDQuNjI4OTA2ICIvPgo8cGF0aCBzdHlsZT0iIHN0cm9rZTpub25lO2ZpbGwtcnVsZTpub256ZXJvO2ZpbGw6cmdiKDc3LjI4NTc2NyUsNTguMzk5OTYzJSwxMC43NjIwMjQlKTtmaWxsLW9wYWNpdHk6MTsiIGQ9Ik0gMTUyMi40NDE0MDYgMjYxMC40MjU3ODEgQyAxNTIyLjQ0MTQwNiAyNjE3LjAzMTI1IDE1MjEuNjUyMzQ0IDI2MjQuMDM5MDYyIDE1MjAuMDc4MTI1IDI2MzEuNDY0ODQ0IEMgMTUxOC41MDM5MDYgMjYzOC44OTA2MjUgMTUxNS41MzkwNjIgMjY0NS43NSAxNTExLjE5MTQwNiAyNjUyLjA1MDc4MSBDIDE1MDYuODM5ODQ0IDI2NTguMzUxNTYyIDE1MDAuODc1IDI2NjMuNTY2NDA2IDE0OTMuMzA0Njg4IDI2NjcuNjkxNDA2IEMgMTQ4NS43MjY1NjIgMjY3MS44MTI1IDE0NzYuMDE1NjI1IDI2NzMuODc1IDE0NjQuMTY0MDYyIDI2NzMuODc1IEMgMTQ1Mi4xNjQwNjIgMjY3My44NzUgMTQ0Mi40MTQwNjIgMjY3MS44MTI1IDE0MzQuOTE0MDYyIDI2NjcuNjkxNDA2IEMgMTQyNy40MTQwNjIgMjY2My41NjY0MDYgMTQyMS40ODgyODEgMjY1OC4zNTE1NjIgMTQxNy4xNDA2MjUgMjY1Mi4wNTA3ODEgQyAxNDEyLjc4OTA2MiAyNjQ1Ljc1IDE0MDkuODI4MTI1IDI2MzguODkwNjI1IDE0MDguMjUzOTA2IDI2MzEuNDY0ODQ0IEMgMTQwNi42Nzk2ODggMjYyNC4wMzkwNjIgMTQwNS44OTA2MjUgMjYxNy4wMzEyNSAxNDA1Ljg5MDYyNSAyNjEwLjQyNTc4MSBMIDE0MDUuODkwNjI1IDI1MTAuNTI3MzQ0IEwgMTQyMi4wODk4NDQgMjUxMC41MjczNDQgTCAxNDIyLjA4OTg0NCAyNjA4LjYyNSBDIDE0MjIuMDg5ODQ0IDI2MTYuMjc3MzQ0IDE0MjIuODM5ODQ0IDI2MjIuODM5ODQ0IDE0MjQuMzM5ODQ0IDI2MjguMzE2NDA2IEMgMTQyNS44Mzk4NDQgMjYzMy43OTI5NjkgMTQyNy44MjgxMjUgMjYzOC40MDYyNSAxNDMwLjMwNDY4OCAyNjQyLjE1MjM0NCBDIDE0MzIuNzc3MzQ0IDI2NDUuOTAyMzQ0IDE0MzUuNTUwNzgxIDI2NDguODY3MTg4IDE0MzguNjI4OTA2IDI2NTEuMDM5MDYyIEMgMTQ0MS42OTkyMTkgMjY1My4yMTQ4NDQgMTQ0NC43NzczNDQgMjY1NC45MDIzNDQgMTQ0Ny44NTU0NjkgMjY1Ni4xMDE1NjIgQyAxNDUwLjkyNTc4MSAyNjU3LjMwNDY4OCAxNDUzLjg5MDYyNSAyNjU4LjA5Mzc1IDE0NTYuNzQyMTg4IDI2NTguNDY0ODQ0IEMgMTQ1OS41ODk4NDQgMjY1OC44Mzk4NDQgMTQ2Mi4wNjI1IDI2NTkuMDI3MzQ0IDE0NjQuMTY0MDYyIDI2NTkuMDI3MzQ0IEMgMTQ2Ni4xMTMyODEgMjY1OS4wMjczNDQgMTQ2OC41NTQ2ODggMjY1OC44Mzk4NDQgMTQ3MS40ODA0NjkgMjY1OC40NjQ4NDQgQyAxNDc0LjQwMjM0NCAyNjU4LjA5Mzc1IDE0NzcuNDAyMzQ0IDI2NTcuMzA0Njg4IDE0ODAuNDgwNDY5IDI2NTYuMTAxNTYyIEMgMTQ4My41NTA3ODEgMjY1NC45MDIzNDQgMTQ4Ni42MjUgMjY1My4yMTQ4NDQgMTQ4OS43MDMxMjUgMjY1MS4wMzkwNjIgQyAxNDkyLjc3NzM0NCAyNjQ4Ljg2NzE4OCAxNDk1LjU1NDY4OCAyNjQ1LjkwMjM0NCAxNDk4LjAyNzM0NCAyNjQyLjE1MjM0NCBDIDE1MDAuNTAzOTA2IDI2MzguNDA2MjUgMTUwMi40ODgyODEgMjYzMy43OTI5NjkgMTUwMy45OTIxODggMjYyOC4zMTY0MDYgQyAxNTA1LjQ4ODI4MSAyNjIyLjgzOTg0NCAxNTA2LjI0MjE4OCAyNjE2LjI3NzM0NCAxNTA2LjI0MjE4OCAyNjA4LjYyNSBMIDE1MDYuMjQyMTg4IDI1MTAuNTI3MzQ0IEwgMTUyMi40NDE0MDYgMjUxMC41MjczNDQgWiBNIDE1MjIuNDQxNDA2IDI2MTAuNDI1NzgxICIvPgo8cGF0aCBzdHlsZT0iIHN0cm9rZTpub25lO2ZpbGwtcnVsZTpub256ZXJvO2ZpbGw6cmdiKDc3LjI4NTc2NyUsNTguMzk5OTYzJSwxMC43NjIwMjQlKTtmaWxsLW9wYWNpdHk6MTsiIGQ9Ik0gMTYwMS40MTQwNjIgMjY1NC45NzY1NjIgTCAxNjg2LjY4NzUgMjY1NC45NzY1NjIgTCAxNjg2LjY4NzUgMjY2OS44MjgxMjUgTCAxNTg1LjIxNDg0NCAyNjY5LjgyODEyNSBMIDE1ODUuMjE0ODQ0IDI1MTAuNTI3MzQ0IEwgMTY4My45ODgyODEgMjUxMC41MjczNDQgTCAxNjgzLjk4ODI4MSAyNTI1LjM3NSBMIDE2MDEuNDE0MDYyIDI1MjUuMzc1IEwgMTYwMS40MTQwNjIgMjU3OS42MDE1NjIgTCAxNjc4LjU4OTg0NCAyNTc5LjYwMTU2MiBMIDE2NzguNTg5ODQ0IDI1OTQuNDUzMTI1IEwgMTYwMS40MTQwNjIgMjU5NC40NTMxMjUgWiBNIDE2MDEuNDE0MDYyIDI2NTQuOTc2NTYyICIvPgo8cGF0aCBzdHlsZT0iIHN0cm9rZTpub25lO2ZpbGwtcnVsZTpub256ZXJvO2ZpbGw6cmdiKDc3LjI4NTc2NyUsNTguMzk5OTYzJSwxMC43NjIwMjQlKTtmaWxsLW9wYWNpdHk6MTsiIGQ9Ik0gMTc1Ny4xMDkzNzUgMjY1NC45NzY1NjIgTCAxODMxLjM1OTM3NSAyNjU0Ljk3NjU2MiBMIDE4MzEuMzU5Mzc1IDI2NjkuODI4MTI1IEwgMTc0MC45MTAxNTYgMjY2OS44MjgxMjUgTCAxNzQwLjkxMDE1NiAyNTEwLjUyNzM0NCBMIDE3NTcuMTA5Mzc1IDI1MTAuNTI3MzQ0IFogTSAxNzU3LjEwOTM3NSAyNjU0Ljk3NjU2MiAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDE4OTYuNjA5Mzc1IDI2MTMuMTI4OTA2IEwgMTk2NS42ODc1IDI2MTMuMTI4OTA2IEwgMTkzMS4yNjE3MTkgMjUyOS40MjU3ODEgWiBNIDE4NzIuOTg0Mzc1IDI2NjkuODI4MTI1IEwgMTg1NC4wODU5MzggMjY2OS44MjgxMjUgTCAxOTIzLjM4NjcxOSAyNTEwLjUyNzM0NCBMIDE5MzkuMTM2NzE5IDI1MTAuNTI3MzQ0IEwgMjAwOC40Mzc1IDI2NjkuODI4MTI1IEwgMTk4OS41MzUxNTYgMjY2OS44MjgxMjUgTCAxOTcxLjk4NDM3NSAyNjI3Ljk3NjU2MiBMIDE4OTAuNTM1MTU2IDI2MjcuOTc2NTYyIFogTSAxODcyLjk4NDM3NSAyNjY5LjgyODEyNSAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDIxNTEuMDgyMDMxIDI2NTQuOTc2NTYyIEwgMjE4Mi41ODIwMzEgMjY1NC45NzY1NjIgQyAyMTk0LjczNDM3NSAyNjU0Ljk3NjU2MiAyMjA1LjI2OTUzMSAyNjUzLjE0MDYyNSAyMjE0LjE5NTMxMiAyNjQ5LjQ2NDg0NCBDIDIyMjMuMTE3MTg4IDI2NDUuNzg5MDYyIDIyMzAuNTQyOTY5IDI2NDAuOTE0MDYyIDIyMzYuNDY4NzUgMjYzNC44Mzk4NDQgQyAyMjQyLjM5NDUzMSAyNjI4Ljc2NTYyNSAyMjQ2Ljc4MTI1IDI2MjEuODY3MTg4IDIyNDkuNjMyODEyIDI2MTQuMTQwNjI1IEMgMjI1Mi40ODA0NjkgMjYwNi40MTQwNjIgMjI1My45MTAxNTYgMjU5OC40Mjk2ODggMjI1My45MTAxNTYgMjU5MC4xNzU3ODEgQyAyMjUzLjkxMDE1NiAyNTgxLjkyOTY4OCAyMjUyLjQ4MDQ2OSAyNTczLjk0MTQwNiAyMjQ5LjYzMjgxMiAyNTY2LjIxNDg0NCBDIDIyNDYuNzgxMjUgMjU1OC40OTIxODggMjI0Mi4zOTQ1MzEgMjU1MS41ODk4NDQgMjIzNi40Njg3NSAyNTQ1LjUxNTYyNSBDIDIyMzAuNTQyOTY5IDI1MzkuNDQxNDA2IDIyMjMuMTE3MTg4IDI1MzQuNTY2NDA2IDIyMTQuMTk1MzEyIDI1MzAuODkwNjI1IEMgMjIwNS4yNjk1MzEgMjUyNy4yMTQ4NDQgMjE5NC43MzQzNzUgMjUyNS4zNzUgMjE4Mi41ODIwMzEgMjUyNS4zNzUgTCAyMTUxLjA4MjAzMSAyNTI1LjM3NSBaIE0gMjEzNC44ODI4MTIgMjUxMC41MjczNDQgTCAyMTg3Ljc1NzgxMiAyNTEwLjUyNzM0NCBDIDIxOTcuNjYwMTU2IDI1MTAuNTI3MzQ0IDIyMDcuNTkzNzUgMjUxMi4xNzk2ODggMjIxNy41NzAzMTIgMjUxNS40NzY1NjIgQyAyMjI3LjU0Mjk2OSAyNTE4Ljc3NzM0NCAyMjM2LjU0Mjk2OSAyNTIzLjc2NTYyNSAyMjQ0LjU3MDMxMiAyNTMwLjQ0MTQwNiBDIDIyNTIuNTkzNzUgMjUzNy4xMTcxODggMjI1OS4wODIwMzEgMjU0NS40NDE0MDYgMjI2NC4wMzUxNTYgMjU1NS40MTQwNjIgQyAyMjY4Ljk4NDM3NSAyNTY1LjM5MDYyNSAyMjcxLjQ1NzAzMSAyNTc2Ljk4MDQ2OSAyMjcxLjQ1NzAzMSAyNTkwLjE3NTc4MSBDIDIyNzEuNDU3MDMxIDI2MDMuNTMxMjUgMjI2OC45ODQzNzUgMjYxNS4xNTIzNDQgMjI2NC4wMzUxNTYgMjYyNS4wNTA3ODEgQyAyMjU5LjA4MjAzMSAyNjM0Ljk1MzEyNSAyMjUyLjU5Mzc1IDI2NDMuMjQyMTg4IDIyNDQuNTcwMzEyIDI2NDkuOTE0MDYyIEMgMjIzNi41NDI5NjkgMjY1Ni41ODk4NDQgMjIyNy41NDI5NjkgMjY2MS41NzgxMjUgMjIxNy41NzAzMTIgMjY2NC44NzUgQyAyMjA3LjU5Mzc1IDI2NjguMTc5Njg4IDIxOTcuNjYwMTU2IDI2NjkuODI4MTI1IDIxODcuNzU3ODEyIDI2NjkuODI4MTI1IEwgMjEzNC44ODI4MTIgMjY2OS44MjgxMjUgWiBNIDIxMzQuODgyODEyIDI1MTAuNTI3MzQ0ICIvPgo8cGF0aCBzdHlsZT0iIHN0cm9rZTpub25lO2ZpbGwtcnVsZTpub256ZXJvO2ZpbGw6cmdiKDc3LjI4NTc2NyUsNTguMzk5OTYzJSwxMC43NjIwMjQlKTtmaWxsLW9wYWNpdHk6MTsiIGQ9Ik0gMjM0Mi4zMzIwMzEgMjY1NC45NzY1NjIgTCAyNDI3LjYwOTM3NSAyNjU0Ljk3NjU2MiBMIDI0MjcuNjA5Mzc1IDI2NjkuODI4MTI1IEwgMjMyNi4xMzI4MTIgMjY2OS44MjgxMjUgTCAyMzI2LjEzMjgxMiAyNTEwLjUyNzM0NCBMIDI0MjQuOTA2MjUgMjUxMC41MjczNDQgTCAyNDI0LjkwNjI1IDI1MjUuMzc1IEwgMjM0Mi4zMzIwMzEgMjUyNS4zNzUgTCAyMzQyLjMzMjAzMSAyNTc5LjYwMTU2MiBMIDI0MTkuNTA3ODEyIDI1NzkuNjAxNTYyIEwgMjQxOS41MDc4MTIgMjU5NC40NTMxMjUgTCAyMzQyLjMzMjAzMSAyNTk0LjQ1MzEyNSBaIE0gMjM0Mi4zMzIwMzEgMjY1NC45NzY1NjIgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSAyNTgyLjg1NTQ2OSAyNjU0Ljk3NjU2MiBMIDI2NjguMTI4OTA2IDI2NTQuOTc2NTYyIEwgMjY2OC4xMjg5MDYgMjY2OS44MjgxMjUgTCAyNTY2LjY1NjI1IDI2NjkuODI4MTI1IEwgMjU2Ni42NTYyNSAyNTEwLjUyNzM0NCBMIDI2NjUuNDI5Njg4IDI1MTAuNTI3MzQ0IEwgMjY2NS40Mjk2ODggMjUyNS4zNzUgTCAyNTgyLjg1NTQ2OSAyNTI1LjM3NSBMIDI1ODIuODU1NDY5IDI1NzkuNjAxNTYyIEwgMjY2MC4wMzEyNSAyNTc5LjYwMTU2MiBMIDI2NjAuMDMxMjUgMjU5NC40NTMxMjUgTCAyNTgyLjg1NTQ2OSAyNTk0LjQ1MzEyNSBaIE0gMjU4Mi44NTU0NjkgMjY1NC45NzY1NjIgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSAyNzk3LjcyNjU2MiAyNTM2Ljg1MTU2MiBDIDI3OTAuNjc1NzgxIDI1MjYuNSAyNzgwLjQwMjM0NCAyNTIxLjMyODEyNSAyNzY2LjkwMjM0NCAyNTIxLjMyODEyNSBDIDI3NjIuNjk5MjE5IDI1MjEuMzI4MTI1IDI3NTguNTc4MTI1IDI1MjEuODkwNjI1IDI3NTQuNTI3MzQ0IDI1MjMuMDE1NjI1IEMgMjc1MC40NzY1NjIgMjUyNC4xNDA2MjUgMjc0Ni44MzU5MzggMjUyNS44NjcxODggMjc0My42MTMyODEgMjUyOC4xOTE0MDYgQyAyNzQwLjM4NjcxOSAyNTMwLjUxNTYyNSAyNzM3LjgwMDc4MSAyNTMzLjUxNTYyNSAyNzM1Ljg1MTU2MiAyNTM3LjE5MTQwNiBDIDI3MzMuOTAyMzQ0IDI1NDAuODY3MTg4IDI3MzIuOTI1NzgxIDI1NDUuMTc1NzgxIDI3MzIuOTI1NzgxIDI1NTAuMTI1IEMgMjczMi45MjU3ODEgMjU1Ny4zMjgxMjUgMjczNC45NTMxMjUgMjU2Mi45MTc5NjkgMjczOSAyNTY2Ljg5MDYyNSBDIDI3NDMuMDUwNzgxIDI1NzAuODY3MTg4IDI3NDguMDc0MjE5IDI1NzQuMTI4OTA2IDI3NTQuMDc4MTI1IDI1NzYuNjc1NzgxIEMgMjc2MC4wNzQyMTkgMjU3OS4yMzA0NjkgMjc2Ni42MzY3MTkgMjU4MS41MTU2MjUgMjc3My43NjU2MjUgMjU4My41MzkwNjIgQyAyNzgwLjg4NjcxOSAyNTg1LjU2NjQwNiAyNzg3LjQ0OTIxOSAyNTg4LjI2NTYyNSAyNzkzLjQ1MzEyNSAyNTkxLjY0MDYyNSBDIDI3OTkuNDQ5MjE5IDI1OTUuMDE1NjI1IDI4MDQuNDc2NTYyIDI1OTkuNDgwNDY5IDI4MDguNTI3MzQ0IDI2MDUuMDI3MzQ0IEMgMjgxMi41NzgxMjUgMjYxMC41NzgxMjUgMjgxNC42MDE1NjIgMjYxOC4xNTYyNSAyODE0LjYwMTU2MiAyNjI3Ljc1IEMgMjgxNC42MDE1NjIgMjYzNC45NTMxMjUgMjgxMy4wNjI1IDI2NDEuNDQxNDA2IDI4MDkuOTg4MjgxIDI2NDcuMjE0ODQ0IEMgMjgwNi45MTQwNjIgMjY1Mi45OTIxODggMjgwMi44NjMyODEgMjY1Ny44MjgxMjUgMjc5Ny44Mzk4NDQgMjY2MS43MjY1NjIgQyAyNzkyLjgxMjUgMjY2NS42Mjg5MDYgMjc4Ny4xODc1IDI2NjguNjI4OTA2IDI3ODAuOTY0ODQ0IDI2NzAuNzI2NTYyIEMgMjc3NC43MzgyODEgMjY3Mi44MjgxMjUgMjc2OC40NzY1NjIgMjY3My44NzUgMjc2Mi4xNzU3ODEgMjY3My44NzUgQyAyNzUyLjQyNTc4MSAyNjczLjg3NSAyNzQzLjE2NDA2MiAyNjcyLjAzOTA2MiAyNzM0LjM5MDYyNSAyNjY4LjM2MzI4MSBDIDI3MjUuNjEzMjgxIDI2NjQuNjkxNDA2IDI3MTguMTUyMzQ0IDI2NTguNjU2MjUgMjcxMiAyNjUwLjI1IEwgMjcyNi44NTE1NjIgMjYzOS42NzU3ODEgQyAyNzMwLjI4OTA2MiAyNjQ1LjUyNzM0NCAyNzM1LjA3NDIxOSAyNjUwLjIxNDg0NCAyNzQxLjIwNzAzMSAyNjUzLjczODI4MSBDIDI3NDcuMzM1OTM4IDI2NTcuMjY1NjI1IDI3NTQuNTg1OTM4IDI2NTkuMDI3MzQ0IDI3NjIuOTYwOTM4IDI2NTkuMDI3MzQ0IEMgMjc2Ni45OTYwOTQgMjY1OS4wMjczNDQgMjc3MS4wMzUxNTYgMjY1OC4zOTA2MjUgMjc3NS4wNzAzMTIgMjY1Ny4xMTMyODEgQyAyNzc5LjEwOTM3NSAyNjU1LjgzOTg0NCAyNzgyLjczNDM3NSAyNjUzLjk2NDg0NCAyNzg1Ljk0OTIxOSAyNjUxLjQ4ODI4MSBDIDI3ODkuMTY0MDYyIDI2NDkuMDE1NjI1IDI3OTEuODE2NDA2IDI2NDUuOTc2NTYyIDI3OTMuOTE0MDYyIDI2NDIuMzc1IEMgMjc5Ni4wMDM5MDYgMjYzOC43NzczNDQgMjc5Ny4wNTA3ODEgMjYzNC42NTIzNDQgMjc5Ny4wNTA3ODEgMjYzMCBDIDI3OTcuMDUwNzgxIDI2MjQuNDUzMTI1IDI3OTUuODg2NzE5IDI2MTkuODM5ODQ0IDI3OTMuNTYyNSAyNjE2LjE2NDA2MiBDIDI3OTEuMjM4MjgxIDI2MTIuNDkyMTg4IDI3ODguMTY0MDYyIDI2MDkuNDE0MDYyIDI3ODQuMzM5ODQ0IDI2MDYuOTQxNDA2IEMgMjc4MC41MTU2MjUgMjYwNC40NjQ4NDQgMjc3Ni4xNjAxNTYgMjYwMi40MDYyNSAyNzcxLjI4OTA2MiAyNjAwLjc1IEMgMjc2Ni40MTQwNjIgMjU5OS4xMDU0NjkgMjc2MS4zOTA2MjUgMjU5Ny40NTMxMjUgMjc1Ni4yMTQ4NDQgMjU5NS44MDA3ODEgQyAyNzUxLjAzOTA2MiAyNTk0LjE1MjM0NCAyNzQ2LjAxMTcxOSAyNTkyLjI4MTI1IDI3NDEuMTQwNjI1IDI1OTAuMTc1NzgxIEMgMjczNi4yNjE3MTkgMjU4OC4wNzgxMjUgMjczMS45MTQwNjIgMjU4NS40MTc5NjkgMjcyOC4wODk4NDQgMjU4Mi4xOTE0MDYgQyAyNzI0LjI2NTYyNSAyNTc4Ljk2NDg0NCAyNzIxLjE4NzUgMjU3NC45MTQwNjIgMjcxOC44NjMyODEgMjU3MC4wMzkwNjIgQyAyNzE2LjUzNTE1NiAyNTY1LjE2Nzk2OSAyNzE1LjM3NSAyNTU5LjA1NDY4OCAyNzE1LjM3NSAyNTUxLjcwMzEyNSBDIDI3MTUuMzc1IDI1NDQuMDUwNzgxIDI3MTYuODM5ODQ0IDI1MzcuMzc4OTA2IDI3MTkuNzY1NjI1IDI1MzEuNjc1NzgxIEMgMjcyMi42ODc1IDI1MjUuOTgwNDY5IDI3MjYuNTg1OTM4IDI1MjEuMjUzOTA2IDI3MzEuNDY0ODQ0IDI1MTcuNSBDIDI3MzYuMzM1OTM4IDI1MTMuNzUzOTA2IDI3NDEuODUxNTYyIDI1MTAuOTc2NTYyIDI3NDggMjUwOS4xNzU3ODEgQyAyNzU0LjE1MjM0NCAyNTA3LjM3NSAyNzYwLjQ0OTIxOSAyNTA2LjQ3NjU2MiAyNzY2LjkwMjM0NCAyNTA2LjQ3NjU2MiBDIDI3NzUuOTAyMzQ0IDI1MDYuNDc2NTYyIDI3ODQuMDc0MjE5IDI1MDcuOTA2MjUgMjc5MS40MjU3ODEgMjUxMC43NSBDIDI3OTguNzczNDM4IDI1MTMuNjA1NDY5IDI4MDUuNjAxNTYyIDI1MTguNjI1IDI4MTEuOTAyMzQ0IDI1MjUuODI4MTI1IFogTSAyNzk3LjcyNjU2MiAyNTM2Ljg1MTU2MiAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDMwMDAuOTAyMzQ0IDI2NDQuNjI4OTA2IEMgMjk5OC4yMDMxMjUgMjY0OC42NzU3ODEgMjk5NC44NjMyODEgMjY1Mi41MDM5MDYgMjk5MC44OTA2MjUgMjY1Ni4xMDE1NjIgQyAyOTg2LjkxNDA2MiAyNjU5LjcwMzEyNSAyOTgyLjM3NSAyNjYyLjgxNjQwNiAyOTc3LjI3NzM0NCAyNjY1LjQzNzUgQyAyOTcyLjE3NTc4MSAyNjY4LjA2NjQwNiAyOTY2LjY2NDA2MiAyNjcwLjEyNSAyOTYwLjczODI4MSAyNjcxLjYyODkwNiBDIDI5NTQuODEyNSAyNjczLjEyNSAyOTQ4LjU1MDc4MSAyNjczLjg3ODkwNiAyOTQxLjk1MzEyNSAyNjczLjg3ODkwNiBDIDI5MzAuMTAxNTYyIDI2NzMuODc4OTA2IDI5MTkuMTEzMjgxIDI2NzEuNzczNDM4IDI5MDguOTg4MjgxIDI2NjcuNTc4MTI1IEMgMjg5OC44NjMyODEgMjY2My4zNzg5MDYgMjg5MC4wODk4NDQgMjY1Ny41NjY0MDYgMjg4Mi42NjQwNjIgMjY1MC4xNDA2MjUgQyAyODc1LjIzODI4MSAyNjQyLjcxNDg0NCAyODY5LjQyNTc4MSAyNjMzLjkwMjM0NCAyODY1LjIyNjU2MiAyNjIzLjcwMzEyNSBDIDI4NjEuMDI3MzQ0IDI2MTMuNTAzOTA2IDI4NTguOTI1NzgxIDI2MDIuMzI4MTI1IDI4NTguOTI1NzgxIDI1OTAuMTc1NzgxIEMgMjg1OC45MjU3ODEgMjU3OC4wMjczNDQgMjg2MS4wMjczNDQgMjU2Ni44NTU0NjkgMjg2NS4yMjY1NjIgMjU1Ni42NTIzNDQgQyAyODY5LjQyNTc4MSAyNTQ2LjQ1MzEyNSAyODc1LjIzODI4MSAyNTM3LjY0MDYyNSAyODgyLjY2NDA2MiAyNTMwLjIxNDg0NCBDIDI4OTAuMDg5ODQ0IDI1MjIuNzg5MDYyIDI4OTguODYzMjgxIDI1MTYuOTgwNDY5IDI5MDguOTg4MjgxIDI1MTIuNzc3MzQ0IEMgMjkxOS4xMTMyODEgMjUwOC41NzgxMjUgMjkzMC4xMDE1NjIgMjUwNi40NzY1NjIgMjk0MS45NTMxMjUgMjUwNi40NzY1NjIgQyAyOTUxLjg1MTU2MiAyNTA2LjQ3NjU2MiAyOTYxLjc1IDI1MDguNDI5Njg4IDI5NzEuNjUyMzQ0IDI1MTIuMzI4MTI1IEMgMjk4MS41NTA3ODEgMjUxNi4yMzA0NjkgMjk5MC4wMjM0MzggMjUyMi42NzU3ODEgMjk5Ny4wNzgxMjUgMjUzMS42NzU3ODEgTCAyOTgyLjkwMjM0NCAyNTQyLjI1MzkwNiBDIDI5ODEuMjUgMjUzOS43MDMxMjUgMjk3OSAyNTM3LjE1MjM0NCAyOTc2LjE1MjM0NCAyNTM0LjYwMTU2MiBDIDI5NzMuMzAwNzgxIDI1MzIuMDU0Njg4IDI5NzAuMDM5MDYyIDI1MjkuODA0Njg4IDI5NjYuMzYzMjgxIDI1MjcuODUxNTYyIEMgMjk2Mi42ODc1IDI1MjUuOTAyMzQ0IDI5NTguNzUgMjUyNC4zMjgxMjUgMjk1NC41NTA3ODEgMjUyMy4xMjg5MDYgQyAyOTUwLjM1MTU2MiAyNTIxLjkyOTY4OCAyOTQ2LjE0ODQzOCAyNTIxLjMyODEyNSAyOTQxLjk1MzEyNSAyNTIxLjMyODEyNSBDIDI5MzEuNzUgMjUyMS4zMjgxMjUgMjkyMi42MDE1NjIgMjUyMy4yMDMxMjUgMjkxNC41IDI1MjYuOTUzMTI1IEMgMjkwNi40MDIzNDQgMjUzMC43MDMxMjUgMjg5OS41MzkwNjIgMjUzNS43MjY1NjIgMjg5My45MTQwNjIgMjU0Mi4wMjczNDQgQyAyODg4LjI4OTA2MiAyNTQ4LjMyODEyNSAyODgzLjk3NjU2MiAyNTU1LjY0MDYyNSAyODgwLjk3NjU2MiAyNTYzLjk2NDg0NCBDIDI4NzcuOTcyNjU2IDI1NzIuMjg5MDYyIDI4NzYuNDc2NTYyIDI1ODEuMDI3MzQ0IDI4NzYuNDc2NTYyIDI1OTAuMTc1NzgxIEMgMjg3Ni40NzY1NjIgMjU5OS4zMjgxMjUgMjg3Ny45NzI2NTYgMjYwOC4wNjI1IDI4ODAuOTc2NTYyIDI2MTYuMzkwNjI1IEMgMjg4My45NzY1NjIgMjYyNC43MTQ4NDQgMjg4OC4yODkwNjIgMjYzMi4wMjczNDQgMjg5My45MTQwNjIgMjYzOC4zMjgxMjUgQyAyODk5LjUzOTA2MiAyNjQ0LjYyODkwNiAyOTA2LjQwMjM0NCAyNjQ5LjY1MjM0NCAyOTE0LjUgMjY1My40MDIzNDQgQyAyOTIyLjYwMTU2MiAyNjU3LjE1MjM0NCAyOTMxLjc1IDI2NTkuMDI3MzQ0IDI5NDEuOTUzMTI1IDI2NTkuMDI3MzQ0IEMgMjk0Ni4xNDg0MzggMjY1OS4wMjczNDQgMjk1MC4zMTI1IDI2NTguNjUyMzQ0IDI5NTQuNDQxNDA2IDI2NTcuOTAyMzQ0IEMgMjk1OC41NjI1IDI2NTcuMTUyMzQ0IDI5NjIuNjEzMjgxIDI2NTUuODc4OTA2IDI5NjYuNTg5ODQ0IDI2NTQuMDc4MTI1IEMgMjk3MC41NjI1IDI2NTIuMjc3MzQ0IDI5NzQuMzEyNSAyNjQ5LjgzOTg0NCAyOTc3LjgzOTg0NCAyNjQ2Ljc2NTYyNSBDIDI5ODEuMzYzMjgxIDI2NDMuNjkxNDA2IDI5ODQuNjI1IDI2MzkuODI4MTI1IDI5ODcuNjI1IDI2MzUuMTc1NzgxIFogTSAzMDAwLjkwMjM0NCAyNjQ0LjYyODkwNiAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDMwNzEuMzI0MjE5IDI2MTMuMTI4OTA2IEwgMzE0MC40MDIzNDQgMjYxMy4xMjg5MDYgTCAzMTA1Ljk3NjU2MiAyNTI5LjQyNTc4MSBaIE0gMzA0Ny42OTkyMTkgMjY2OS44MjgxMjUgTCAzMDI4LjgwMDc4MSAyNjY5LjgyODEyNSBMIDMwOTguMTAxNTYyIDI1MTAuNTI3MzQ0IEwgMzExMy44NTE1NjIgMjUxMC41MjczNDQgTCAzMTgzLjE1MjM0NCAyNjY5LjgyODEyNSBMIDMxNjQuMjUgMjY2OS44MjgxMjUgTCAzMTQ2LjY5OTIxOSAyNjI3Ljk3NjU2MiBMIDMwNjUuMjUgMjYyNy45NzY1NjIgWiBNIDMwNDcuNjk5MjE5IDI2NjkuODI4MTI1ICIvPgo8cGF0aCBzdHlsZT0iIHN0cm9rZTpub25lO2ZpbGwtcnVsZTpub256ZXJvO2ZpbGw6cmdiKDc3LjI4NTc2NyUsNTguMzk5OTYzJSwxMC43NjIwMjQlKTtmaWxsLW9wYWNpdHk6MTsiIGQ9Ik0gMzI0My4yMjI2NTYgMjY1NC45NzY1NjIgTCAzMzE3LjQ3MjY1NiAyNjU0Ljk3NjU2MiBMIDMzMTcuNDcyNjU2IDI2NjkuODI4MTI1IEwgMzIyNy4wMjM0MzggMjY2OS44MjgxMjUgTCAzMjI3LjAyMzQzOCAyNTEwLjUyNzM0NCBMIDMyNDMuMjIyNjU2IDI1MTAuNTI3MzQ0IFogTSAzMjQzLjIyMjY1NiAyNjU0Ljk3NjU2MiAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDMzODIuNzIyNjU2IDI2MTMuMTI4OTA2IEwgMzQ1MS43OTY4NzUgMjYxMy4xMjg5MDYgTCAzNDE3LjM3NSAyNTI5LjQyNTc4MSBaIE0gMzM1OS4wOTc2NTYgMjY2OS44MjgxMjUgTCAzMzQwLjE5OTIxOSAyNjY5LjgyODEyNSBMIDM0MDkuNSAyNTEwLjUyNzM0NCBMIDM0MjUuMjUgMjUxMC41MjczNDQgTCAzNDk0LjU0Njg3NSAyNjY5LjgyODEyNSBMIDM0NzUuNjQ4NDM4IDI2NjkuODI4MTI1IEwgMzQ1OC4wOTc2NTYgMjYyNy45NzY1NjIgTCAzMzc2LjY0ODQzOCAyNjI3Ljk3NjU2MiBaIE0gMzM1OS4wOTc2NTYgMjY2OS44MjgxMjUgIi8+CjxwYXRoIHN0eWxlPSIgc3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOm5vbnplcm87ZmlsbDpyZ2IoNzcuMjg1NzY3JSw1OC4zOTk5NjMlLDEwLjc2MjAyNCUpO2ZpbGwtb3BhY2l0eToxOyIgZD0iTSAzNTUyLjM3MTA5NCAyNjU0Ljk3NjU2MiBMIDM1ODMuODcxMDk0IDI2NTQuOTc2NTYyIEMgMzU5Ni4wMTk1MzEgMjY1NC45NzY1NjIgMzYwNi41NTg1OTQgMjY1My4xNDA2MjUgMzYxNS40ODQzNzUgMjY0OS40NjQ4NDQgQyAzNjI0LjQwNjI1IDI2NDUuNzg5MDYyIDM2MzEuODMyMDMxIDI2NDAuOTE0MDYyIDM2MzcuNzU3ODEyIDI2MzQuODM5ODQ0IEMgMzY0My42ODM1OTQgMjYyOC43NjU2MjUgMzY0OC4wNzAzMTIgMjYyMS44NjcxODggMzY1MC45MjE4NzUgMjYxNC4xNDA2MjUgQyAzNjUzLjc2OTUzMSAyNjA2LjQxNDA2MiAzNjU1LjE5NTMxMiAyNTk4LjQyOTY4OCAzNjU1LjE5NTMxMiAyNTkwLjE3NTc4MSBDIDM2NTUuMTk1MzEyIDI1ODEuOTI5Njg4IDM2NTMuNzY5NTMxIDI1NzMuOTQxNDA2IDM2NTAuOTIxODc1IDI1NjYuMjE0ODQ0IEMgMzY0OC4wNzAzMTIgMjU1OC40OTIxODggMzY0My42ODM1OTQgMjU1MS41ODk4NDQgMzYzNy43NTc4MTIgMjU0NS41MTU2MjUgQyAzNjMxLjgzMjAzMSAyNTM5LjQ0MTQwNiAzNjI0LjQwNjI1IDI1MzQuNTY2NDA2IDM2MTUuNDg0Mzc1IDI1MzAuODkwNjI1IEMgMzYwNi41NTg1OTQgMjUyNy4yMTQ4NDQgMzU5Ni4wMTk1MzEgMjUyNS4zNzUgMzU4My44NzEwOTQgMjUyNS4zNzUgTCAzNTUyLjM3MTA5NCAyNTI1LjM3NSBaIE0gMzUzNi4xNzE4NzUgMjUxMC41MjczNDQgTCAzNTg5LjA0Njg3NSAyNTEwLjUyNzM0NCBDIDM1OTguOTQ1MzEyIDI1MTAuNTI3MzQ0IDM2MDguODc4OTA2IDI1MTIuMTc5Njg4IDM2MTguODU5Mzc1IDI1MTUuNDc2NTYyIEMgMzYyOC44MzIwMzEgMjUxOC43NzczNDQgMzYzNy44MzIwMzEgMjUyMy43NjU2MjUgMzY0NS44NTkzNzUgMjUzMC40NDE0MDYgQyAzNjUzLjg3ODkwNiAyNTM3LjExNzE4OCAzNjYwLjM3MTA5NCAyNTQ1LjQ0MTQwNiAzNjY1LjMyMDMxMiAyNTU1LjQxNDA2MiBDIDM2NzAuMjY5NTMxIDI1NjUuMzkwNjI1IDM2NzIuNzQ2MDk0IDI1NzYuOTgwNDY5IDM2NzIuNzQ2MDk0IDI1OTAuMTc1NzgxIEMgMzY3Mi43NDYwOTQgMjYwMy41MzEyNSAzNjcwLjI2OTUzMSAyNjE1LjE1MjM0NCAzNjY1LjMyMDMxMiAyNjI1LjA1MDc4MSBDIDM2NjAuMzcxMDk0IDI2MzQuOTUzMTI1IDM2NTMuODc4OTA2IDI2NDMuMjQyMTg4IDM2NDUuODU5Mzc1IDI2NDkuOTE0MDYyIEMgMzYzNy44MzIwMzEgMjY1Ni41ODk4NDQgMzYyOC44MzIwMzEgMjY2MS41NzgxMjUgMzYxOC44NTkzNzUgMjY2NC44NzUgQyAzNjA4Ljg3ODkwNiAyNjY4LjE3OTY4OCAzNTk4Ljk0NTMxMiAyNjY5LjgyODEyNSAzNTg5LjA0Njg3NSAyNjY5LjgyODEyNSBMIDM1MzYuMTcxODc1IDI2NjkuODI4MTI1IFogTSAzNTM2LjE3MTg3NSAyNTEwLjUyNzM0NCAiLz4KPHBhdGggc3R5bGU9IiBzdHJva2U6bm9uZTtmaWxsLXJ1bGU6bm9uemVybztmaWxsOnJnYig3Ny4yODU3NjclLDU4LjM5OTk2MyUsMTAuNzYyMDI0JSk7ZmlsbC1vcGFjaXR5OjE7IiBkPSJNIDM3NDguMzQzNzUgMjYxMy4xMjg5MDYgTCAzODE3LjQyMTg3NSAyNjEzLjEyODkwNiBMIDM3ODIuOTk2MDk0IDI1MjkuNDI1NzgxIFogTSAzNzI0LjcxODc1IDI2NjkuODI4MTI1IEwgMzcwNS44MjAzMTIgMjY2OS44MjgxMjUgTCAzNzc1LjEyMTA5NCAyNTEwLjUyNzM0NCBMIDM3OTAuODcxMDk0IDI1MTAuNTI3MzQ0IEwgMzg2MC4xNzE4NzUgMjY2OS44MjgxMjUgTCAzODQxLjI2OTUzMSAyNjY5LjgyODEyNSBMIDM4MjMuNzE4NzUgMjYyNy45NzY1NjIgTCAzNzQyLjI2OTUzMSAyNjI3Ljk3NjU2MiBaIE0gMzcyNC43MTg3NSAyNjY5LjgyODEyNSAiLz4KPC9nPgo8L3N2Zz4=');
+
+// Script compartido: inicializa Google Identity Services una vez por
+// página y pinta el botón dentro de cada contenedor .blokes-google-boton
+// que haya en la página (como mucho hay uno por página: wp-login, Mi
+// cuenta o checkout nunca coinciden). El ancho se mide del contenedor
+// real (clientWidth) para que el botón oficial de Google salga a todo
+// el ancho de la tarjeta, en vez de un ancho fijo que no cuadre en
+// escritorio/móvil.
+function blokes_google_boton_script() {
+    if (!defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) return;
+    ?>
+    <script>
+    function blokesHandleGoogleCredential(response) {
+        document.querySelectorAll('.blokes-google-boton').forEach(function (el) {
+            el.dataset.blokesLoading = '1';
+        });
+        fetch('<?php echo esc_url_raw(rest_url('blokes/v1/google-login')); ?>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                credential: response.credential,
+                redirect_to: window.blokesGoogleRedirectTo || ''
+            })
+        }).then(function (r) {
+            return r.json().then(function (datos) { return { ok: r.ok, datos: datos }; });
+        }).then(function (resultado) {
+            if (resultado.ok && resultado.datos && resultado.datos.redirect_to) {
+                window.location.href = resultado.datos.redirect_to;
+                return;
+            }
+            var mensaje = (resultado.datos && resultado.datos.message) ? resultado.datos.message : 'No se pudo entrar con Google.';
+            blokesGoogleMostrarError(mensaje);
+        }).catch(function () {
+            blokesGoogleMostrarError('No se pudo contactar con el servidor.');
+        });
+    }
+    function blokesGoogleMostrarError(mensaje) {
+        document.querySelectorAll('.blokes-google-boton').forEach(function (el) {
+            var p = document.createElement('p');
+            p.className = 'blokes-google-error';
+            p.textContent = mensaje;
+            el.insertAdjacentElement('afterend', p);
+        });
+    }
+    // Vuelve a pintar el botón cada vez que se llama — limpia el
+    // contenedor antes, así que sirve tanto para el primer pintado como
+    // para el repintado al cambiar el ancho de la ventana (el ancho del
+    // botón de Google es fijo en píxeles, no "100%", así que si la
+    // columna cambia de ancho hay que volver a decírselo). El tope de
+    // 400 es el máximo que admite el botón oficial de Google.
+    function blokesGoogleRenderButtons() {
+        document.querySelectorAll('.blokes-google-boton').forEach(function (el) {
+            el.innerHTML = '';
+            var ancho = Math.min(400, el.clientWidth || 300);
+            google.accounts.id.renderButton(el, {
+                type: 'standard', theme: 'outline', size: 'large',
+                text: 'continue_with', locale: 'es', width: ancho
+            });
+        });
+    }
+    // No usamos data-callback en un div g_id_onload: con SiteGround
+    // Optimizer combinando/retrasando el JS inline, este bloque puede
+    // ejecutarse después de que GSI ya haya leído ese div (y entonces
+    // GSI descarta la configuración, "callback is not a function"). En
+    // vez de depender del orden de carga, definimos el callback global
+    // que GSI mismo busca y llama en cuanto termina de cargar
+    // (window.onGoogleLibraryLoad) — y por si GSI cargó ANTES que este
+    // script, lo llamamos también a mano si ya existe.
+    window.onGoogleLibraryLoad = function () {
+        google.accounts.id.initialize({
+            client_id: '<?php echo esc_js(GOOGLE_CLIENT_ID); ?>',
+            callback: blokesHandleGoogleCredential
+        });
+        blokesGoogleRenderButtons();
+    };
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+        window.onGoogleLibraryLoad();
+    }
+    var blokesGoogleResizeTimer = null;
+    window.addEventListener('resize', function () {
+        if (!window.google || !window.google.accounts || !window.google.accounts.id) return;
+        clearTimeout(blokesGoogleResizeTimer);
+        blokesGoogleResizeTimer = setTimeout(blokesGoogleRenderButtons, 200);
+    });
+    </script>
+    <?php
+}
+
+// Pinta el contenedor del botón + "o con tu email" + el script de arriba.
+// $redirect_to se expone a JS vía window.blokesGoogleRedirectTo (un solo
+// valor por página, no hace falta repetirlo en el DOM).
+function blokes_google_boton_html($redirect_to = '') {
+    if (!defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) return;
+    // 1/12 (Ramiro): aviso legal debajo del botón, en los 3 sitios (login, Mi cuenta, checkout)
+    // — mismas páginas de política de privacidad/condiciones que ya usa WooCommerce en el resto
+    // del checkout, nunca URLs inventadas.
+    $url_privacidad = function_exists('wc_privacy_policy_page_id') ? get_permalink(wc_privacy_policy_page_id()) : '';
+    $url_condiciones = function_exists('wc_terms_and_conditions_page_id') ? get_permalink(wc_terms_and_conditions_page_id()) : '';
+    ?>
+    <script>window.blokesGoogleRedirectTo = <?php echo wp_json_encode((string) $redirect_to); ?>;</script>
+    <div class="blokes-google-boton"></div>
+    <?php if ($url_privacidad || $url_condiciones): ?>
+    <p class="blokes-google-legal">
+        Al continuar con Google aceptas
+        <?php if ($url_privacidad): ?><a href="<?php echo esc_url($url_privacidad); ?>" target="_blank" rel="noopener">la política de privacidad</a><?php endif; ?>
+        <?php if ($url_privacidad && $url_condiciones): ?> y <?php endif; ?>
+        <?php if ($url_condiciones): ?><a href="<?php echo esc_url($url_condiciones); ?>" target="_blank" rel="noopener">las condiciones</a><?php endif; ?>.
+    </p>
+    <?php endif; ?>
+    <div class="blokes-google-divider"><span>o con tu email</span></div>
+    <?php
+    blokes_google_boton_script();
+}
+
+// CSS compartido por wp-login, Mi cuenta y checkout. Colores y logo
+// confirmados por Ramiro/cowork (NOTAS_PARA_CODE_coordinacion.md):
+// #d19d02 / #846400 dorado de la marca, #1E1E1C fondo oscuro (el mismo
+// del círculo del logo).
+function blokes_google_login_css() {
+    $logo_b64 = BLOKES_LOGO_MOSTAZA_B64;
+    return <<<CSS
+.blokes-google-boton{display:block;width:100%;min-height:40px;margin:0 0 4px;overflow:visible}
+.blokes-google-legal{font-size:.74rem;color:#6b645a;margin:6px 0 0;line-height:1.4}
+.blokes-google-legal a{color:#6b645a;text-decoration:underline}
+.blokes-google-divider{display:flex;align-items:center;gap:12px;margin:18px 0;color:#6b645a;font-size:.82rem}
+.blokes-google-divider::before,.blokes-google-divider::after{content:"";flex:1;height:1px;background:#e3dfd6}
+.blokes-google-error{color:#8a1f11;background:#fbeaea;border:1px solid #f1c6c0;border-radius:6px;padding:8px 12px;margin-top:10px;font-size:.85rem}
+
+.blokes-login-shell{max-width:1120px;margin:0 auto}
+.blokes-login-visual{position:relative;overflow:hidden;background:#1E1E1C}
+.blokes-login-cover{position:absolute!important;inset:0;width:100%!important;height:100%!important;max-width:none!important;object-fit:cover;object-position:left center;margin:0!important}
+.blokes-login-logo-plate{position:absolute;right:20px;bottom:20px;z-index:2;background:#1E1E1C;border-radius:10px;padding:14px 18px;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.blokes-login-logo-plate svg{width:140px;height:auto;display:block}
+.blokes-login-card-col{display:flex;align-items:center;justify-content:center;padding:56px 24px}
+.blokes-login-card{width:100%;max-width:380px;margin:0 auto}
+.blokes-login-card h1{font-size:1.6rem;margin:0 0 8px}
+.blokes-login-subtitle{color:#6b645a;margin:0 0 22px;line-height:1.5;font-size:.95rem}
+.blokes-login-password-row{position:relative}
+.blokes-login-password-row label{display:inline-block}
+.blokes-login-forgot{position:absolute;right:0;top:2px;font-size:.78rem;color:#846400;text-decoration:none}
+.blokes-login-remember-row label{display:flex;align-items:center;gap:8px;font-size:.85rem;font-weight:400}
+.blokes-login-submit{width:100%;background:#d19d02!important;border-color:#846400!important;color:#2a1f00!important;font-weight:700;padding:12px 16px;border-radius:7px;text-shadow:none;box-shadow:none}
+.blokes-login-below{margin-top:24px;text-align:center;font-size:.85rem;line-height:1.8}
+.blokes-login-below a{color:#1E1E1C;text-decoration:underline}
+
+@media (min-width:769px){
+    .blokes-login-shell{display:grid;grid-template-columns:1fr 1fr;min-height:560px}
+    .blokes-login-visual{min-height:560px}
+}
+@media (max-width:768px){
+    .blokes-login-visual{display:flex;align-items:center;justify-content:center;padding-block:28px}
+    .blokes-login-cover{display:none}
+    /* La banda entera ya es sólida #1E1E1C en móvil — el logo no necesita
+       su propia placa encima, solo centrarlo sin caja. */
+    .blokes-login-logo-plate{position:static;background:none;padding:0;border-radius:0;box-shadow:none}
+    .blokes-login-logo-plate svg{width:150px}
+    .blokes-login-card-col{padding:28px 20px 40px}
+}
+
+body.login{background:#1E1E1C}
+body.login #login{width:360px;padding-top:6vh}
+body.login #login h1 a{
+    background-image:url("data:image/svg+xml;base64,{$logo_b64}");
+    background-size:contain;background-repeat:no-repeat;background-position:center;
+    width:170px;height:60px;margin:0 auto 26px;
+}
+body.login form#loginform{background:#fff;border-radius:10px;padding:26px 24px;box-shadow:0 10px 30px rgba(0,0,0,.25);border:none;display:flex;flex-direction:column}
+body.login form#loginform .blokes-google-boton{order:-2}
+body.login form#loginform .blokes-google-divider{order:-1}
+body.login .button-primary{width:100%;background:#d19d02;border-color:#846400;text-shadow:none;box-shadow:none;color:#2a1f00;font-weight:700}
+body.login #nav,body.login #backtoblog{text-align:center}
+body.login #nav a,body.login #backtoblog a{color:#f2eee3!important}
+CSS;
+}
+
+// SiteGround Optimizer combina/retrasa el JS inline de la página. Dos
+// scripts inline nuestros tienen que quedar FUERA de ese combinado:
+// - blokesHandleGoogleCredential: si entra en el combinado puede
+//   ejecutarse después de accounts.google.com/gsi/client y GSI ya habría
+//   llamado a window.onGoogleLibraryLoad antes de que exista (con el
+//   guard de más abajo esto ya no rompe el login, pero mejor no tocarlo).
+// - blokesGoogleRedirectTo: comprobado en vivo (28/11) que SI entra en
+//   el combinado — SGO genera un fichero .js distinto por cada valor de
+//   redirect_to (lo hashea junto con el contenido), así que no sirve mal
+//   a otra visita, pero deja en disco un fichero estático nuevo por cada
+//   pedido/página distinta — justo lo que evita excluirlo.
+// Mismo filtro que ya usa sgo_javascript_combine_excluded_external_paths
+// en custom.php del tema (cowork, 28/11), aquí para contenido inline.
+add_filter('sgo_javascript_combine_excluded_inline_content', function ($excluded) {
+    if (!blokes_es_blog_club()) return $excluded;
+    $excluded   = is_array($excluded) ? $excluded : array();
+    $excluded[] = 'blokesHandleGoogleCredential';
+    $excluded[] = 'blokesGoogleRedirectTo';
+    return $excluded;
+});
+
+// wp-login.php: GSI solo en el login normal del club (no en "olvidé mi
+// contraseña" ni registro), igual que en la fase 1.
+add_action('login_enqueue_scripts', function () {
+    if (!blokes_es_blog_club() || !defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) return;
+    wp_enqueue_script('blokes-google-identity', 'https://accounts.google.com/gsi/client', array(), null, true);
+    wp_add_inline_style('login', blokes_google_login_css());
+});
+
+// login_form fires right after el campo de contraseña (comprobado en
+// vivo), no al principio del formulario — por eso el orden visual
+// (Google → «o con tu email» → campos) se fuerza por CSS con
+// flex+order en #loginform más abajo, en vez de depender de un hook
+// que pinte antes, que no existe de forma fiable en wp-login.php.
+add_action('login_form', function () {
+    if (!blokes_es_blog_club() || !defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) return;
+    $redirect_to = isset($_REQUEST['redirect_to']) ? wp_unslash($_REQUEST['redirect_to']) : '';
+    blokes_google_boton_html($redirect_to);
+});
+
+// /club/mi-cuenta/ y checkout del club: GSI solo cuando de verdad hace
+// falta (sin sesión), nunca en el resto del sitio ni en el principal.
+add_action('wp_enqueue_scripts', function () {
+    if (!blokes_es_blog_club() || !defined('GOOGLE_CLIENT_ID') || !GOOGLE_CLIENT_ID) return;
+    if (is_user_logged_in()) return;
+    $en_mi_cuenta = function_exists('is_account_page') && is_account_page();
+    $en_checkout  = function_exists('is_checkout') && is_checkout();
+    if (!$en_mi_cuenta && !$en_checkout) return;
+
+    wp_enqueue_script('blokes-google-identity', 'https://accounts.google.com/gsi/client', array(), null, true);
+    wp_register_style('blokes-google-login-estilos', false, array(), '1.0');
+    wp_enqueue_style('blokes-google-login-estilos');
+    wp_add_inline_style('blokes-google-login-estilos', blokes_google_login_css());
+});
+
+// Botón de Google en el login del checkout del club (invitado). No se
+// rediseña el checkout: solo se añade el botón arriba del usuario/email,
+// en el mismo hook que usa WooCommerce para esa caja de login.
+add_action('woocommerce_checkout_login_form', function () {
+    if (!blokes_es_blog_club()) return;
+    blokes_google_boton_html(wc_get_checkout_url());
+});
+
+// «Salir» no cerraba sesión al primer clic (Ramiro, 28/11): el menú
+// lateral de Mi cuenta y el desplegable de la cabecera (Neve,
+// My_Account::get_account_links()) construyen el enlace de logout con
+// wc_get_endpoint_url('customer-logout', ...), que NO lleva _wpnonce —
+// eso cae en la pantalla genérica de WordPress «¿Estás seguro?», que
+// pasa desapercibida y Ramiro interpreta como que no funciona.
+// wc_logout_url() sí lleva el nonce; con este filtro cualquier sitio que
+// pida la URL del endpoint customer-logout recibe esa en su lugar.
+add_filter('woocommerce_get_endpoint_url', function ($url, $endpoint, $value, $permalink) {
+    if (!blokes_es_blog_club() || $endpoint !== 'customer-logout') return $url;
+    return wc_logout_url($permalink);
+}, 10, 4);
+
+// ============================================================
+//  /club/mi-cuenta/ sin sesión — rediseño completo (Ramiro, 27-28/11).
+//  En vez de tocar la plantilla de WooCommerce/tema, se sustituye
+//  directamente el contenido de la página (el shortcode
+//  [woocommerce_my_account] ya expandido) por nuestro propio
+//  formulario — mismos name="username"/"password"/"rememberme" y el
+//  mismo nonce ("woocommerce-login") que espera
+//  WC_Form_Handler::process_login(), así que el envío funciona igual
+//  que con la plantilla por defecto, solo que con nuestro HTML.
+// ============================================================
+
+// Evita que WooCommerce imprima y limpie los avisos (usuario/contraseña
+// incorrectos, etc.) sobre el HTML por defecto que vamos a descartar —
+// si no, el aviso se consume ahí y nunca llega a nuestro propio
+// wc_print_notices() de más abajo, y los errores de login se verían
+// como si no hubiera pasado nada.
+add_action('wp', function () {
+    if (!blokes_es_blog_club() || is_user_logged_in()) return;
+    if (!function_exists('is_account_page') || !is_account_page()) return;
+    remove_action('woocommerce_account_content', 'wc_print_notices', 10);
+});
+
+// ID del medio de la foto de portada del login — login-foto-vertical-
+// clase-ninos-comprimida.jpg (1054×1400), subida por cowork el 28/11.
+if (!defined('BLOKES_LOGIN_FOTO_ID')) {
+    define('BLOKES_LOGIN_FOTO_ID', 7968);
+}
+
+add_filter('the_content', 'blokes_mi_cuenta_login_club', 20);
+function blokes_mi_cuenta_login_club($content) {
+    if (!blokes_es_blog_club() || is_user_logged_in()) return $content;
+    if (!function_exists('is_account_page') || !is_account_page()) return $content;
+    return blokes_render_mi_cuenta_login_html();
+}
+
+function blokes_render_mi_cuenta_login_html() {
+    $foto_portada = wp_get_attachment_image_url(BLOKES_LOGIN_FOTO_ID, 'full');
+    ob_start();
+    ?>
+    <div class="blokes-login-shell">
+        <div class="blokes-login-visual">
+            <?php if ($foto_portada) : ?>
+                <img class="blokes-login-cover" src="<?php echo esc_url($foto_portada); ?>" alt="" />
+            <?php endif; ?>
+            <div class="blokes-login-logo-plate"><?php echo blokes_google_logo_mostaza_svg(); ?></div>
+        </div>
+        <div class="blokes-login-card-col">
+            <div class="blokes-login-card">
+                <?php wc_print_notices(); ?>
+                <h1>Entra en tu cuenta</h1>
+                <p class="blokes-login-subtitle">Tus clases, tu progreso en Blokes y tus pagos, en un sitio.</p>
+
+                <?php blokes_google_boton_html(wc_get_page_permalink('myaccount')); ?>
+
+                <form class="woocommerce-form woocommerce-form-login login" method="post">
+                    <?php do_action('woocommerce_login_form_start'); ?>
+                    <p class="form-row form-row-wide">
+                        <label for="username">Usuario o email&nbsp;<span class="required">*</span></label>
+                        <input type="text" class="woocommerce-Input woocommerce-Input--text input-text" name="username" id="username" autocomplete="username"
+                            value="<?php echo (!empty($_POST['username'])) ? esc_attr(wp_unslash($_POST['username'])) : ''; ?>" />
+                    </p>
+                    <p class="form-row form-row-wide blokes-login-password-row">
+                        <label for="password">Contraseña&nbsp;<span class="required">*</span></label>
+                        <a class="blokes-login-forgot" href="<?php echo esc_url(wp_lostpassword_url()); ?>">¿Olvidaste tu contraseña?</a>
+                        <input class="woocommerce-Input woocommerce-Input--text input-text" type="password" name="password" id="password" autocomplete="current-password" />
+                    </p>
+                    <?php do_action('woocommerce_login_form'); ?>
+                    <p class="form-row blokes-login-remember-row">
+                        <label for="rememberme">
+                            <input name="rememberme" type="checkbox" id="rememberme" value="forever" checked="checked" /> Recuérdame
+                        </label>
+                    </p>
+                    <?php wp_nonce_field('woocommerce-login', 'woocommerce-login-nonce'); ?>
+                    <?php do_action('woocommerce_login_form_end'); ?>
+                    <p class="form-row">
+                        <button type="submit" class="woocommerce-button button woocommerce-form-login__submit blokes-login-submit" name="login" value="Entrar">Entrar</button>
+                    </p>
+                </form>
+
+                <div class="blokes-login-below">
+                    <p><a href="https://rocomadrid.com/club/clases-de-escalada-madrid/">¿Todavía no eres del club? Mira las clases</a></p>
+                    <p><a href="https://wa.me/34692503272?text=<?php echo rawurlencode('Hola, tengo un problema para entrar en mi cuenta del club.'); ?>" target="_blank" rel="noopener">¿Problemas para entrar? Escríbenos por WhatsApp</a></p>
+                </div>
+            </div>
+        </div>
+    </div>
+    <?php
+    return ob_get_clean();
+}
+
+// ============================================================
 //  REST routes — blokes/v1  (unchanged from v1.5.1)
 // ============================================================
 
@@ -625,6 +1457,25 @@ add_action('rest_api_init', function() {
         'methods'             => 'POST',
         'callback'            => 'blokes_upload_image',
         'permission_callback' => function() { return blokes_can_supervise(); },
+    ));
+
+    // 6/12 (Ramiro, espacio en servidor — SiteGround StartUp 10GB, 7,55GB usados): "botón para
+    // socios" → blokes_es_socio(), más estricto que blokes_can_supervise() (que también deja
+    // entrar a profesor/gestion/tablet). Ver blokes_liberar_medios_de_bloke() más abajo.
+    register_rest_route('blokes/v1', '/almacenamiento', array(
+        'methods'             => 'GET',
+        'callback'            => 'blokes_almacenamiento_resumen',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    register_rest_route('blokes/v1', '/retirados-espacio', array(
+        'methods'             => 'GET',
+        'callback'            => 'blokes_retirados_espacio_simular',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    register_rest_route('blokes/v1', '/retirados-liberar', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_retirados_espacio_liberar',
+        'permission_callback' => function() { return blokes_es_socio(); },
     ));
 
     // "Instala Blokes" (NOTAS_PARA_CODE_instalar_app.md) — para ver en Supervisión si el
@@ -759,6 +1610,12 @@ add_action('rest_api_init', function() {
     // 23/11 15:53 (Ramiro): Eva (gestión) tiene que poder cambiar lo mismo que Álvaro o un socio
     // en la compe — progreso_equip_puede_todo_compe() añade el rol gestion sin tocar lo de arriba.
     $equip_jefe_perm = function() { return progreso_equip_puede_todo_compe(); };
+    // 11/12 (Ramiro, "tiempos, horas por equipador..."): los tipos de tarea (tiempos,
+    // periodicidad, duración) y las horas/días de cada equipador pasan a ser SOLO de un socio
+    // — ni Álvaro ni gestión, que hasta ahora entraban por $equip_perm/$equip_jefe_perm. No
+    // basta con ocultar el botón: el backend tiene que devolver 403 también si llega directo a
+    // la API, igual que ya se exige para email/responsable en progreso_equip_update_worker().
+    $equip_socio_perm = function() { return blokes_es_socio(); };
 
     register_rest_route('progreso/v1', '/equipacion/config', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_config', 'permission_callback' => $equip_perm,
@@ -767,16 +1624,26 @@ add_action('rest_api_init', function() {
         'methods' => 'GET', 'callback' => 'progreso_equip_get_all_task_types', 'permission_callback' => $equip_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/task-types', array(
-        'methods' => 'POST', 'callback' => 'progreso_equip_create_task_type', 'permission_callback' => $equip_perm,
+        'methods' => 'POST', 'callback' => 'progreso_equip_create_task_type', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/task-types/(?P<id>[a-z0-9_-]+)', array(
-        'methods' => 'PUT', 'callback' => 'progreso_equip_update_task_type', 'permission_callback' => $equip_perm,
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_task_type', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/task-types/(?P<id>[a-z0-9_-]+)', array(
-        'methods' => 'DELETE', 'callback' => 'progreso_equip_deactivate_task_type', 'permission_callback' => $equip_perm,
+        'methods' => 'DELETE', 'callback' => 'progreso_equip_deactivate_task_type', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/tasks', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_create_loose_task', 'permission_callback' => $equip_jefe_perm,
+    ));
+
+    // 12/12 (bloque 0, "Proponer cambio"): cualquiera con acceso a Organización puede proponer;
+    // solo un socio ve todas y las acepta/rechaza de verdad.
+    register_rest_route('progreso/v1', '/equipacion/propuestas', array(
+        array('methods' => 'GET',  'callback' => 'progreso_equip_get_propuestas', 'permission_callback' => $equip_perm),
+        array('methods' => 'POST', 'callback' => 'progreso_equip_crear_propuesta', 'permission_callback' => $equip_perm),
+    ));
+    register_rest_route('progreso/v1', '/equipacion/propuestas/(?P<id>\d+)/resolver', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_resolver_propuesta', 'permission_callback' => $equip_socio_perm,
     ));
 
     register_rest_route('progreso/v1', '/equipacion/workers', array(
@@ -849,6 +1716,17 @@ add_action('rest_api_init', function() {
         array('methods' => 'PUT',    'callback' => 'progreso_equip_update_assignment', 'permission_callback' => $equip_jefe_perm),
         array('methods' => 'DELETE', 'callback' => 'progreso_equip_delete_assignment',  'permission_callback' => $equip_jefe_perm),
     ));
+    // 11/12 (Ramiro): "Quitar de la semana" sin perder el histórico — distinto del DELETE de
+    // arriba (que solo borra una asignación vacía, sin tareas ni bloques).
+    register_rest_route('progreso/v1', '/equipacion/assignments/(?P<id>\d+)/quitar', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_quitar_assignment', 'permission_callback' => $equip_jefe_perm,
+    ));
+    // 12/12 (fase 2, bloque 6): orden de "hacerlo" dentro de la columna de una persona —
+    // arrastrar en escritorio, flechas arriba/abajo en móvil. Álvaro puede reordenar aunque no
+    // pueda editar tipos/horas (bloque 0: "Álvaro SÍ puede reordenar/reasignar tareas").
+    register_rest_route('progreso/v1', '/equipacion/assignments/(?P<id>\d+)/orden', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_reordenar_tareas', 'permission_callback' => $equip_jefe_perm,
+    ));
 
     register_rest_route('progreso/v1', '/equipacion/today', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_today', 'permission_callback' => $equip_perm,
@@ -917,6 +1795,19 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/photo', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_upload_comp_block_photo', 'permission_callback' => $equip_perm,
     ));
+    // 29/11, punto 3: foto con la ruta marcada y vídeo — mismo mecanismo que la foto inicial de
+    // arriba, dos campos aparte (progreso_equip_upload_comp_block_media(), parametrizada por
+    // campo en vez de duplicar la función entera tres veces).
+    register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/photo-ruta', array(
+        'methods' => 'POST',
+        'callback' => function ($request) { return progreso_equip_upload_comp_block_media($request, 'photo_ruta_url', 'photo_ruta_attachment_id', 'photoRutaUrl'); },
+        'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/video', array(
+        'methods' => 'POST',
+        'callback' => function ($request) { return progreso_equip_upload_comp_block_media($request, 'video_url', 'video_attachment_id', 'videoUrl'); },
+        'permission_callback' => $equip_perm,
+    ));
     // 24/11 17:10, punto 3: historial del bloque (quién, cuándo, antes→después) — mismo permiso
     // de lectura/edición que el resto de la ficha.
     register_rest_route('progreso/v1', '/equipacion/comp-blocks/(?P<id>\d+)/historial', array(
@@ -959,6 +1850,20 @@ add_action('rest_api_init', function() {
         // salga como 403 normal de WP REST en vez de dentro de la respuesta.
         'methods' => 'POST', 'callback' => 'progreso_equip_set_modo_compe', 'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 30/11 (Ramiro): "borramos todos los participantes actuales, que eran de prueba" — vaciar
+    // de un tirón resultados/categorías/rápidos de UNA compe, sin tocar los bloques/mapa/fotos.
+    // Mismo nivel de permiso que encender/apagar el modo compe (solo un socio, acción que no se
+    // puede deshacer).
+    // 5/12 (Ramiro): cierre RETROACTIVO de las tareas de equipación de una compe que ya se apagó
+    // ANTES de este arreglo (p. ej. la compe 7) — a partir de ahora apagar el modo compe ya lo
+    // hace solo (progreso_equip_cerrar_tareas_de_competicion), esto es solo para ponerse al día
+    // con lo que quedó colgando de antes.
+    register_rest_route('progreso/v1', '/equipacion/competitions/(?P<id>\d+)/cerrar-tareas', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_cerrar_tareas_de_competicion_endpoint', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    register_rest_route('progreso/v1', '/equipacion/competitions/(?P<id>\d+)/participantes', array(
+        'methods' => 'DELETE', 'callback' => 'progreso_equip_competition_vaciar_participantes', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('progreso/v1', '/compe/estado', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_estado', 'permission_callback' => '__return_true',
     ));
@@ -982,6 +1887,46 @@ add_action('rest_api_init', function() {
     ));
     register_rest_route('progreso/v1', '/compe/mis-resultados', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_mis_resultados', 'permission_callback' => 'is_user_logged_in',
+    ));
+    // 2/12 (Ramiro, URGENTE, compe 7): olvidos de recepción fuera de la ventana de 2 h que
+    // Ramiro decide que SÍ cuenten — solo un socio puede forzarlo (permission_callback aparte,
+    // no basta can_supervise). Queda en comp_resultado_log como cualquier otro cambio.
+    register_rest_route('progreso/v1', '/compe/resultado/forzar-dentro-tiempo', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_forzar_dentro_tiempo', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    // 5/12 (Ramiro, compe 7 ya apagada): /compe/resultado exige modo_activo (o is_test) — para
+    // poder quitar un resultado de una compe YA CERRADA (caso Martina Teixeira duplicada) hace
+    // falta un camino aparte, solo socio, desde Organización → Compe → Participantes. Nunca
+    // reapunta ni crea nada, solo quita.
+    register_rest_route('progreso/v1', '/compe/organizacion/quitar-resultado', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_quitar_resultado_organizacion', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    // 10/12 (Ramiro, compe 7 ya cerrada, caso Andrés Chazarra): apuntar un resultado de alguien
+    // que no pudo venir, sin encender el modo compe (eso lo abriría para todos y cambiaría la
+    // clasificación en directo) — solo socio, desde Organización → Compe → Participantes.
+    register_rest_route('progreso/v1', '/compe/organizacion/apuntar-resultado', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_apuntar_resultado_organizacion', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    // 10/12 (Ramiro, caso Andrés García Seijas): al revés que el caso Chazarra — completó bloques
+    // de la compe HOY en su Colección normal, pero no se apuntaron como resultado de la compe.
+    // Solo lectura: lista qué bloques de esta compe completó hoy y todavía no tiene en
+    // comp_resultados, para poder apuntarlos con /compe/organizacion/apuntar-resultado sin tener
+    // que adivinar cuáles son.
+    register_rest_route('progreso/v1', '/compe/organizacion/completados-hoy-no-compe', array(
+        'methods' => 'GET', 'callback' => 'progreso_compe_organizacion_completados_hoy_no_compe', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    // 5/12 (Ramiro): corregir el nombre de un participante rápido ya creado (caso "hugo horn" →
+    // "Hugo Horn") — solo socio, Organización → Compe → Participantes.
+    register_rest_route('progreso/v1', '/compe/participante-rapido/renombrar', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_renombrar_participante_rapido', 'permission_callback' => function() { return blokes_es_socio(); },
+    ));
+    // 30/11 (Ramiro): estrellas de tablet (profe/recepción) AL BLOQUE, no a una persona — cada
+    // toque suma un voto nuevo (nunca un sí/no); deshacer borra ese voto concreto por su id.
+    register_rest_route('progreso/v1', '/compe/estrella-tablet', array(
+        'methods' => 'POST', 'callback' => 'progreso_compe_estrella_tablet_votar', 'permission_callback' => 'is_user_logged_in',
+    ));
+    register_rest_route('progreso/v1', '/compe/estrella-tablet/(?P<voteId>\d+)', array(
+        'methods' => 'DELETE', 'callback' => 'progreso_compe_estrella_tablet_deshacer', 'permission_callback' => 'is_user_logged_in',
     ));
     // Pantalla de la tele: público, sin login (Ramiro, punto 5).
     register_rest_route('progreso/v1', '/compe/clasificacion', array(
@@ -1022,6 +1967,12 @@ add_action('rest_api_init', function() {
     // Compe → Participantes, solo profes/gestión/socio (ver progreso_compe_puede_corregir_categoria).
     register_rest_route('progreso/v1', '/compe/participantes', array(
         'methods' => 'GET', 'callback' => 'progreso_compe_participantes_listar',
+        'permission_callback' => function() { return progreso_compe_puede_corregir_categoria(); },
+    ));
+    // 30/11 20:25 (URGENTE, bug del bloque 17): historial de cambios de UN participante — mismo
+    // permiso que la lista de Participantes, se abre desde ahí.
+    register_rest_route('progreso/v1', '/compe/participante-historial', array(
+        'methods' => 'GET', 'callback' => 'progreso_compe_participante_historial',
         'permission_callback' => function() { return progreso_compe_puede_corregir_categoria(); },
     ));
     // 23/11 06:50/06:47: tabla de puntos por bloque — visible para quien puede supervisar
@@ -1177,6 +2128,43 @@ add_action('rest_api_init', function() {
         'callback'            => 'superadmin_gestion_vuelve_tras_lesion',
         'permission_callback' => $sa_perm,
     ));
+    // 26/11 (caso Sergio Díaz #7151, URGENTE): corrección puntual de un pedido que YA está
+    // "completado" con total/fecha equivocados (vuelve-tras-lesion/marcar-cobrado no lo
+    // encuentran porque ya no está "pending") — simular por defecto, solo escribe con
+    // confirmar=true.
+    register_rest_route('superadmin/v1', '/gestion/pedidos/(?P<id>\d+)/corregir-completado', array(
+        'methods'             => 'POST',
+        'callback'            => 'superadmin_gestion_pedido_corregir_completado',
+        'permission_callback' => $sa_perm,
+    ));
+    // 26/11 (caso Álvaro Herrero #6961): reenganchar un pedido YA facturado a la suscripción
+    // actual del alumno y completarlo otra vez, sin que FactuPress deba reemitir factura.
+    register_rest_route('superadmin/v1', '/gestion/pedidos/(?P<id>\d+)/reenganchar', array(
+        'methods'             => 'POST',
+        'callback'            => 'superadmin_gestion_pedido_reenganchar',
+        'permission_callback' => $sa_perm,
+    ));
+    // 26/11 (casos #7953/#7349): date_paid es de solo lectura por REST wc/v3 — corrección puntual.
+    register_rest_route('superadmin/v1', '/gestion/pedidos/(?P<id>\d+)/corregir-fecha-pago', array(
+        'methods'             => 'POST',
+        'callback'            => 'superadmin_gestion_pedido_corregir_fecha_pago',
+        'permission_callback' => $sa_perm,
+    ));
+    // 26/11 (cowork, nota 08:35 — facturas canceladas/devueltas a revisar): de solo lectura,
+    // nunca anula ni rectifica nada — junta lo necesario para decidir cada caso (duplicado,
+    // impago real, rectificativa) sin tener que abrir cada pedido/suscripción uno a uno.
+    register_rest_route('superadmin/v1', '/gestion/pedidos/auditoria', array(
+        'methods' => 'GET', 'callback' => 'superadmin_gestion_pedidos_auditoria', 'permission_callback' => $sa_perm,
+    ));
+    // 26/11 (informe #2): pedidos sin enlazar + pending-cancel con fin pasado + cancelados por
+    // tiempo sin sub en vigor. Solo lectura.
+    register_rest_route('superadmin/v1', '/gestion/informe-pedidos-sin-enlazar', array(
+        'methods' => 'GET', 'callback' => 'superadmin_gestion_informe_pedidos_sin_enlazar', 'permission_callback' => $sa_perm,
+    ));
+    // 26/11 (para quitar Bizum del checkout en subs sin adivinar su id de gateway).
+    register_rest_route('superadmin/v1', '/gestion/payment-gateways', array(
+        'methods' => 'GET', 'callback' => 'superadmin_gestion_payment_gateways_listar', 'permission_callback' => $sa_perm,
+    ));
     register_rest_route('superadmin/v1', '/gestion/facturas-pendientes', array(
         'methods'             => 'GET',
         'callback'            => 'superadmin_gestion_facturas_pendientes',
@@ -1205,6 +2193,13 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/gestion/reanudar', array(
         'methods'             => 'POST',
         'callback'            => 'superadmin_gestion_reanudar',
+        'permission_callback' => $sa_perm,
+    ));
+    // "Paga clases sueltas" (26/11, Ramiro): pausa + motivo + cancela pendientes + cancela la
+    // sub vieja duplicada si la hay, todo en un botón — Eva lo hace sola desde la ficha.
+    register_rest_route('superadmin/v1', '/gestion/paga-clases-sueltas', array(
+        'methods'             => 'POST',
+        'callback'            => 'superadmin_gestion_paga_clases_sueltas',
         'permission_callback' => $sa_perm,
     ));
     // 19/11 21:30 (Eva/cowork, punto 2 — Borja Erice): congelar uno o varios meses de un
@@ -1238,6 +2233,18 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/gestion/avisar-duplicado', array(
         'methods'             => 'POST',
         'callback'            => 'superadmin_gestion_avisar_duplicado',
+        'permission_callback' => $sa_perm,
+    ));
+    // 1/12 (Ramiro, punto 2): cuentas nuevas por Google que coinciden con otra ya existente —
+    // revisar y fusionar en Grupos, nunca solo.
+    register_rest_route('superadmin/v1', '/gestion/cuentas-repetidas-google', array(
+        'methods'             => 'GET',
+        'callback'            => 'blokes_google_cuentas_repetidas_listar',
+        'permission_callback' => $sa_perm,
+    ));
+    register_rest_route('superadmin/v1', '/gestion/cuentas-repetidas-google/fusionar', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_google_cuentas_repetidas_fusionar',
         'permission_callback' => $sa_perm,
     ));
     register_rest_route('superadmin/v1', '/gestion/exento', array(
@@ -1448,6 +2455,12 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/gestion/sync-grupos/informe-autoaplicados', array(
         'methods' => 'GET', 'callback' => 'superadmin_sync_grupos_informe_autoaplicados', 'permission_callback' => $sa_perm,
     ));
+    // 26/11 08:35 (cowork, URGENTE antes del 3/12): adelantados de importe 0 que dejó el
+    // auto-aplicado, todavía sentados en wp_blokes_adelantados — de solo lectura, nunca borra
+    // nada (para eso ya existe POST /gestion/adelantados/{id}/anular).
+    register_rest_route('superadmin/v1', '/gestion/sync-grupos/informe-adelantados-cero', array(
+        'methods' => 'GET', 'callback' => 'superadmin_sync_grupos_informe_adelantados_cero', 'permission_callback' => $sa_perm,
+    ));
     // 18/11 (Ramiro): celdas "TA 17/11/2026" que la propia sincronización escribió en el Excel
     // de Eva por error — informe (solo lee) y limpieza (deja la celda vacía, nunca inventa un dato).
     register_rest_route('superadmin/v1', '/gestion/sync-grupos/informe-celdas-escritas', array(
@@ -1455,6 +2468,15 @@ add_action('rest_api_init', function() {
     ));
     register_rest_route('superadmin/v1', '/gestion/sync-grupos/limpiar-celdas-escritas', array(
         'methods' => 'POST', 'callback' => 'superadmin_sync_grupos_limpiar_celdas_escritas', 'permission_callback' => $sa_perm,
+    ));
+    // 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): informe (solo lee) y corrección (solo la
+    // celda de método, nunca importe/fecha) de los cobros manuales de Grupos desde el 9/12 que
+    // el gancho automático dejó mal escritos como "WEB" en vez del método real.
+    register_rest_route('superadmin/v1', '/gestion/sync-grupos/auditoria-web', array(
+        'methods' => 'GET', 'callback' => 'superadmin_sync_grupos_auditoria_web', 'permission_callback' => $sa_perm,
+    ));
+    register_rest_route('superadmin/v1', '/gestion/sync-grupos/corregir-web', array(
+        'methods' => 'POST', 'callback' => 'superadmin_sync_grupos_corregir_web', 'permission_callback' => $sa_perm,
     ));
     // WP-Cron no corre de fiar con poco tráfico (pseudo-cron: solo se dispara si entra una
     // visita después de la hora programada) — Ramiro, NOTAS_PARA_CODE_sync_grupos.md 3/11 17:05:
@@ -2139,6 +3161,41 @@ function superadmin_expenses_apertura_set($request) {
     return rest_ensure_response(blokes_expenses_apertura_get($year, $entity));
 }
 
+// Movimientos deduplicados de una entidad — mismo criterio que "la línea" (ver
+// blokes_expenses_neto_mensual_real): el MÁXIMO de ocurrencias de cada blokes_exp_item_key()
+// entre ficheros/meses guardados, nunca la suma (dos iguales el mismo día DENTRO de un mismo
+// fichero son reales y no se funden). $year_prefix (opcional, "YYYY") filtra a los options de ese
+// año, para el cuadre de P&L; sin filtro, para "la línea" (histórico completo).
+function blokes_exp_items_dedup($entity, $year_prefix = null) {
+    global $wpdb;
+    $like = $year_prefix
+        ? $wpdb->esc_like('blokes_exp_' . $year_prefix . '_') . '%_' . $wpdb->esc_like($entity)
+        : 'blokes_exp_%_' . $wpdb->esc_like($entity);
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s", $like
+    ), ARRAY_A);
+    $max_por_key = array();
+    $ejemplo_por_key = array();
+    foreach ($rows as $row) {
+        $saved = json_decode($row['option_value'], true);
+        if (!$saved || !is_array($saved['items'] ?? null)) continue;
+        $cuenta_fichero = array();
+        foreach ($saved['items'] as $item) {
+            $k = blokes_exp_item_key($item);
+            $cuenta_fichero[$k] = ($cuenta_fichero[$k] ?? 0) + 1;
+            if (!isset($ejemplo_por_key[$k])) $ejemplo_por_key[$k] = $item;
+        }
+        foreach ($cuenta_fichero as $k => $n) {
+            $max_por_key[$k] = max($max_por_key[$k] ?? 0, $n);
+        }
+    }
+    $out = array();
+    foreach ($max_por_key as $k => $n) {
+        $out[] = array('item' => $ejemplo_por_key[$k], 'n' => $n);
+    }
+    return $out;
+}
+
 // Cuadre saldo↔resultado de una entidad, por AÑO (NOTAS_PARA_CODE_gastos_banco.md, 15/11
 // 11:00/11:15, corrige el 10:55 que Ramiro anuló; generalizado a Rocoteca en 11:45): apertura del
 // año + ingresos − gastos (SIN "Uso de Rocódromo", que no es gasto/ingreso real — los gastos de
@@ -2146,36 +3203,40 @@ function superadmin_expenses_apertura_set($request) {
 // Rocódromo" (línea aparte, informativa — SALE del Club, ENTRA en la Rocoteca) = saldo de hoy.
 // Solo sobre el año en curso (no todo el histórico — usar todo el histórico fue el bug del
 // 10:55/11:15: ancla mal el saldo inicial).
+// 25/11 10:25: usa los MISMOS movimientos que "la línea" (blokes_exp_items_dedup, sin excluir
+// nada salvo Uso de Rocódromo, que ya se separa aparte) — antes, un movimiento marcado "excluido"
+// (casilla manual al revisar, o "transferencia entre cuentas") se descartaba del todo aquí pero
+// SÍ contaba en la línea, dejando resultado/saldoEsperado por debajo del real (Carolina Materiales
+// Octubre, −400 € del 06/11, es uno de ellos). Se siguen listando en "excluidosNoRocodromo" (ya
+// no afecta al resultado, es solo para ver qué eran sin adivinar).
 function blokes_expenses_cuadre($year = null, $entity = 'club') {
     $year   = $year ?: intval((new DateTime())->format('Y'));
     $entity = sanitize_key($entity) ?: 'club';
-    global $wpdb;
-    $like = $wpdb->esc_like('blokes_exp_' . $year . '_') . '%_' . $wpdb->esc_like($entity);
-    $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s", $like
-    ), ARRAY_A);
     $resultado = 0.0; $traspasos_salida = 0.0; $traspasos_entrada = 0.0;
-    foreach ($rows as $row) {
-        $saved = json_decode($row['option_value'], true);
-        if (!$saved || !is_array($saved['items'] ?? null)) continue;
-        foreach ($saved['items'] as $item) {
-            $concepto_norm = function_exists('iconv')
-                ? strtolower(iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $item['concepto'] ?? ''))
-                : strtolower($item['concepto'] ?? '');
-            $amt = abs(floatval($item['importe'] ?? 0));
-            // "Uso de Rocódromo": sale de la cuenta del Club y entra en la de la Rocoteca, pero
-            // NO es gasto del Club ni ingreso de la Rocoteca (Ramiro, 15/11 11:00: los gastos de
-            // la Rocoteca con ese dinero ya se contabilizan ahí) — se aparta en su propia línea
-            // para el cuadre de saldo de cada entidad, nunca en "gastos"/"ingresos".
-            if (strpos($concepto_norm, 'rocodromo') !== false) {
-                $seccion = $item['section'] ?? 'costes';
-                if ($seccion === 'costes') $traspasos_salida += $amt; else $traspasos_entrada += $amt;
-                continue;
-            }
-            $es_interno = strpos($concepto_norm, 'transferencia entre cuentas') !== false || $item['excluded'];
-            if ($es_interno) continue;
-            if (($item['section'] ?? 'costes') === 'costes') $resultado -= $amt; else $resultado += $amt;
+    $excluidos_no_rocodromo = array();
+    foreach (blokes_exp_items_dedup($entity, (string) $year) as $row) {
+        $item = $row['item']; $n = $row['n'];
+        $concepto_norm = function_exists('iconv')
+            ? strtolower(iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $item['concepto'] ?? ''))
+            : strtolower($item['concepto'] ?? '');
+        $amt = abs(floatval($item['importe'] ?? 0)) * $n;
+        // "Uso de Rocódromo": sale de la cuenta del Club y entra en la de la Rocoteca, pero
+        // NO es gasto del Club ni ingreso de la Rocoteca (Ramiro, 15/11 11:00: los gastos de
+        // la Rocoteca con ese dinero ya se contabilizan ahí) — se aparta en su propia línea
+        // para el cuadre de saldo de cada entidad, nunca en "gastos"/"ingresos".
+        if (strpos($concepto_norm, 'rocodromo') !== false) {
+            $seccion = $item['section'] ?? 'costes';
+            if ($seccion === 'costes') $traspasos_salida += $amt; else $traspasos_entrada += $amt;
+            continue;
         }
+        $es_interno = strpos($concepto_norm, 'transferencia entre cuentas') !== false || !empty($item['excluded']);
+        if ($es_interno) {
+            $excluidos_no_rocodromo[] = array(
+                'fecha' => $item['fecha'] ?? '', 'concepto' => $item['concepto'] ?? '',
+                'importe' => round(floatval($item['importe'] ?? 0), 2), 'n' => $n,
+            );
+        }
+        if (($item['section'] ?? 'costes') === 'costes') $resultado -= $amt; else $resultado += $amt;
     }
     $apertura       = blokes_expenses_apertura_get($year, $entity);
     $saldo_hoy_data = blokes_expenses_saldo_real($entity);
@@ -2191,6 +3252,7 @@ function blokes_expenses_cuadre($year = null, $entity = 'club') {
         'saldoEsperado' => $saldo_esperado,
         'saldoHoy' => $saldo_hoy, 'fechaHoy' => $saldo_hoy_data['fecha'],
         'diferencia' => $diferencia,
+        'excluidosNoRocodromo' => $excluidos_no_rocodromo,
     );
 }
 
@@ -2668,7 +3730,22 @@ function blokes_create_with_acf($request) {
 
     if (is_wp_error($post_id)) return $post_id;
 
-    if ($featured_media) set_post_thumbnail($post_id, $featured_media);
+    // 2/12 (bug "vídeo huérfano" — un bloke con solo vídeo salía "Sin imagen" en Colección):
+    // set_post_thumbnail descarta en silencio un adjunto que no sea imagen (un vídeo no puede
+    // ser la imagen destacada de WordPress, y no avisa de nada) — si no es imagen, se mete en
+    // bloke_gallery en vez de perderse. 6/12 (Ramiro, "elegir destacado incluso si es vídeo"):
+    // bloke_featured_id (post meta, no ACF — mismo patrón que bloke_colorPresa más abajo) guarda
+    // SIEMPRE la portada elegida a mano, sea imagen o vídeo — es lo que lee el frontend
+    // (useWordPressPosts.js) para saber qué archivo poner primero cuando WordPress no puede.
+    if ($featured_media) {
+        if (wp_attachment_is_image($featured_media)) {
+            set_post_thumbnail($post_id, $featured_media);
+        } elseif (is_array($acf_fields)) {
+            $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
+            $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($featured_media), $galeria_previa)));
+        }
+        update_post_meta($post_id, 'bloke_featured_id', $featured_media);
+    }
 
     if (is_array($acf_fields)) {
         foreach ($acf_fields as $field_name => $field_value) {
@@ -2697,9 +3774,29 @@ function blokes_update_acf($request) {
         wp_update_post(array('ID' => $post_id, 'post_title' => sanitize_text_field($title)));
     }
 
+    // 2/12 (mismo arreglo que blokes_create_with_acf): un vídeo no puede ser la imagen
+    // destacada — set_post_thumbnail lo descarta en silencio, así que si no es una imagen de
+    // verdad se mete en bloke_gallery en vez de perderse. 6/12: bloke_featured_id (post meta)
+    // guarda la portada elegida de verdad, sea imagen o vídeo — arregla que update-acf
+    // ignorase un vídeo elegido a mano como destacado (antes esto solo tocaba el
+    // featured_media NATIVO de WordPress, que nunca puede ser un vídeo).
     if ($featured_media !== null) {
         $media_id = intval($featured_media);
-        $media_id > 0 ? set_post_thumbnail($post_id, $media_id) : delete_post_thumbnail($post_id);
+        if ($media_id > 0) {
+            if (wp_attachment_is_image($media_id)) {
+                set_post_thumbnail($post_id, $media_id);
+            } else {
+                delete_post_thumbnail($post_id);
+                if (is_array($acf_fields)) {
+                    $galeria_previa = is_array($acf_fields['bloke_gallery'] ?? null) ? $acf_fields['bloke_gallery'] : array();
+                    $acf_fields['bloke_gallery'] = array_values(array_unique(array_merge(array($media_id), $galeria_previa)));
+                }
+            }
+            update_post_meta($post_id, 'bloke_featured_id', $media_id);
+        } else {
+            delete_post_thumbnail($post_id);
+            delete_post_meta($post_id, 'bloke_featured_id');
+        }
     }
 
     if (is_array($acf_fields)) {
@@ -3025,14 +4122,274 @@ function blokes_delete_with_media($request) {
         return $updated;
     }
 
+    // 6/12 (Ramiro, espacio en servidor): al retirar, borra ya mismo sus vídeos y deja solo la
+    // portada en pequeño. Si está en el Hall of Fame, blokes_liberar_medios_de_bloke() no toca
+    // nada (lo informa con 'omitido' => true).
+    $medios = blokes_liberar_medios_de_bloke($post_id, false);
+
     return array(
-        'success'    => true,
-        'post_id'    => $post_id,
-        'retired'    => true,
-        'retired_at' => $retired_at,
-        'retired_by' => $retired_by,
-        'message'    => 'Bloke retirado (oculto de la colección, histórico conservado)',
+        'success'         => true,
+        'post_id'         => $post_id,
+        'retired'         => true,
+        'retired_at'      => $retired_at,
+        'retired_by'      => $retired_by,
+        'medios_borrados' => $medios,
+        'message'         => 'Bloke retirado (oculto de la colección, histórico conservado)',
     );
+}
+
+// 6/12 (Ramiro, "Vídeos y espacio en servidor" — SiteGround StartUp 10GB, 7,55GB usados, solo
+// 12 vídeos recientes ya suman 770MB): el vídeo es lo que más pesa con diferencia. Al retirar un
+// bloke (o al barrer los que ya estaban retirados, vía el botón de Superadmin) se borran del
+// servidor sus archivos de VÍDEO y se deja solo una foto de portada reducida a máx. 800px para
+// el histórico (subzona, color, fechas que usan Estadísticas y Hall of Fame). Si el bloke está
+// en el Hall of Fame no se toca NADA — se queda tal cual para siempre.
+// $dry_run=true no borra ni reduce nada, solo cuenta cuánto se liberaría (paso 1 del botón de
+// Superadmin: simular antes de borrar de verdad).
+// Nunca "inventa" una foto: si el bloke solo tenía vídeo (sin ninguna foto en su galería), tras
+// borrar el vídeo no queda nada que mostrar — se informa con 'con_foto_historico' => false.
+function blokes_liberar_medios_de_bloke($post_id, $dry_run = false) {
+    $hof = get_option('blokes_hall_of_fame', array());
+    foreach ((array) $hof as $entry) {
+        if (intval($entry['postId'] ?? 0) === intval($post_id)) {
+            return array('post_id' => $post_id, 'omitido' => true, 'motivo' => 'hall_of_fame', 'archivos' => 0, 'bytes' => 0);
+        }
+    }
+
+    $galeria = get_field('bloke_gallery', $post_id);
+    if (!is_array($galeria)) $galeria = array();
+
+    $videos = array();
+    $imagenes = array();
+    foreach ($galeria as $item) {
+        $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+        if (!$att_id) continue;
+        if (wp_attachment_is_image($att_id)) {
+            $imagenes[] = $att_id;
+        } else {
+            $videos[] = $att_id;
+        }
+    }
+
+    if (empty($videos)) {
+        return array('post_id' => $post_id, 'omitido' => false, 'archivos' => 0, 'bytes' => 0, 'con_foto_historico' => !empty($imagenes));
+    }
+
+    $bytes = 0;
+    foreach ($videos as $att_id) {
+        $path = get_attached_file($att_id);
+        if ($path && file_exists($path)) $bytes += filesize($path);
+    }
+
+    $featured_id = (int) get_post_meta($post_id, 'bloke_featured_id', true);
+    $cover_id = ($featured_id && in_array($featured_id, $imagenes, true)) ? $featured_id : (!empty($imagenes) ? $imagenes[0] : 0);
+
+    if ($dry_run) {
+        return array(
+            'post_id' => $post_id, 'omitido' => false,
+            'archivos' => count($videos), 'bytes' => $bytes,
+            'con_foto_historico' => (bool) $cover_id,
+        );
+    }
+
+    foreach ($videos as $att_id) {
+        wp_delete_attachment($att_id, true);
+    }
+
+    update_field('bloke_gallery', $imagenes, $post_id);
+
+    if ($featured_id && !in_array($featured_id, $imagenes, true)) {
+        if ($cover_id) {
+            update_post_meta($post_id, 'bloke_featured_id', $cover_id);
+        } else {
+            delete_post_meta($post_id, 'bloke_featured_id');
+        }
+    }
+
+    if ($cover_id) {
+        blokes_reducir_imagen_a_max($cover_id, 800);
+        set_post_thumbnail($post_id, $cover_id);
+    }
+
+    return array(
+        'post_id' => $post_id, 'omitido' => false,
+        'archivos' => count($videos), 'bytes' => $bytes,
+        'con_foto_historico' => (bool) $cover_id,
+    );
+}
+
+// Reduce la imagen ORIGINAL (mismo adjunto, misma URL — nada que ya la referencie se rompe) a
+// máx. $max_px de lado largo. Solo GD (SiteGround StartUp no tiene Imagick): wp_get_image_editor
+// elige GD en automático si es lo único disponible, igual que el resto de subidas de foto.
+function blokes_reducir_imagen_a_max($attachment_id, $max_px) {
+    $path = get_attached_file($attachment_id);
+    if (!$path || !file_exists($path)) return false;
+    $size = @getimagesize($path);
+    if (!$size || ($size[0] <= $max_px && $size[1] <= $max_px)) return false;
+
+    $editor = wp_get_image_editor($path);
+    if (is_wp_error($editor)) return false;
+    $editor->resize($max_px, $max_px, false);
+    $saved = $editor->save($path);
+    if (is_wp_error($saved)) return false;
+
+    wp_update_attachment_metadata($attachment_id, wp_generate_attachment_metadata($attachment_id, $path));
+    return true;
+}
+
+// Blokes retirados (post_status draft + bloke_retirado puesto) que todavía no han pasado por
+// blokes_liberar_medios_de_bloke() hoy — usado tanto para simular como para el borrado real del
+// botón de Superadmin "Liberar espacio de blokes retirados" (los 81 retirados de antes del 6/12,
+// que ya existían cuando se escribió esta función, nunca pasaron por aquí al retirarse).
+function blokes_obtener_blokes_retirados() {
+    $ids = get_posts(array(
+        'post_type'      => 'blokes',
+        'posts_per_page' => -1,
+        'post_status'    => 'draft',
+        'meta_key'       => 'bloke_retirado',
+        'fields'         => 'ids',
+    ));
+    return $ids;
+}
+
+function blokes_retirados_espacio_recorrer($dry_run) {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+
+    $ids = blokes_obtener_blokes_retirados();
+    $total_archivos = 0;
+    $total_bytes = 0;
+    $omitidos_hof = 0;
+    $blokes_afectados = 0;
+
+    foreach ($ids as $post_id) {
+        $r = blokes_liberar_medios_de_bloke($post_id, $dry_run);
+        if (!empty($r['omitido'])) {
+            $omitidos_hof++;
+            continue;
+        }
+        if ($r['archivos'] > 0) {
+            $total_archivos += $r['archivos'];
+            $total_bytes += $r['bytes'];
+            $blokes_afectados++;
+        }
+    }
+
+    if ($es_multisite) restore_current_blog();
+
+    return array(
+        'blokes_retirados'      => count($ids),
+        'blokes_afectados'      => $blokes_afectados,
+        'omitidos_hall_of_fame' => $omitidos_hof,
+        'archivos'              => $total_archivos,
+        'bytes'                 => $total_bytes,
+        'mb'                    => round($total_bytes / 1048576, 1),
+    );
+}
+
+function blokes_retirados_espacio_simular($request) {
+    return rest_ensure_response(blokes_retirados_espacio_recorrer(true));
+}
+
+function blokes_retirados_espacio_liberar($request) {
+    return rest_ensure_response(blokes_retirados_espacio_recorrer(false));
+}
+
+// Tamaño real en disco de un adjunto: el original + todas las miniaturas que WordPress generó
+// para él (thumbnail, medium, large...), cada una un fichero aparte en la misma carpeta. Contar
+// solo el original (como antes) infravaloraba mucho el espacio real ocupado por las fotos.
+function blokes_tamano_attachment_con_miniaturas($att_id) {
+    $path = get_attached_file($att_id);
+    if (!$path || !file_exists($path)) return 0;
+    $bytes = filesize($path);
+
+    $meta = wp_get_attachment_metadata($att_id);
+    if (!empty($meta['sizes']) && is_array($meta['sizes'])) {
+        $dir = dirname($path);
+        $vistos = array();
+        foreach ($meta['sizes'] as $size) {
+            $file = $size['file'] ?? '';
+            if (!$file || isset($vistos[$file])) continue;
+            $vistos[$file] = true;
+            $size_path = $dir . '/' . $file;
+            if (file_exists($size_path)) $bytes += filesize($size_path);
+        }
+    }
+    return $bytes;
+}
+
+// Punto 7 (6/12): cuánto ocupan los medios de blokes en el servidor, para verlo en Superadmin
+// antes/después de usar el botón de arriba. Un escaneo manual a petición (botón), no un cron —
+// nada que se recalcule solo en bucle (punto C de la misma nota, picos de CPU del plan).
+// 7/12 (Ramiro, comparado contra un recuento manual): la versión anterior solo miraba
+// bloke_gallery (se perdía la portada cuando bloke_featured_id/el featured_media nativo no
+// estaba también en la galería) y solo el fichero original (sin las miniaturas generadas por
+// WordPress) — infravaloraba mucho el total. Además acumulaba publicados y retirados en las
+// mismas variables antes de separarlos, así que "retirados" terminaba mostrando el mismo número
+// que el total en vez de su propio subconjunto.
+function blokes_almacenamiento_resumen($request) {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+
+    $ids = get_posts(array(
+        'post_type'      => 'blokes',
+        'posts_per_page' => -1,
+        'post_status'    => array('publish', 'draft'),
+        'fields'         => 'ids',
+    ));
+
+    $pub_fotos_bytes = 0; $pub_fotos_n = 0;
+    $pub_videos_bytes = 0; $pub_videos_n = 0;
+    $ret_fotos_bytes = 0; $ret_fotos_n = 0;
+    $ret_videos_bytes = 0; $ret_videos_n = 0;
+    $retirados_n = 0;
+
+    foreach ($ids as $post_id) {
+        $retirado = (bool) get_post_meta($post_id, 'bloke_retirado', true);
+        if ($retirado) $retirados_n++;
+
+        // Portada (nativa de WordPress y/o bloke_featured_id, que puede ser la misma o no) +
+        // galería entera, todo junto en un set para no contar dos veces el mismo adjunto.
+        $att_ids = array();
+        $featured_native = (int) get_post_thumbnail_id($post_id);
+        if ($featured_native) $att_ids[$featured_native] = true;
+        $featured_meta = (int) get_post_meta($post_id, 'bloke_featured_id', true);
+        if ($featured_meta) $att_ids[$featured_meta] = true;
+
+        $galeria = get_field('bloke_gallery', $post_id);
+        if (is_array($galeria)) {
+            foreach ($galeria as $item) {
+                $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+                if ($att_id) $att_ids[$att_id] = true;
+            }
+        }
+
+        foreach (array_keys($att_ids) as $att_id) {
+            $bytes = blokes_tamano_attachment_con_miniaturas($att_id);
+            if (wp_attachment_is_image($att_id)) {
+                if ($retirado) { $ret_fotos_bytes += $bytes; $ret_fotos_n++; }
+                else { $pub_fotos_bytes += $bytes; $pub_fotos_n++; }
+            } else {
+                if ($retirado) { $ret_videos_bytes += $bytes; $ret_videos_n++; }
+                else { $pub_videos_bytes += $bytes; $pub_videos_n++; }
+            }
+        }
+    }
+
+    if ($es_multisite) restore_current_blog();
+
+    return rest_ensure_response(array(
+        'fotos'     => array('n' => $pub_fotos_n + $ret_fotos_n, 'mb' => round(($pub_fotos_bytes + $ret_fotos_bytes) / 1048576, 1)),
+        'videos'    => array('n' => $pub_videos_n + $ret_videos_n, 'mb' => round(($pub_videos_bytes + $ret_videos_bytes) / 1048576, 1)),
+        'retirados' => array(
+            'n'         => $retirados_n,
+            'fotos_n'   => $ret_fotos_n,
+            'fotos_mb'  => round($ret_fotos_bytes / 1048576, 1),
+            'videos_n'  => $ret_videos_n,
+            'videos_mb' => round($ret_videos_bytes / 1048576, 1),
+        ),
+        'total_mb'  => round(($pub_fotos_bytes + $ret_fotos_bytes + $pub_videos_bytes + $ret_videos_bytes) / 1048576, 1),
+    ));
 }
 
 function blokes_upload_image($request) {
@@ -3063,7 +4420,19 @@ function blokes_upload_image($request) {
 
     if (is_wp_error($attachment_id)) return $attachment_id;
 
-    wp_update_attachment_metadata($attachment_id, wp_generate_attachment_metadata($attachment_id, $upload['file']));
+    // 6/12 (Ramiro, picos de CPU del plan de SiteGround — 1.647 s/h contra un límite de
+    // 1.000 s/h): wp_generate_attachment_metadata() en un vídeo dispara el lector getID3 de
+    // WordPress (PHP puro, sin aceleración por hardware) sobre el archivo ENTERO para sacar
+    // duración/dimensiones — con vídeos de ~64 MB subidos varias veces en poco tiempo esto es
+    // CPU real y medible. Esta app nunca usa esos metadatos para vídeo: el primer fotograma de
+    // reposo lo pinta el propio <video> en el navegador (CardVideo, ImageGallery.jsx, con
+    // #t=0.1 en el src), nunca una "size" generada por WordPress. Para fotos sigue generándose
+    // todo como siempre (las sizes de WP sí se usan).
+    if (strpos((string) $upload['type'], 'video/') === 0) {
+        update_post_meta($attachment_id, '_wp_attachment_metadata', array());
+    } else {
+        wp_update_attachment_metadata($attachment_id, wp_generate_attachment_metadata($attachment_id, $upload['file']));
+    }
 
     $thumb = wp_get_attachment_thumb_url($attachment_id) ?: wp_get_attachment_url($attachment_id);
 
@@ -3099,6 +4468,9 @@ function blokes_tele_ensure_table() {
         duracion_seg tinyint(3) UNSIGNED NOT NULL DEFAULT 12,
         orden        int(10)     NOT NULL DEFAULT 0,
         activo       tinyint(1)  NOT NULL DEFAULT 1,
+        tipo           varchar(30)         NOT NULL DEFAULT 'imagen',
+        competition_id bigint(20) UNSIGNED NULL,
+        auto           tinyint(1)          NOT NULL DEFAULT 0,
         created_at   datetime    NOT NULL,
         PRIMARY KEY (id)
     ) {$charset};");
@@ -3124,6 +4496,218 @@ function blokes_tele_ensure_table() {
         ));
         update_option('blokes_tele_precarga', 1, false);
     }
+
+    // 5/12 (Ramiro): "Resultados Compe RocoMadrid" en el carrusel de la tele para la compe 7,
+    // ya cerrada — una sola vez, mismo patrón que la precarga de arriba. Cualquier compe NUEVA
+    // que se apague a partir de ahora genera la suya sola, sin tocar código (ver
+    // blokes_tele_crear_slide_resultados_compe(), llamada desde progreso_equip_set_modo_compe()
+    // y progreso_equip_apagar_compe_auto()) — esto es solo para la que ya se apagó antes de
+    // que existiera ese aviso.
+    if (!get_option('blokes_tele_resultados_compe7')) {
+        blokes_tele_crear_slide_resultados_compe(7);
+        update_option('blokes_tele_resultados_compe7', 1, false);
+    }
+}
+
+// Crea (si no existe ya — idempotente, nunca duplica) la diapositiva "Resultados <nombre>" del
+// carrusel de la tele para una compe ya cerrada. Tipo especial 'resultados_compe': sin imagen/
+// texto/QR — CompeDirectoPage la pinta aparte con CompeClasificacionLive (una vuelta completa:
+// Masculina, Femenina, Infantil y Mapa, igual que en directo, con "Clasificación final" en vez
+// de la cuenta atrás). fecha_fin por defecto 31/12/2026 (decisión de Ramiro, 5/12) — Eva puede
+// cambiarla, desactivarla o borrarla desde Supervisión → Tele como cualquier otra diapositiva.
+// OJO: nunca llama a blokes_tele_ensure_table() aquí dentro — esta función se llama DESDE
+// blokes_tele_ensure_table() (el alta retroactiva de la compe 7), así que eso sería recursión
+// infinita (bug real, probado en vivo: /tele/diapositivas se quedaba colgada). Los otros dos
+// sitios que llaman a esta función (progreso_equip_set_modo_compe/apagar_compe_auto) se aseguran
+// la tabla ellos mismos, justo antes de llamar.
+function blokes_tele_crear_slide_resultados_compe($competition_id) {
+    global $wpdb;
+    $competition_id = intval($competition_id);
+    if (!$competition_id) return;
+    // Fix 5/12 (probado en vivo — "en el sitio principal sale «Resultados la compe»"): este
+    // plugin está activo en varias webs del multisite, así que esta función puede llegar a
+    // ejecutarse con el blog "principal" (1) como contexto ambiente (p. ej. si algo dispara el
+    // cron fuera del club) — ahí wp_blokes_tele_slides Y comp_equip_competitions son tablas
+    // DISTINTAS (prefijo de blog distinto) de las del club, así que el nombre de la compe nunca
+    // se encontraba ($comp = null → "la compe") y además se creaba la fila en la tabla
+    // equivocada, invisible para la tele de verdad (que solo lee del club, CLUB_URL). Forzar
+    // SIEMPRE el blog del club (BLOKES_CLUB_BLOG_ID) deja esto correcto sin importar desde dónde
+    // se llame.
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $ya = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'resultados_compe' AND competition_id = %d", $competition_id
+    ));
+    if ($ya) { if ($es_multisite) restore_current_blog(); return; }
+    $comp = $wpdb->get_row($wpdb->prepare(
+        "SELECT name FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id
+    ), ARRAY_A);
+    // Si ni siquiera en el blog del club se encuentra la compe, algo raro pasa (id equivocado) —
+    // mejor no crear nada con un nombre inventado que una diapositiva engañosa.
+    if (!$comp) { if ($es_multisite) restore_current_blog(); return; }
+    $wpdb->insert(blokes_tele_slides_table(), array(
+        'titulo' => 'Resultados ' . $comp['name'], 'texto' => '', 'tipo' => 'resultados_compe',
+        'competition_id' => $competition_id, 'auto' => 1, 'activo' => 1,
+        'fecha_fin' => '2026-12-31', 'duracion_seg' => 12, 'orden' => 0,
+        'created_at' => current_time('mysql'),
+    ));
+    if ($es_multisite) restore_current_blog();
+}
+
+// 5/12 (Ramiro: "Ramiro quiere que se anuncie todo lo que teníamos") — diapositivas automáticas
+// pendientes de NOTAS_PARA_CODE_tele_roco.md (11/11, "todo lo que ofrecemos... y lo que vayamos
+// creando"). Mismo patrón que resultados_compe: tipo nuevo en wp_blokes_tele_slides, auto=1,
+// se refrescan solas desde progreso_tele_diapositivas() (el propio sondeo de la tele cada 5 min,
+// sin wp_schedule_event — el cron de este multisite ya demostró ser poco fiable con el blog
+// ambiente, ver el fix de "Resultados la compe" más arriba; aquí no hace falta cron porque el
+// endpoint público YA se pide cada 5 min desde la propia tele). Un transient de 5 min evita
+// recalcular las estadísticas de blokes (consulta a blog 1) en cada petición si hay varias teles
+// o pestañas de prueba abiertas a la vez.
+//
+// Alcance deliberadamente recortado (no inventar datos que no existen):
+// - "Mapa con los blokes": no hay coordenadas (x_pct/y_pct) para blokes normales, solo para
+//   comp_blocks de una compe — eso es un mapa CON BURBUJAS POSICIONADAS, dato que nadie ha
+//   introducido nunca para la Colección normal. En su lugar, esta diapositiva enseña los datos
+//   vivos que SÍ existen: total de blokes, nuevos esta semana, el más valorado (de
+//   blokes_hall_of_fame, ya existente). Si se quiere el mapa de verdad con burbujas, hace falta
+//   antes dar de alta esas posiciones en algún sitio — tarea aparte, no inventada aquí.
+// - "Eventos públicos (/eventos)": /eventos (EventosPage.jsx) es una herramienta INTERNA de
+//   gestión de alquileres/SSA (useEventsAccess exige socio/gestión o email en lista) — no hay
+//   ninguna agenda de eventos PÚBLICA en esta instalación de WordPress. No se crea ninguna
+//   diapositiva de "eventos públicos" porque no hay ningún dato público que mostrar — si Ramiro
+//   quiere esto de verdad, hace falta primero un origen de datos público real (p. ej. una página
+//   o tabla de eventos abiertos a clientes), que no existe hoy.
+// - "Clases" y "yoga y demás actividades": la agrupación real por franja/precio/plazas que ya usa
+//   Supervisión → Grupos es un sistema grande (decenas de funciones de tarifas, Wellhub, etc.);
+//   reconstruirlo aquí para la tele sería una pieza aparte, no algo para encajar en esta ronda.
+//   Se deja una diapositiva "paraguas" por cada una (enlaza con QR a la página real de apuntarse),
+//   que ya cumple "que exista una entrada que lo anuncie" — la versión con franja/horario/precio
+//   por clase necesitaría ese trabajo aparte.
+function blokes_tele_calcular_stats_blokes() {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $ids = get_posts(array('post_type' => 'blokes', 'posts_per_page' => -1, 'post_status' => 'publish', 'fields' => 'ids'));
+    $total = count($ids);
+    $hace_una_semana = strtotime('-7 days');
+    $nuevos_semana = 0;
+    foreach ($ids as $post_id) {
+        $fecha = get_post_time('U', true, $post_id);
+        if ($fecha && $fecha >= $hace_una_semana) $nuevos_semana++;
+    }
+    $hof = get_option('blokes_hall_of_fame', array());
+    $top = (is_array($hof) && count($hof)) ? $hof[0] : null;
+    if ($es_multisite) restore_current_blog();
+    return array(
+        'total' => $total, 'nuevosSemana' => $nuevos_semana,
+        'masValorado' => $top ? array(
+            'titulo' => $top['title'] ?? '', 'color' => $top['color'] ?? '', 'sala' => $top['sala'] ?? '',
+            'interacciones' => intval($top['totalInteractions'] ?? 0),
+        ) : null,
+    );
+}
+function blokes_tele_refrescar_mapa_blokes() {
+    if (get_transient('blokes_tele_stats_blokes_fresca')) return;
+    global $wpdb;
+    $stats = blokes_tele_calcular_stats_blokes();
+    set_transient('blokes_tele_stats_blokes_fresca', 1, 5 * 60);
+    if (!$stats['total']) return; // colección vacía: nada que anunciar todavía
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $texto = wp_json_encode($stats);
+    $ya = $wpdb->get_var("SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'mapa_blokes'");
+    if ($ya) $wpdb->update(blokes_tele_slides_table(), array('texto' => $texto), array('id' => intval($ya)));
+    else $wpdb->insert(blokes_tele_slides_table(), array(
+        'titulo' => 'Los Blokes', 'texto' => $texto, 'tipo' => 'mapa_blokes',
+        'auto' => 1, 'activo' => 1, 'duracion_seg' => 12, 'orden' => 1, 'created_at' => current_time('mysql'),
+    ));
+    if ($es_multisite) restore_current_blog();
+}
+
+// Un bloke con vídeo en su galería (bloke_gallery — array de IDs de adjunto, puede mezclar fotos
+// y vídeos, ver blokes_create_with_acf) — el más reciente que tenga uno. Si ninguno tiene vídeo
+// todavía, null (nunca se inventa un vídeo ni se enseña una foto suelta en su lugar — "Ken Burns"
+// de la nota original es para cuando YA hay un bloke elegido sin vídeo propio, no aplica aquí
+// porque esta diapositiva solo se crea cuando sí hay al menos un vídeo real en la Colección).
+function blokes_tele_calcular_video_bloke() {
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $ids = get_posts(array('post_type' => 'blokes', 'posts_per_page' => 40, 'post_status' => 'publish', 'orderby' => 'date', 'order' => 'DESC', 'fields' => 'ids'));
+    $resultado = null;
+    foreach ($ids as $post_id) {
+        $galeria = get_field('bloke_gallery', $post_id);
+        if (!is_array($galeria)) continue;
+        foreach ($galeria as $item) {
+            $att_id = is_array($item) ? intval($item['ID'] ?? $item['id'] ?? 0) : intval($item);
+            if (!$att_id || wp_attachment_is_image($att_id)) continue;
+            $resultado = array(
+                'titulo' => get_the_title($post_id), 'videoUrl' => wp_get_attachment_url($att_id),
+                'color' => (string) (get_field('bloke_color', $post_id) ?: ''),
+                'sala' => (string) (get_field('bloke_sala', $post_id) ?: ''),
+                'equipador' => (string) (get_field('bloke_equipador', $post_id) ?: ''),
+            );
+            break;
+        }
+        if ($resultado) break;
+    }
+    if ($es_multisite) restore_current_blog();
+    return $resultado;
+}
+function blokes_tele_refrescar_video_bloke() {
+    if (get_transient('blokes_tele_video_bloke_fresco')) return;
+    global $wpdb;
+    $video = blokes_tele_calcular_video_bloke();
+    set_transient('blokes_tele_video_bloke_fresco', 1, 5 * 60);
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $ya = $wpdb->get_var("SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = 'video_bloke'");
+    if (!$video) {
+        // Ningún bloke con vídeo todavía — si había una fila de antes, se desactiva (nunca se
+        // borra el histórico sin que nadie lo pida).
+        if ($ya) $wpdb->update(blokes_tele_slides_table(), array('activo' => 0), array('id' => intval($ya)));
+        if ($es_multisite) restore_current_blog();
+        return;
+    }
+    $campos = array(
+        'titulo' => $video['titulo'], 'texto' => wp_json_encode($video), 'tipo' => 'video_bloke',
+        'auto' => 1, 'activo' => 1, 'duracion_seg' => 15, 'orden' => 2,
+    );
+    if ($ya) $wpdb->update(blokes_tele_slides_table(), $campos, array('id' => intval($ya)));
+    else { $campos['created_at'] = current_time('mysql'); $wpdb->insert(blokes_tele_slides_table(), $campos); }
+    if ($es_multisite) restore_current_blog();
+}
+
+// Tecnificación y Clases: contenido estático (enlace real de la cabecera de la app, con QR) — se
+// crean una sola vez si no existen (nunca se tocan después; Eva puede editarlas/desactivarlas
+// como cualquier diapositiva manual sin que esto las vuelva a sobrescribir).
+function blokes_tele_asegurar_slide_estatica($tipo, $titulo, $texto, $qr_url, $orden) {
+    global $wpdb;
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(BLOKES_CLUB_BLOG_ID);
+    $ya = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . blokes_tele_slides_table() . " WHERE tipo = %s", $tipo
+    ));
+    if (!$ya) {
+        $wpdb->insert(blokes_tele_slides_table(), array(
+            'titulo' => $titulo, 'texto' => $texto, 'qr_url' => $qr_url, 'tipo' => $tipo,
+            'auto' => 1, 'activo' => 1, 'duracion_seg' => 12, 'orden' => $orden,
+            'created_at' => current_time('mysql'),
+        ));
+    }
+    if ($es_multisite) restore_current_blog();
+}
+function blokes_tele_refrescar_tecnificacion() {
+    blokes_tele_asegurar_slide_estatica(
+        'tecnificacion', 'Curso de Tecnificación',
+        'Mejora tu técnica de escalada con nuestro curso. Apúntate.',
+        'https://rocomadrid.com/club/tecnificacion/', 10
+    );
+}
+function blokes_tele_refrescar_clases() {
+    blokes_tele_asegurar_slide_estatica(
+        'clases', 'Apúntate a nuestras clases',
+        'Grupos para todos los niveles — adultos, adolescentes y menores. Yoga y más actividades del Club.',
+        'https://rocomadrid.com/club/actividades-para-socios/', 11
+    );
 }
 
 function blokes_tele_slide_fila($r) {
@@ -3132,6 +4716,9 @@ function blokes_tele_slide_fila($r) {
         'texto' => $r['texto'], 'qrUrl' => $r['qr_url'],
         'fechaInicio' => $r['fecha_inicio'], 'fechaFin' => $r['fecha_fin'],
         'duracionSeg' => intval($r['duracion_seg']), 'orden' => intval($r['orden']), 'activo' => (bool) $r['activo'],
+        'tipo' => $r['tipo'] ?: 'imagen',
+        'competitionId' => isset($r['competition_id']) && $r['competition_id'] !== null ? intval($r['competition_id']) : null,
+        'auto' => (bool) ($r['auto'] ?? 0),
     );
 }
 
@@ -3351,8 +4938,13 @@ function blokes_sync_grupos_recomendar_duplicado($esta, $otras) {
 // sigue en estado "Completado" en WooCommerce (Ramiro no lo toca para no disparar nada más),
 // pero Ramiro decidió el 15/11 08:30 que no debe contar como cobrado en ningún sitio de Blokes
 // (son facturas duplicadas anuladas a mano, no reembolsos reales — 5 pedidos, 367 €).
+// 26/11 (caso Sergio Díaz #7151): la clave real que deja FactuPress al anular en "Registros →
+// Anular" es `_aeat_cancellation_csv` (confirmado mirando el pedido en vivo) — `_aeat_cancelled_invoice`
+// era una suposición de cuando se escribió esto, nunca confirmada contra el plugin real. Se
+// comprueban las dos para no dejar de detectar ninguna, por si alguna versión/caso puso la otra.
 function blokes_pedido_factura_anulada($order) {
-    return $order && $order->get_meta('_aeat_cancelled_invoice');
+    if (!$order) return false;
+    return (bool) ($order->get_meta('_aeat_cancelled_invoice') ?: $order->get_meta('_aeat_cancellation_csv'));
 }
 
 // 18/11 21:10 (cowork, GRAVE/URGENTE): firma exacta de las celdas que el bug del auto-aplicado
@@ -3491,6 +5083,32 @@ function blokes_onhold_diagnostico_calcular() {
     // Activas por teléfono — para detectar "mismo teléfono, misma clase, otro cliente"
     // (hermanos en el mismo grupo) sin confundirlo con un duplicado de verdad.
     $por_tel = blokes_sync_grupos_subs_por_telefono();
+    // Cowork, 25/11 17:15 (M-J niños, cambio de clase): una vieja en espera y la nueva activa
+    // pueden no compartir NI cliente (la nueva queda a nombre de la madre) NI clase (es justo lo
+    // que cambió) — ni el cruce por cliente ni el de teléfono+misma clase de arriba las
+    // encuentra, y la vieja cae en pagaron*/sinPago como si fuera un impago de verdad. Empareja
+    // además por el nombre del alumno y por el tutor (_rm_tutor_nombre/_rm_tutor_telefono) de
+    // CUALQUIER activa, sin exigir ni mismo cliente ni misma clase — nunca cancela sola, solo
+    // evita que se trate como impago sin revisar primero.
+    $activas_por_alumno_nombre = array(); $activas_por_tutor_tel = array(); $activas_por_tutor_nombre = array();
+    foreach ($todas as $s) {
+        if (($s['status'] ?? '') !== 'active') continue;
+        $sid_act = intval($s['id'] ?? 0);
+        if (!$sid_act) continue;
+        $uid_act = blokes_alumno_customer_id_de_sub($s);
+        $n_act = blokes_externos_normaliza_nombre(blokes_alumno_nombre_de_sub($s, $uid_act));
+        if ($n_act !== '' && strpos($n_act, ' ') !== false) $activas_por_alumno_nombre[$n_act][] = $s;
+        $tn_act = get_post_meta($sid_act, '_rm_tutor_nombre', true);
+        $tt_act = get_post_meta($sid_act, '_rm_tutor_telefono', true);
+        if ($tn_act) {
+            $tn_act_norm = blokes_externos_normaliza_nombre($tn_act);
+            if ($tn_act_norm !== '' && strpos($tn_act_norm, ' ') !== false) $activas_por_tutor_nombre[$tn_act_norm][] = $s;
+        }
+        if ($tt_act) {
+            $tt_act_norm = blokes_externos_normaliza_telefono($tt_act);
+            if ($tt_act_norm) $activas_por_tutor_tel[$tt_act_norm][] = $s;
+        }
+    }
 
     // Precálculo de cada on-hold (una vez) + agrupación entre ELLAS MISMAS por cliente/teléfono
     // + clase — cowork, 14/11 17:55: las 3 Cendejas salían dos veces cada una en
@@ -3672,6 +5290,30 @@ function blokes_onhold_diagnostico_calcular() {
         if ($activa_otra_clase) {
             $info['activaId'] = intval($activa_otra_clase['id'] ?? 0);
             $info['motivo'] = 'El mismo cliente tiene otra activa, pero en otra clase — puede ir a dos clases, o ser el teléfono de un familiar. No es duplicado.';
+            $asignar('revisar', $info);
+            continue;
+        }
+
+        // Cowork, 25/11 17:15: ni mismo cliente ni mismo teléfono — último intento por alumno o
+        // tutor, de cualquier activa, sin exigir misma clase (ver nota más arriba).
+        $activa_por_alumno = null;
+        $n_alumno = blokes_externos_normaliza_nombre($nombre);
+        if ($n_alumno !== '' && strpos($n_alumno, ' ') !== false && !empty($activas_por_alumno_nombre[$n_alumno])) {
+            $activa_por_alumno = $activas_por_alumno_nombre[$n_alumno][0];
+        }
+        $tutor_nombre_this = $sub_id ? get_post_meta($sub_id, '_rm_tutor_nombre', true) : '';
+        $tutor_tel_this    = $sub_id ? get_post_meta($sub_id, '_rm_tutor_telefono', true) : '';
+        if (!$activa_por_alumno && $tutor_tel_this) {
+            $tt_norm = blokes_externos_normaliza_telefono($tutor_tel_this);
+            if ($tt_norm && !empty($activas_por_tutor_tel[$tt_norm])) $activa_por_alumno = $activas_por_tutor_tel[$tt_norm][0];
+        }
+        if (!$activa_por_alumno && $tutor_nombre_this) {
+            $tn_norm = blokes_externos_normaliza_nombre($tutor_nombre_this);
+            if ($tn_norm !== '' && strpos($tn_norm, ' ') !== false && !empty($activas_por_tutor_nombre[$tn_norm])) $activa_por_alumno = $activas_por_tutor_nombre[$tn_norm][0];
+        }
+        if ($activa_por_alumno) {
+            $info['activaId'] = intval($activa_por_alumno['id'] ?? 0);
+            $info['motivo'] = 'Mismo alumno o tutor que otra suscripción activa, aunque la cuenta y/o la clase sean distintas — probablemente un cambio de clase a nombre de otra cuenta. No cancelar sin mirarlo.';
             $asignar('revisar', $info);
             continue;
         }
@@ -4093,6 +5735,17 @@ function blokes_pendiente_cobro_fila($info, $etiqueta, $pedido, $estados, $cance
         'recordadoPor' => $estado['recordado_por'] ?? null, 'recordadoFecha' => $estado['recordado_fecha'] ?? null,
         'activoApp' => blokes_alumno_activo_en_app($info['uid'] ?? null),
     );
+    // Eva/cowork, 25/11 17:00: una suscripción en pausa (lesión/viaje) no necesita que se le
+    // pregunte "¿viene?" ni que se le ofrezca dar de baja — solo puede salir aquí porque su
+    // pedido pendiente quedó sin cancelar al pausar (antes era opcional, ver "Pausar" en
+    // Grupos). Se marca para que el frontend la enseñe como "En pausa" sin botones de baja, en
+    // vez de pedirle a Eva una decisión que no toca mientras siga en pausa.
+    $pausa_motivo = get_post_meta($sub_id, '_rm_pausa_motivo', true);
+    if ($pausa_motivo) {
+        $fila['enPausa'] = true;
+        $fila['pausaMotivo'] = $pausa_motivo;
+        $fila['pausaHasta'] = get_post_meta($sub_id, '_rm_pausa_hasta', true) ?: null;
+    }
     if ($cancelar) $fila['cancelar'] = $cancelar;
     // Cowork, 14/11 19:00 punto 1: en "duplicado en espera", $info YA es la de la suscripción
     // que se QUEDA (con su mesesPagadosExcel/activaId/motivo normales, de arriba) — lo único
@@ -4295,6 +5948,17 @@ function superadmin_alumnos_sin_telefono_diagnostico($request) {
 // fechas (si tienen), para que la tele del Roco rote entre ellas sin sesión.
 function progreso_tele_diapositivas($request) {
     blokes_tele_ensure_table();
+    // 5/12: diapositivas automáticas de la oferta (NOTAS_PARA_CODE_tele_roco.md, 11/11 05:43) —
+    // se refrescan aquí mismo, en el propio sondeo público que la tele ya hace cada 5 min (sin
+    // wp_schedule_event: el cron de este multisite ya dio un bug de blog ambiente equivocado,
+    // ver blokes_tele_crear_slide_resultados_compe más arriba). Cada una se protege con su
+    // propio transient de 5 min para no recalcular si hay varias teles/pestañas pidiendo a la
+    // vez. Nunca bloquea la respuesta si algo falla dentro (los transients ya evitan reintentos
+    // constantes, y cada función devuelve pronto si no hay nada nuevo que anunciar).
+    blokes_tele_refrescar_tecnificacion();
+    blokes_tele_refrescar_clases();
+    blokes_tele_refrescar_mapa_blokes();
+    blokes_tele_refrescar_video_bloke();
     global $wpdb;
     $rows = $wpdb->get_results(
         "SELECT * FROM " . blokes_tele_slides_table() . "
@@ -4684,7 +6348,10 @@ function blokes_franja_clase_descontinuada($dia, $horario) {
     $pareja = blokes_dia_a_pareja($dia);
     $horario = (string) $horario;
     if ($pareja === 'Lunes-Miércoles' && (strpos($horario, '09:00') === 0 || strpos($horario, '10:30') === 0)) return true;
-    if ($pareja === 'Martes-Jueves' && strpos($horario, '07:00') === 0) return true;
+    // 3/12 (Ramiro): M-J 12:00-13:30 (adultos) quitada de la oferta — variación #4662 del
+    // producto 4573 pasada a "private", 0 suscripciones. Ese hueco lo usa ahora Sara para
+    // tareas de equipación.
+    if ($pareja === 'Martes-Jueves' && (strpos($horario, '07:00') === 0 || strpos($horario, '12:00') === 0)) return true;
     if ($pareja === 'Viernes' && $horario === '19:00-21:00') return true;
     return false;
 }
@@ -5071,10 +6738,17 @@ function progreso_create_alumno_manual($request) {
             );
             if (count($candidates) >= 10) break;
         }
-        if ($candidates) {
-            return new WP_Error('duplicate_candidates', 'Ya hay alumnos con un nombre parecido.', array(
-                'status'     => 409,
-                'candidates' => $candidates,
+        // 02/12 URGENTE: lo de arriba (suscripciones de clase + provisionales) no veía a nadie
+        // sin suscripción de clase (p. ej. un socio que solo viene a la compe) — de ahí las 5
+        // cuentas "JorgePri" duplicadas cuando ya existía Jorge Prieto. Esto mira además TODA la
+        // base de usuarios de Blokes (nombre/apellidos/alias) y, si hay compe, sus "rápidos" ya
+        // apuntados — candidatesDirectas se puede «apuntar sobre ella» de un click, sin re-buscar.
+        $candidatos_directas = blokes_buscar_personas_parecidas($nombre_completo, intval($request->get_param('competitionId')) ?: null);
+        if ($candidates || $candidatos_directas) {
+            return new WP_Error('duplicate_candidates', 'Ya hay alguien con un nombre parecido.', array(
+                'status'            => 409,
+                'candidates'        => $candidates,
+                'candidatesDirectas' => $candidatos_directas,
             ));
         }
     }
@@ -6441,29 +8115,9 @@ function blokes_expenses_saldo_mensual($entity) {
 // son reales y nunca se funden entre sí (ver superadmin_save_expenses, mismo criterio al
 // guardar).
 function blokes_expenses_neto_mensual_real($entity) {
-    global $wpdb;
-    $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s",
-        'blokes_exp_%_' . $entity
-    ), ARRAY_A);
-    $max_por_key = array();   // dedup_key => máximo de veces vista en UN fichero
-    $ejemplo_por_key = array(); // dedup_key => un item de muestra (fecha/importe/section)
-    foreach ($rows as $row) {
-        $saved = json_decode($row['option_value'], true);
-        if (!$saved || !is_array($saved['items'] ?? null)) continue;
-        $cuenta_fichero = array();
-        foreach ($saved['items'] as $item) {
-            $k = blokes_exp_item_key($item);
-            $cuenta_fichero[$k] = ($cuenta_fichero[$k] ?? 0) + 1;
-            if (!isset($ejemplo_por_key[$k])) $ejemplo_por_key[$k] = $item;
-        }
-        foreach ($cuenta_fichero as $k => $n) {
-            $max_por_key[$k] = max($max_por_key[$k] ?? 0, $n);
-        }
-    }
     $por_mes = array();
-    foreach ($max_por_key as $k => $n) {
-        $item = $ejemplo_por_key[$k];
+    foreach (blokes_exp_items_dedup($entity) as $row) {
+        $item = $row['item']; $n = $row['n'];
         $fecha = $item['fecha'] ?? '';
         if (!preg_match('#^(\d{1,2})/(\d{1,2})/(\d{4})#', $fecha, $m)) continue;
         $month  = $m[3] . '-' . str_pad($m[2], 2, '0', STR_PAD_LEFT);
@@ -6962,6 +8616,12 @@ define('BLOKES_TARIFA_ADOL_1H_2D',   57.0);
 define('BLOKES_TARIFA_ADOL_1H_1D',   47.0);
 define('BLOKES_TARIFA_ADOL_1H30_2D', 65.0);
 define('BLOKES_TARIFA_ADOL_1H30_1D', 55.0);
+// 26/11 (decisión de Ramiro): trimestral de Adolescentes — plano, sin distinguir 1h/1h30 (eso
+// solo aplica al precio mensual). Coincide con lo que ya saca el catálogo público (55/65 × 3 ×
+// 0,95 de descuento trimestral = 156,75→157 y 185,25→185) — no se ha tocado el catálogo, solo
+// se usan estos mismos números aquí para comparar.
+define('BLOKES_TARIFA_ADOL_TRIM_2D', 185.0);
+define('BLOKES_TARIFA_ADOL_TRIM_1D', 157.0);
 define('BLOKES_TARIFA_YOGA', 30.0);
 define('BLOKES_WELLHUB_POR_CHECKIN', 4.88);
 
@@ -7069,7 +8729,8 @@ function blokes_tarifa_mensual_esperada($edad, $notas, $dia, $horario, $es_2dias
     if ($cat === 'adolescente') {
         // Duración desconocida (horario sin formato HH:MM-HH:MM): se mantiene la de 1h30, que
         // era el comportamiento de siempre — nunca se adivina a la baja sin saber la duración.
-        $duracion_1h = blokes_horario_duracion_horas($horario) === 1.0;
+        $duracion_1h_valor = blokes_horario_duracion_horas($horario);
+        $duracion_1h = $duracion_1h_valor !== null && abs($duracion_1h_valor - 1.0) < 0.01;
         if ($duracion_1h) return $es_2dias ? BLOKES_TARIFA_ADOL_1H_2D : BLOKES_TARIFA_ADOL_1H_1D;
         return $es_2dias ? BLOKES_TARIFA_ADOL_1H30_2D : BLOKES_TARIFA_ADOL_1H30_1D;
     }
@@ -7199,6 +8860,11 @@ function superadmin_gestion_grupos($request) {
     // activa EN OTRA CLASE (no solo en la misma, que ya lo resuelve la fusión de más abajo) —
     // mismo cliente, cualquier clase, usado al construir "Revisar datos" en el frontend.
     $uid_por_sub = array(); $activas_por_uid = array();
+    // 25/11 20:45 (cowork, Luisa/Matilde Sabido #6678/#6676): "Cancelar la vieja" en Grupos
+    // (otraActivaFuera, más abajo) emparejaba solo por $uid (mismo cliente) — igual que
+    // blokes_onhold_diagnostico_calcular() antes de arreglarlo (commit 7b75d8f), se queda ciego
+    // cuando la nueva activa queda a nombre de otra cuenta (la madre/tutor). Mismo criterio aquí.
+    $activas_por_alumno_nombre_grp = array(); $activas_por_tutor_tel_grp = array(); $activas_por_tutor_nombre_grp = array();
     // Para fusionar un "externo" (8.4) con su cuenta web cuando son la misma persona (cowork,
     // 15/11 11:45/12:30: "Francisco Márquez · Fuera de la web" y "franciscomarquez · Activo"
     // salen en dos filas con el mismo pago" → fusionar) — por grupo (mismo día/horario/edad),
@@ -7410,6 +9076,23 @@ function superadmin_gestion_grupos($request) {
             }
         }
         $alumno_nombre = $nombre_fact !== '' ? $nombre_fact : ($sub['cliente'] ?? '');
+
+        // Ver nota junto a $activas_por_alumno_nombre_grp más arriba.
+        if ($en_vigor) {
+            $fila_idx = array('subId' => intval($sub['id']), 'dia' => $pareja, 'horario' => $horario_agrupa, 'edad' => $edad);
+            $n_act_grp = blokes_externos_normaliza_nombre($alumno_nombre);
+            if ($n_act_grp !== '' && strpos($n_act_grp, ' ') !== false) $activas_por_alumno_nombre_grp[$n_act_grp][] = $fila_idx;
+            $tn_act_grp = get_post_meta($sub_obj->get_id(), '_rm_tutor_nombre', true);
+            $tt_act_grp = get_post_meta($sub_obj->get_id(), '_rm_tutor_telefono', true);
+            if ($tn_act_grp) {
+                $tn_act_grp_norm = blokes_externos_normaliza_nombre($tn_act_grp);
+                if ($tn_act_grp_norm !== '' && strpos($tn_act_grp_norm, ' ') !== false) $activas_por_tutor_nombre_grp[$tn_act_grp_norm][] = $fila_idx;
+            }
+            if ($tt_act_grp) {
+                $tt_act_grp_norm = blokes_externos_normaliza_telefono($tt_act_grp);
+                if ($tt_act_grp_norm) $activas_por_tutor_tel_grp[$tt_act_grp_norm][] = $fila_idx;
+            }
+        }
 
         // Wellhub + «Bajo tarifa» (16/11 07:35, corregido 16/11 09:30) — ver las funciones
         // blokes_tarifa_*() de arriba.
@@ -7701,6 +9384,27 @@ function superadmin_gestion_grupos($request) {
                     $principal['otraActivaFuera'] = $otra_activa;
                     break;
                 }
+                // 25/11 20:45 (cowork, Luisa/Matilde Sabido): ni siquiera el uid encuentra la
+                // nueva cuando queda a nombre de otra cuenta (la madre/tutor) — último intento
+                // por alumno o tutor, ver nota junto a $activas_por_alumno_nombre_grp arriba.
+                if (empty($principal['otraActivaFuera'])) {
+                    $candidata = null;
+                    $n_principal = blokes_externos_normaliza_nombre($principal['alumno'] ?? '');
+                    if ($n_principal !== '' && strpos($n_principal, ' ') !== false && !empty($activas_por_alumno_nombre_grp[$n_principal])) {
+                        $candidata = $activas_por_alumno_nombre_grp[$n_principal][0];
+                    }
+                    $tutor_tel_principal = $principal['tutorTelefono'] ?? '';
+                    $tutor_nombre_principal = $principal['tutorNombre'] ?? '';
+                    if (!$candidata && $tutor_tel_principal) {
+                        $tt_norm = blokes_externos_normaliza_telefono($tutor_tel_principal);
+                        if ($tt_norm && !empty($activas_por_tutor_tel_grp[$tt_norm])) $candidata = $activas_por_tutor_tel_grp[$tt_norm][0];
+                    }
+                    if (!$candidata && $tutor_nombre_principal) {
+                        $tn_norm = blokes_externos_normaliza_nombre($tutor_nombre_principal);
+                        if ($tn_norm !== '' && strpos($tn_norm, ' ') !== false && !empty($activas_por_tutor_nombre_grp[$tn_norm])) $candidata = $activas_por_tutor_nombre_grp[$tn_norm][0];
+                    }
+                    if ($candidata && $candidata['subId'] !== $principal['subId']) $principal['otraActivaFuera'] = $candidata;
+                }
             }
             $alumnos[] = $principal;
         }
@@ -7986,6 +9690,7 @@ function blokes_gestion_metodo_label($metodo) {
     $map = array(
         'transferencia' => 'Transferencia', 'efectivo' => 'Efectivo',
         'tarjeta' => 'Tarjeta (TPV roco)', 'wellhub' => 'Wellhub', 'bizum' => 'Bizum',
+        'invitado' => 'Invitado/a (0 €)',
     );
     return $map[$metodo] ?? ucfirst($metodo);
 }
@@ -8004,6 +9709,12 @@ function blokes_gestion_ajustar_precio_linea($pedido_o_sub, $importe_nuevo) {
     $item->save();
     $pedido_o_sub->calculate_taxes();
     $pedido_o_sub->calculate_totals(false);
+    // 26/11 (caso Sergio Díaz #7151): esta función nunca guardaba $pedido_o_sub, solo el $item —
+    // calculate_totals() deja el total nuevo en memoria, pero si quien llama no hace ->save()
+    // justo después (p. ej. el camino "desde_ahora" sobre la suscripción, que se recarga de la
+    // BD más abajo en marcar_cobrado ANTES de guardarse) el precio recurrente nuevo nunca llegaba
+    // a escribirse. Se guarda aquí para que esta función sea autosuficiente.
+    $pedido_o_sub->save();
     return true;
 }
 
@@ -8149,6 +9860,25 @@ function blokes_aplicar_adelantado_si_hay($order, $subscription) {
     return $order;
 }
 add_filter('wcs_renewal_order_created', 'blokes_aplicar_adelantado_si_hay', 10, 2);
+
+// 26/11 (cowork, caso Alejandro Jiménez Beguiristain — #7132 se canceló por WP-admin sin anular
+// su factura CS-0831, así que siguió "facturado" a la AEAT aunque WooCommerce lo mostrara
+// cancelado): nunca bloquea la cancelación (eso puede romper flujos legítimos y no sabemos
+// disparar una anulación real de Veri*Factu desde aquí) — solo deja un aviso bien visible en el
+// propio pedido para que no se quede una factura viva sin que nadie se entere.
+add_action('woocommerce_order_status_cancelled', 'blokes_avisar_factura_viva_al_cancelar', 20, 1);
+function blokes_avisar_factura_viva_al_cancelar($order_id) {
+    $order = wc_get_order($order_id);
+    if (!$order) return;
+    $tiene_factura = false;
+    foreach ($order->get_meta_data() as $meta) {
+        $k = $meta->key;
+        if ((stripos($k, 'factura') !== false || stripos($k, 'invoice') !== false || stripos($k, 'verifactu') !== false)
+            && $meta->value !== '' && $meta->value !== null && !is_array($meta->value)) { $tiene_factura = true; break; }
+    }
+    if (!$tiene_factura || blokes_pedido_factura_anulada($order)) return;
+    $order->add_order_note('⚠️ ExcelMuerte: este pedido se ha cancelado pero su factura NO está anulada en FactuPress — anúlala a mano (Registros → Anular) o seguirá contando como facturada a la AEAT aunque el pedido esté "cancelled".');
+}
 
 // Pedidos sin pagar (pending/failed/on-hold) de la suscripción: se listan siempre, y si
 // $simular es false se cancelan de verdad (cancelar un pedido sin pagar no genera factura ni
@@ -8875,7 +10605,7 @@ function blokes_grupos_excel_clases_candidatas_para_pestana($pestana, $clases_ca
 // Método tal y como lo escribe Eva en el Excel, a partir del método de WooCommerce — mapeo
 // razonable a falta de confirmar con ella el formato exacto que usa.
 function blokes_sync_grupos_metodo_a_excel($metodo) {
-    $map = array('transferencia' => 'TR', 'efectivo' => 'EF', 'tarjeta' => 'TA', 'bizum' => 'Bizum', 'wellhub' => 'Wellhub', 'web' => 'WEB');
+    $map = array('transferencia' => 'TR', 'efectivo' => 'EF', 'tarjeta' => 'TA', 'bizum' => 'Bizum', 'wellhub' => 'Wellhub', 'web' => 'WEB', 'invitado' => 'Invitado');
     return $map[$metodo] ?? ucfirst($metodo);
 }
 
@@ -8891,11 +10621,51 @@ function blokes_sync_grupos_metodo_a_excel($metodo) {
 // aunque esta función se llame más de una vez para el mismo cobro — $subId (opcional) solo sirve
 // para poder reintentar luego desde el pendiente, no cambia nada de la lógica de escritura.
 // Devuelve true si ya quedó escrito (o ya estaba, nada que hacer), false si se quedó pendiente.
+// 9/12 (Ramiro: "a veces se mete una fecha en la casilla del pago"): un número y una fecha son
+// el mismo tipo de dato en Google Sheets — solo cambia el FORMATO de la celda, no el valor. Si
+// la celda de importe ya tenía arrastrado un formato de fecha (autorelleno/copiar-pegar en el
+// Excel de Eva, nada que ver con esta escritura), Sheets pinta el número bien escrito como fecha
+// (ej. "26/03/1900" para un importe de 86€ — ver comentario de blokes_sync_grupos_celdas_bug_1711
+// más arriba, mismo síntoma en lectura). Tras escribir el valor, fuerza el formato de esa celda
+// (número plano) y el de la celda de método (texto) para que no vuelva a pasar — nunca toca la
+// celda de fecha, que SÍ debe quedar con formato de fecha. Solo cosmético: si esto falla (cuota,
+// permisos) no bloquea nada, el valor ya quedó bien escrito.
+function blokes_sync_grupos_forzar_formato_celdas($sheet_id, $sheet_numeric_id, $celdas) {
+    if ($sheet_numeric_id === null || !$celdas) return;
+    $requests = array();
+    foreach ($celdas as $c) {
+        $requests[] = array('repeatCell' => array(
+            'range' => array(
+                'sheetId' => $sheet_numeric_id,
+                'startRowIndex' => $c['row'], 'endRowIndex' => $c['row'] + 1,
+                'startColumnIndex' => $c['col'], 'endColumnIndex' => $c['col'] + 1,
+            ),
+            'cell' => array('userEnteredFormat' => array('numberFormat' => array(
+                'type' => $c['tipo'] === 'texto' ? 'TEXT' : 'NUMBER',
+                'pattern' => $c['tipo'] === 'texto' ? '@' : '0.00',
+            ))),
+            'fields' => 'userEnteredFormat.numberFormat',
+        ));
+    }
+    $token = blokes_sync_grupos_access_token();
+    if (is_wp_error($token)) return;
+    $res = wp_remote_request('https://sheets.googleapis.com/v4/spreadsheets/' . rawurlencode($sheet_id) . ':batchUpdate', array(
+        'method' => 'POST', 'timeout' => 20,
+        'headers' => array('Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json'),
+        'body' => wp_json_encode(array('requests' => $requests)),
+    ));
+    if (is_wp_error($res) || wp_remote_retrieve_response_code($res) >= 300) {
+        blokes_gestion_log(0, 'sync_grupos_formato_celda_fallo', null, array(
+            'error' => is_wp_error($res) ? $res->get_error_message() : wp_remote_retrieve_body($res),
+        ));
+    }
+}
+
 function blokes_sync_grupos_escribir_cobro($dia, $horario, $telefono, $nombre, $ym, $importe, $metodo, $fecha, $sub_id = null) {
     try {
         $activa = blokes_sync_grupos_sheet_activa();
         if (!$activa['id']) return false;
-        $meta = blokes_sync_grupos_get($activa['id'], '?fields=sheets.properties.title');
+        $meta = blokes_sync_grupos_get($activa['id'], '?fields=sheets.properties.title,sheets.properties.sheetId');
         if (is_wp_error($meta)) { blokes_gestion_log(0, 'sync_grupos_escribir_error', null, array('paso' => 'listar pestañas', 'error' => $meta->get_error_message())); return false; }
         $pestanas = array_values(array_filter(array_map(function($s) { return $s['properties']['title'] ?? ''; }, $meta['sheets'] ?? array())));
         $pestana = blokes_sync_grupos_pestana_de_grupo($pestanas, $dia, $horario);
@@ -8958,14 +10728,18 @@ function blokes_sync_grupos_escribir_cobro($dia, $horario, $telefono, $nombre, $
         $metodo_excel = blokes_sync_grupos_metodo_a_excel($metodo);
         $prefijo = blokes_sync_grupos_a1_pestana($pestana) . '!';
         $data = array();
+        $celdas_formato = array();
         if ($bloque['layout']['kind'] === 'cantidad') {
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['importe']) . $fila_sheet, 'values' => array(array($importe)));
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['metodo']) . $fila_sheet, 'values' => array(array($metodo_excel)));
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['fecha']) . $fila_sheet, 'values' => array(array($fecha)));
+            $celdas_formato[] = array('row' => $fila_sheet - 1, 'col' => $bloque['layout']['importe'], 'tipo' => 'numero');
+            $celdas_formato[] = array('row' => $fila_sheet - 1, 'col' => $bloque['layout']['metodo'], 'tipo' => 'texto');
         } else {
             $col = ($metodo === 'efectivo') ? $bloque['layout']['efectivo'] : $bloque['layout']['transf'];
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($col) . $fila_sheet, 'values' => array(array($importe)));
             $data[] = array('range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['fecha']) . $fila_sheet, 'values' => array(array($fecha)));
+            $celdas_formato[] = array('row' => $fila_sheet - 1, 'col' => $col, 'tipo' => 'numero');
         }
         $res = blokes_sync_grupos_escribir_valores($activa['id'], $data);
         if (is_wp_error($res)) {
@@ -8978,6 +10752,11 @@ function blokes_sync_grupos_escribir_cobro($dia, $horario, $telefono, $nombre, $
             blokes_sync_grupos_pendiente_sin_fila($pestana, $nombre, $telefono, $ym, $importe, $metodo, $fecha, $dia, $horario, $sub_id, 'fallo_escritura');
             return false;
         }
+        $sheet_numeric_id = null;
+        foreach (($meta['sheets'] ?? array()) as $s) {
+            if (($s['properties']['title'] ?? '') === $pestana) { $sheet_numeric_id = $s['properties']['sheetId'] ?? null; break; }
+        }
+        blokes_sync_grupos_forzar_formato_celdas($activa['id'], $sheet_numeric_id, $celdas_formato);
         blokes_gestion_log(0, 'sync_grupos_cobro_escrito', null, array('pestana' => $pestana, 'fila' => $fila_sheet, 'mes' => $ym, 'hoja' => $activa['cual']));
         return true;
     } catch (\Throwable $e) {
@@ -9009,6 +10788,18 @@ function blokes_sync_grupos_pendiente_sin_fila($pestana, $nombre, $telefono, $ym
 // para el mismo pedido.
 function blokes_sync_grupos_auto_escribir_cobro($sub, $order) {
     if (!$sub || !$order) return;
+    // 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): este gancho se dispara con CUALQUIER
+    // payment_complete(), también el de una acción manual de Grupos (Marcar cobrado, Vuelve tras
+    // lesión, el adelantado que se aplica solo al generarse la renovación, o el primer pago de un
+    // alta) — antes de que la propia acción escriba el método real, que luego se saltaba por "ya
+    // apuntado". Todas esas acciones YA escriben la meta '_rm_metodo_cobro' en el pedido con el
+    // método real justo ANTES de completar el pago (ver cada una) — si está puesta, esto no es un
+    // cobro automático de verdad: se deja la escritura al método real y aquí no se toca nada.
+    // Defensa aparte, por si alguna vez faltara esa meta: un cobro automático de verdad siempre
+    // pasa por la pasarela Redsys — si el pedido no se pagó con ese gateway, tampoco es un cobro
+    // automático, aunque no tuviera la meta.
+    if ($order->get_meta('_rm_metodo_cobro')) return;
+    if ($order->get_payment_method() !== 'redsys') return;
     $dh = blokes_sync_grupos_dia_horario_de_sub($sub->get_id());
     if (!$dh['dia'] || !$dh['horario']) return; // no es una clase/pilates/yoga del club: nada que apuntar
     $fecha_mes = $order->get_date_created() ?: $order->get_date_paid();
@@ -9016,10 +10807,15 @@ function blokes_sync_grupos_auto_escribir_cobro($sub, $order) {
     $importe = floatval($order->get_total());
     if ($importe <= 0) return;
     $fecha_pago = $order->get_date_paid() ?: $fecha_mes;
+    // 9/12 (Ramiro): esto es un cobro automático de la suscripción en la web (Redsys), no una
+    // tarjeta pasada a mano por el TPV de recepción — se escribe como 'web' (columna "WEB" en el
+    // Excel de Eva, blokes_sync_grupos_metodo_a_excel) para no confundirlo con "TA" (Marcar
+    // cobrado con tarjeta del TPV). Al releer el Excel, blokes_sync_grupos_metodo_a_cobrado()
+    // vuelve a traducir "web" a 'tarjeta' para WooCommerce, así que no cambia nada aguas abajo.
     blokes_sync_grupos_escribir_cobro(
         $dh['dia'], $dh['horario'], $sub->get_billing_phone(),
         trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()),
-        $fecha_mes->date('Y-m'), $importe, 'tarjeta', $fecha_pago->date('d/m/Y'), $sub->get_id()
+        $fecha_mes->date('Y-m'), $importe, 'web', $fecha_pago->date('d/m/Y'), $sub->get_id()
     );
 }
 // Renovación que se cobra sola con tarjeta (Redsys) — WCS dispara esto al confirmar el pago de
@@ -10232,6 +12028,30 @@ function blokes_sync_grupos_sub_ya_cobrado_mes($sub_id, $ym) {
     return false;
 }
 
+// 26/11 (cowork, caso Paco Canillas #7543 / adelantado #110 — URGENTE): el mismo pago físico
+// puede entrar dos veces sin que ninguno de los dos caminos se entere del otro — Eva lo marca a
+// mano (marcar-cobrado) y, un minuto después, "Aplicar" detecta la misma fila del Excel y la
+// trata como un pago nuevo. Antes de que "Aplicar" cree un pedido/adelantado, mira si ya hay un
+// "marcar_cobrado" reciente (últimos 7 días) en el log de ESTA MISMA suscripción con el mismo
+// importe y una fecha de banco a ±1 día — si lo hay, es casi seguro el mismo pago, no uno nuevo.
+function blokes_sync_grupos_pago_ya_registrado_recientemente($sub_id, $importe, $fecha_ts) {
+    global $wpdb;
+    blokes_ensure_gestion_log_table();
+    $filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT detalle FROM " . blokes_gestion_log_table() . " WHERE sub_id = %d AND accion = 'marcar_cobrado' AND created_at >= %s ORDER BY id DESC LIMIT 20",
+        intval($sub_id), date('Y-m-d H:i:s', strtotime('-7 days'))
+    ), ARRAY_A);
+    foreach ($filas as $fila) {
+        $detalle = json_decode($fila['detalle'], true);
+        if (!is_array($detalle) || !isset($detalle['importe'], $detalle['fecha'])) continue;
+        if (abs(floatval($detalle['importe']) - floatval($importe)) > 0.009) continue;
+        $dt = DateTime::createFromFormat('d/m/Y', (string) $detalle['fecha']);
+        if (!$dt) continue;
+        if (abs($dt->getTimestamp() - $fecha_ts) <= DAY_IN_SECONDS) return true;
+    }
+    return false;
+}
+
 // Efecto real de un cambio: "pago_nuevo" reutiliza EXACTAMENTE el mismo camino que "Marcar
 // cobrado" a mano (con su protección de pagos adelantados incluida) o el cobro de un externo —
 // nunca lógica nueva para tocar dinero. "nota" copia el texto al perfil (post meta de la
@@ -10258,6 +12078,10 @@ function blokes_sync_grupos_aplicar_efecto($cambio, $datos, $simular = false, $c
             // la web se quedaba pendiente en Sync Grupos indefinidamente).
             if (!$simular && blokes_sync_grupos_sub_ya_cobrado_mes(intval($cambio['match_id']), (string) $cambio['mes'])) {
                 return rest_ensure_response(array('success' => true, 'yaCobrado' => true));
+            }
+            if (blokes_sync_grupos_pago_ya_registrado_recientemente(intval($cambio['match_id']), floatval($datos['importe'] ?? 0), strtotime($fecha))) {
+                return rest_ensure_response(array('success' => true, 'yaCobrado' => true, 'aviso' =>
+                    'Este pago ya se había registrado a mano (Marcar cobrado) con el mismo importe y una fecha de banco muy próxima — no se crea nada nuevo para no duplicarlo.'));
             }
             $req = new WP_REST_Request('POST', '/superadmin/v1/gestion/marcar-cobrado');
             $req->set_param('sub_id', intval($cambio['match_id']));
@@ -10754,6 +12578,64 @@ function superadmin_sync_grupos_informe_autoaplicados($request) {
     return rest_ensure_response(array('success' => true, 'total' => count($informe), 'importeTotal' => round($total_importe, 2), 'filas' => $informe));
 }
 
+// 26/11 08:35 (cowork, URGENTE antes del 3/12 — Ramiro/Eva, 7 subs con adelantado falso de 0 €
+// del auto-aplicado: #7024, #7749, #7436, #7742, #7748, #7806, #6682): distinto de
+// informe-autoaplicados de arriba (ese lee el LOG — para 'marcar_cobrado_adelantado' el log
+// nunca guardó order_id, porque en ese momento todavía no existía ningún pedido). Este lee
+// wp_blokes_adelantados directamente, antes y después de aplicarse:
+// - pendientesImporteCero: siguen con aplicado_at NULL — si la renovación real del día 3 generara
+//   un pedido cuyo total también fuera 0 (precio especial corrupto por el mismo bug, por
+//   ejemplo), blokes_aplicar_adelantado_si_hay() los consumiría y marcaría ese mes "cobrado" sin
+//   dinero real. Hay que anularlos antes de esa fecha (POST /gestion/adelantados/{id}/anular,
+//   ya existente — este informe no borra nada, solo los lista).
+// - aplicadosImporteCero / aplicadosSinPagoReal: ya tienen aplicado_at — comprueba el pedido real
+//   que se completó con ese adelantado (orderTotal, _rm_importe_cobrado) para ver si alguno de
+//   los otros ~92 ya se consumió en noviembre dejando un pedido "completado" sin pago real.
+function superadmin_sync_grupos_informe_adelantados_cero($request) {
+    global $wpdb;
+    blokes_ensure_adelantados_table();
+    $rows = $wpdb->get_results(
+        "SELECT * FROM " . blokes_adelantados_table() . " WHERE importe = 0 ORDER BY (aplicado_at IS NULL) DESC, sub_id ASC, id ASC",
+        ARRAY_A
+    );
+    $pendientes = array();
+    $aplicados = array();
+    foreach ($rows as $r) {
+        $sub_id = intval($r['sub_id']);
+        $sub = function_exists('wcs_get_subscription') ? wcs_get_subscription($sub_id) : null;
+        $nombre = $sub ? trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()) : null;
+        if (!$r['aplicado_at']) {
+            $pendientes[] = array(
+                'adelantadoId' => intval($r['id']), 'subId' => $sub_id, 'nombre' => $nombre,
+                'periodo' => $r['periodo'], 'creadoPor' => $r['user_login'], 'creadoEn' => $r['created_at'],
+            );
+            continue;
+        }
+        $order_id = intval($r['aplicado_order_id']);
+        $order_total = null; $order_estado = null; $importe_cobrado_meta = null;
+        if ($order_id && function_exists('wc_get_order')) {
+            $order = wc_get_order($order_id);
+            if ($order) {
+                $order_total = floatval($order->get_total());
+                $order_estado = $order->get_status();
+                $importe_cobrado_meta = $order->get_meta('_rm_importe_cobrado');
+            }
+        }
+        $sin_pago_real = $order_estado === 'completed' && $order_total !== null && $order_total < 0.01;
+        $aplicados[] = array(
+            'adelantadoId' => intval($r['id']), 'subId' => $sub_id, 'nombre' => $nombre,
+            'periodo' => $r['periodo'], 'aplicadoEn' => $r['aplicado_at'], 'orderId' => $order_id ?: null,
+            'orderEstado' => $order_estado, 'orderTotal' => $order_total, 'importeCobradoMeta' => $importe_cobrado_meta,
+            'sinPagoReal' => $sin_pago_real,
+        );
+    }
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'pendientesImporteCero' => $pendientes, 'totalPendientes' => count($pendientes),
+        'aplicadosImporteCero' => $aplicados, 'totalAplicados' => count($aplicados),
+        'aplicadosSinPagoReal' => array_values(array_filter($aplicados, function($a) { return $a['sinPagoReal']; })),
+    )));
+}
+
 // 18/11 21:10 (cowork, GRAVE): esto dependía del log ('sync_grupos_cobro_escrito' cruzado con
 // 'marcar_cobrado', ambos user_id=0) para saber qué subId estaban afectados — ese cruce no
 // encontraba nada aunque las celdas seguían en el Excel, así que el bloqueo de abajo podía dejar
@@ -10890,6 +12772,166 @@ function superadmin_sync_grupos_limpiar_celdas_escritas($request) {
         $limpiadas++;
     }
     return rest_ensure_response(array('success' => true, 'limpiadas' => $limpiadas, 'saltadas' => $saltadas));
+}
+
+// 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): desde el 9/12 (commit que puso 'web' en el
+// gancho automático de WooCommerce), cualquier cobro manual de Grupos (Marcar cobrado, Vuelve
+// tras lesión — que internamente llama a Marcar cobrado) con tarjeta/transferencia/bizum/wellhub
+// se escribía mal en el Excel como "WEB" (ver blokes_sync_grupos_auto_escribir_cobro, ya
+// arreglado). Solo LEE: cruza el log de gestión (método real de cada cobro) con lo que de verdad
+// hay AHORA en la celda del Excel, y devuelve solo los que siguen en "WEB" sin corregir — nunca
+// escribe nada.
+function blokes_sync_grupos_auditoria_web_incorrecto($desde = '2026-12-09 00:00:00') {
+    global $wpdb;
+    if (!function_exists('wcs_get_subscription')) return array();
+    $filas_log = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . blokes_gestion_log_table() . " WHERE accion = 'marcar_cobrado' AND created_at >= %s ORDER BY created_at ASC",
+        $desde
+    ), ARRAY_A);
+    if (!$filas_log) return array();
+
+    $activa = blokes_sync_grupos_sheet_activa();
+    if (!$activa['id']) return array();
+    $meta = blokes_sync_grupos_get($activa['id'], '?fields=sheets.properties.title');
+    if (is_wp_error($meta)) return array();
+    $pestanas = array_values(array_filter(array_map(function($s) { return $s['properties']['title'] ?? ''; }, $meta['sheets'] ?? array())));
+    $valores_cache = array(); // pestana => [valores crudos, filas parseadas]
+
+    $resultado = array();
+    foreach ($filas_log as $fila) {
+        $detalle = json_decode($fila['detalle'], true);
+        $despues  = json_decode($fila['despues'], true);
+        $metodo_real = $detalle['metodo'] ?? '';
+        if (!in_array($metodo_real, array('tarjeta', 'transferencia', 'bizum', 'wellhub'), true)) continue;
+        if (!empty($detalle['parcial'])) continue; // parcial nunca llega a payment_complete()
+        $order_id = intval($despues['order_id'] ?? 0);
+        if (!$order_id) continue;
+        $order = wc_get_order($order_id);
+        if (!$order) continue;
+        $fecha_pedido = $order->get_date_created() ?: $order->get_date_paid();
+        if (!$fecha_pedido) continue;
+        $periodo = $fecha_pedido->date('Y-m');
+
+        $sub_id = intval($fila['sub_id']);
+        $dh = blokes_sync_grupos_dia_horario_de_sub($sub_id);
+        if (!$dh['dia'] || !$dh['horario']) continue;
+        $pestana = blokes_sync_grupos_pestana_de_grupo($pestanas, $dh['dia'], $dh['horario']);
+        if (!$pestana) continue;
+        if (!array_key_exists($pestana, $valores_cache)) {
+            $valores = blokes_sync_grupos_leer_valores($activa['id'], $pestana);
+            $valores_cache[$pestana] = is_wp_error($valores) ? null : array($valores, blokes_sync_grupos_leer_pestana_filas($valores));
+        }
+        if (!$valores_cache[$pestana]) continue;
+        list($valores, $r) = $valores_cache[$pestana];
+
+        $sub = wcs_get_subscription($sub_id);
+        $telefono = $sub ? $sub->get_billing_phone() : '';
+        $nombre = $sub ? trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()) : '';
+        $tel_norm = blokes_externos_normaliza_telefono((string) $telefono);
+        $fila_encontrada = null;
+        if ($tel_norm) { foreach ($r['filas'] as $f) { if ($f['telefono'] === $tel_norm) { $fila_encontrada = $f; break; } } }
+        if (!$fila_encontrada && $nombre) {
+            $nombre_norm = mb_strtolower(trim($nombre));
+            foreach ($r['filas'] as $f) { if (mb_strtolower(trim($f['nombre'])) === $nombre_norm) { $fila_encontrada = $f; break; } }
+        }
+        if (!$fila_encontrada) continue;
+
+        $bloque = null;
+        foreach ($r['bloquesLayout'] as $b) { if ($b['ym'] === $periodo) { $bloque = $b; break; } }
+        if (!$bloque || $bloque['layout']['kind'] !== 'cantidad') continue; // "WEB" como texto solo existe en este formato
+
+        $row = intval($fila_encontrada['_row']);
+        $met_actual = $valores[$row][$bloque['layout']['metodo']] ?? null;
+        if (!is_string($met_actual) || mb_strtoupper(trim($met_actual)) !== 'WEB') continue; // ya no está mal (o ya se corrigió)
+
+        $resultado[] = array(
+            'subId' => $sub_id, 'logId' => intval($fila['id']), 'cuando' => $fila['created_at'],
+            'nombre' => $nombre ?: $fila_encontrada['nombre'], 'telefono' => $telefono ?: $fila_encontrada['telefono'],
+            'pestana' => $pestana, 'fila' => $row + 1, 'mes' => $periodo,
+            'actual' => 'WEB', 'correcto' => blokes_sync_grupos_metodo_a_excel($metodo_real), 'metodoReal' => $metodo_real,
+            'orderId' => $order_id,
+        );
+    }
+    return $resultado;
+}
+
+// GET /superadmin/v1/sync-grupos/auditoria-web — informe de solo lectura (ver
+// blokes_sync_grupos_auditoria_web_incorrecto). Nunca escribe nada.
+function superadmin_sync_grupos_auditoria_web($request) {
+    $filas = blokes_sync_grupos_auditoria_web_incorrecto();
+    return rest_ensure_response(array('success' => true, 'total' => count($filas), 'filas' => $filas));
+}
+
+// POST /superadmin/v1/sync-grupos/corregir-web — corrige SOLO la celda de método (nunca
+// importe/fecha, que ya son los reales) de las filas exactas marcadas, de la lista del informe
+// de arriba. Igual que superadmin_sync_grupos_limpiar_celdas_escritas: exige la lista exacta
+// (`celdas: [{pestana, fila, mes}, ...]`) y vuelve a comprobar cada una contra la detección de
+// verdad justo antes de escribir — si alguna ya no coincide (alguien la corrigió a mano, o ya no
+// es de este bug), se salta sin tocarla. `simular=true` hace la misma comprobación sin escribir
+// nada, para revisar antes de confirmar (Ramiro, "con simulación primero").
+function superadmin_sync_grupos_corregir_web($request) {
+    $simular = (bool) $request->get_param('simular');
+    $celdas_pedidas = $request->get_param('celdas');
+    if (!is_array($celdas_pedidas) || !$celdas_pedidas) {
+        return new WP_Error('falta_lista', 'Pasa "celdas": [{pestana, fila, mes}, ...] — las filas exactas del informe que quieras corregir.', array('status' => 400));
+    }
+    $detectadas = blokes_sync_grupos_auditoria_web_incorrecto();
+    $celdas = array();
+    $detalle_simulado = array();
+    foreach ($celdas_pedidas as $pedida) {
+        $encontrada = null;
+        foreach ($detectadas as $d) {
+            if ($d['pestana'] === ($pedida['pestana'] ?? null) && $d['fila'] === intval($pedida['fila'] ?? 0) && $d['mes'] === ($pedida['mes'] ?? null)) {
+                $encontrada = $d;
+                break;
+            }
+        }
+        if ($encontrada) $celdas[] = $encontrada;
+        if ($simular) {
+            $detalle_simulado[] = array(
+                'pestana' => $pedida['pestana'] ?? null, 'fila' => intval($pedida['fila'] ?? 0), 'mes' => $pedida['mes'] ?? null,
+                'seCorregiria' => (bool) $encontrada,
+                'motivo' => $encontrada
+                    ? sprintf('Sigue en "WEB" — se cambiaría a "%s".', $encontrada['correcto'])
+                    : 'Ya no coincide (puede que ya se corrigiera, o ya no es de este bug) — no se tocaría.',
+                'nombre' => $encontrada['nombre'] ?? null, 'correcto' => $encontrada['correcto'] ?? null,
+            );
+        }
+    }
+    if ($simular) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'seCorregirian' => count($celdas), 'noSeTocarian' => count($celdas_pedidas) - count($celdas), 'detalle' => $detalle_simulado,
+        )));
+    }
+    $activa = blokes_sync_grupos_sheet_activa();
+    if (!$activa['id']) return new WP_Error('falta_config', 'No hay Hoja configurada.', array('status' => 400));
+    $cache_pestanas = array();
+    $corregidas = 0; $saltadas = count($celdas_pedidas) - count($celdas);
+    $u = wp_get_current_user();
+    foreach ($celdas as $c) {
+        $pestana = $c['pestana']; $fila_sheet = $c['fila']; $mes = $c['mes'];
+        if (!array_key_exists($pestana, $cache_pestanas)) {
+            $valores = blokes_sync_grupos_leer_valores($activa['id'], $pestana);
+            $cache_pestanas[$pestana] = is_wp_error($valores) ? null : blokes_sync_grupos_leer_pestana_filas($valores);
+        }
+        $rp = $cache_pestanas[$pestana];
+        if (!$rp) { $saltadas++; continue; }
+        $bloque = null;
+        foreach ($rp['bloquesLayout'] as $b) { if ($b['ym'] === $mes) { $bloque = $b; break; } }
+        if (!$bloque || $bloque['layout']['kind'] !== 'cantidad') { $saltadas++; continue; }
+        $prefijo = blokes_sync_grupos_a1_pestana($pestana) . '!';
+        $data = array(array(
+            'range' => $prefijo . blokes_sync_grupos_col_letra($bloque['layout']['metodo']) . $fila_sheet,
+            'values' => array(array($c['correcto'])),
+        ));
+        $res = blokes_sync_grupos_escribir_valores($activa['id'], $data);
+        if (is_wp_error($res)) { $saltadas++; continue; }
+        blokes_gestion_log($c['subId'], 'sync_grupos_web_corregido', array('metodo' => 'WEB'), array('metodo' => $c['correcto']), array(
+            'pestana' => $pestana, 'fila' => $fila_sheet, 'mes' => $mes, 'metodoReal' => $c['metodoReal'], 'orderId' => $c['orderId'], 'por' => $u ? $u->user_login : '',
+        ));
+        $corregidas++;
+    }
+    return rest_ensure_response(array('success' => true, 'data' => array('corregidas' => $corregidas, 'saltadas' => $saltadas)));
 }
 
 // ============================================================
@@ -11710,17 +13752,19 @@ function blokes_ensure_campanas_tables() {
         UNIQUE KEY telefono (telefono)
     ) {$charset};");
     dbDelta("CREATE TABLE " . blokes_campanas_table() . " (
-        id                bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-        nombre            varchar(190) NOT NULL DEFAULT '',
-        plantilla_adulto  text         NOT NULL,
-        plantilla_menor   text         NOT NULL,
-        remitente         varchar(60)  NOT NULL DEFAULT '',
-        listas            varchar(100) NOT NULL DEFAULT '',
-        fecha_fin         date         NULL,
-        activa            tinyint(1)   NOT NULL DEFAULT 1,
-        destino_enlace    varchar(255) NOT NULL DEFAULT '',
-        created_at        datetime     NOT NULL,
-        created_by        varchar(100) NOT NULL DEFAULT '',
+        id                   bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        nombre               varchar(190) NOT NULL DEFAULT '',
+        plantilla_adulto     text         NOT NULL,
+        plantilla_menor      text         NOT NULL,
+        remitente            varchar(60)  NOT NULL DEFAULT '',
+        listas               varchar(100) NOT NULL DEFAULT '',
+        fecha_fin            date         NULL,
+        activa               tinyint(1)   NOT NULL DEFAULT 1,
+        destino_enlace       varchar(255) NOT NULL DEFAULT '',
+        compe_id             bigint(20) UNSIGNED NULL,
+        excluir_otra_activa  tinyint(1)   NOT NULL DEFAULT 0,
+        created_at           datetime     NOT NULL,
+        created_by           varchar(100) NOT NULL DEFAULT '',
         PRIMARY KEY (id)
     ) {$charset};");
     dbDelta("CREATE TABLE " . blokes_campana_envios_table() . " (
@@ -12205,6 +14249,106 @@ function blokes_campanas_clasificar($telefono, $subs_por_tel, $externos_por_tel,
     return 'antiguos';
 }
 
+// 7/12 (Ramiro, "Participantes de una compe" como tipo de lista): todo el que tiene al menos un
+// resultado (validado) en la compe $competition_id, con su teléfono y si su categoría es
+// infantil (→ plantilla_menor) — cuentas de verdad y participantes rápidos (sin cuenta). Los
+// "placeholder" se descartan: esa tabla no guarda teléfono, no hay forma de escribirles.
+function blokes_campanas_compe_resolver_participantes($competition_id) {
+    global $wpdb;
+    $filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT DISTINCT participante_tipo, participante_id FROM " . progreso_equip_table('comp_resultados') . "
+         WHERE competition_id = %d AND estado = 'validado' AND participante_tipo IN ('user', 'rapido')",
+        $competition_id
+    ), ARRAY_A);
+    if (!$filas) return array();
+
+    $categorias_por_clave = array();
+    foreach ($wpdb->get_results($wpdb->prepare(
+        "SELECT participante_tipo, participante_id, categoria FROM " . progreso_equip_table('comp_categorias') . " WHERE competition_id = %d",
+        $competition_id
+    ), ARRAY_A) as $c) {
+        $categorias_por_clave[$c['participante_tipo'] . ':' . intval($c['participante_id'])] = $c['categoria'];
+    }
+
+    $rapido_ids = array();
+    foreach ($filas as $f) {
+        if ($f['participante_tipo'] === 'rapido') $rapido_ids[intval($f['participante_id'])] = true;
+    }
+    $rapidos_por_id = array();
+    if ($rapido_ids) {
+        $ids = array_keys($rapido_ids);
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        foreach ($wpdb->get_results($wpdb->prepare(
+            "SELECT id, nombre, telefono FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id IN ($ph)", ...$ids
+        ), ARRAY_A) as $r) {
+            $rapidos_por_id[intval($r['id'])] = $r;
+        }
+    }
+
+    $out = array();
+    foreach ($filas as $f) {
+        $tipo = $f['participante_tipo'];
+        $id   = intval($f['participante_id']);
+        $categoria = $categorias_por_clave[$tipo . ':' . $id] ?? '';
+        $nombre = ''; $telefono = '';
+        if ($tipo === 'rapido') {
+            $r = $rapidos_por_id[$id] ?? null;
+            if (!$r) continue;
+            $nombre = $r['nombre']; $telefono = $r['telefono'];
+        } else { // 'user' — get_user_meta/get_userdata usan la tabla global de usuarios, no hace
+                 // falta switch_to_blog (solo get_posts() necesita cambiar de sitio).
+            $u = get_userdata($id);
+            if (!$u) continue;
+            $nombre = trim($u->first_name . ' ' . $u->last_name) ?: $u->display_name;
+            $telefono = (string) get_user_meta($id, 'billing_phone', true);
+        }
+        $telefono = blokes_externos_normaliza_telefono($telefono);
+        if ($telefono === '') continue;
+        $out[] = array(
+            'telefono' => $telefono, 'nombre' => trim($nombre) ?: '(sin nombre)',
+            'tipo' => $categoria === 'infantil' ? 'menor' : 'adulto',
+        );
+    }
+    return $out;
+}
+
+// Da de alta (o completa) en wp_blokes_contactos a cada participante de la compe $competition_id
+// que tenga teléfono, para que puedan entrar en una campaña igual que cualquier otro contacto
+// (BAJA/optin, envíos, trazabilidad...). Fusiona por teléfono sin pisar origen/tipo ya existentes
+// (mismo criterio que superadmin_campanas_importar_contactos) — si ya era "actuales" o "antiguos"
+// por su suscripción, eso no cambia solo por haber participado en la compe. Devuelve el conjunto
+// de IDs de contacto (participe en la compe), para que destinatarios() los incluya aparte de la
+// clasificación normal.
+function blokes_campanas_sincronizar_compe_contactos($competition_id) {
+    global $wpdb;
+    $participantes = blokes_campanas_compe_resolver_participantes($competition_id);
+    $ids = array();
+    foreach ($participantes as $p) {
+        $existente = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM " . blokes_contactos_table() . " WHERE telefono = %s", $p['telefono']
+        ), ARRAY_A);
+        if ($existente) {
+            $nombres_antes = json_decode($existente['nombres'], true);
+            if (!is_array($nombres_antes)) $nombres_antes = array_filter(array($nombres_antes));
+            $nombres = array_values(array_unique(array_merge($nombres_antes, array($p['nombre']))));
+            $wpdb->update(blokes_contactos_table(), array(
+                'nombres'    => wp_json_encode($nombres),
+                'tipo'       => $p['tipo'] !== 'adulto' ? $p['tipo'] : $existente['tipo'],
+                'updated_at' => current_time('mysql'),
+            ), array('id' => $existente['id']));
+            $ids[intval($existente['id'])] = true;
+        } else {
+            $wpdb->insert(blokes_contactos_table(), array(
+                'telefono' => $p['telefono'], 'nombres' => wp_json_encode(array($p['nombre'])),
+                'tipo' => $p['tipo'], 'origen' => 'compe_' . intval($competition_id),
+                'created_at' => current_time('mysql'), 'updated_at' => current_time('mysql'),
+            ));
+            $ids[intval($wpdb->insert_id)] = true;
+        }
+    }
+    return $ids;
+}
+
 // Alta/importación de contactos: subida desde el navegador (xlsx/CSV parseado en cliente), o la
 // bandeja de "Grupos" cuando Eva marca un consentimiento a mano más adelante (fase b). Fusiona
 // por teléfono: si ya existe, añade los nombres nuevos a los que ya tenía (no los sustituye) y
@@ -12366,6 +14510,8 @@ function superadmin_campanas_listar($request) {
             'plantillaAdulto' => $r['plantilla_adulto'], 'plantillaMenor' => $r['plantilla_menor'],
             'remitente' => $r['remitente'], 'listas' => array_filter(explode(',', $r['listas'])),
             'destinoEnlace' => $r['destino_enlace'] ?: '',
+            'compeId' => $r['compe_id'] ? intval($r['compe_id']) : null,
+            'excluirOtraActiva' => (bool) ($r['excluir_otra_activa'] ?? 0),
             'fechaFin' => $r['fecha_fin'], 'activa' => (bool) $r['activa'], 'createdAt' => $r['created_at'],
             'enviados' => intval($stats['enviados'] ?? 0), 'respondidos' => intval($stats['respondidos'] ?? 0),
             'bajas' => intval($stats['bajas'] ?? 0), 'apuntados' => intval($stats['apuntados'] ?? 0),
@@ -12378,14 +14524,26 @@ function superadmin_campanas_listar($request) {
     return rest_ensure_response(array('success' => true, 'data' => $out));
 }
 
+// Listas que vienen de clasificar wp_blokes_contactos (actuales/nuevos/en_espera/antiguos) +
+// "compe_participantes" (7/12), que en vez de clasificar un contacto ya existente IMPORTA a
+// quien tiene resultado en la compe elegida (compe_id) — necesita ese dato aparte, por eso la
+// validación de abajo es distinta a la de las demás.
+function blokes_campanas_listas_validas() {
+    return array('actuales', 'nuevos', 'en_espera', 'antiguos', 'compe_participantes');
+}
+
 function superadmin_campanas_crear($request) {
     blokes_ensure_campanas_tables();
     global $wpdb;
     $body = $request->get_json_params();
     $nombre = sanitize_text_field((string) ($body['nombre'] ?? ''));
-    $listas = is_array($body['listas'] ?? null) ? array_intersect($body['listas'], array('actuales', 'nuevos', 'en_espera', 'antiguos')) : array();
+    $listas = is_array($body['listas'] ?? null) ? array_intersect($body['listas'], blokes_campanas_listas_validas()) : array();
     if ($nombre === '' || empty($listas)) {
-        return new WP_Error('bad_request', 'Falta el nombre o la lista (actuales/nuevos/antiguos).', array('status' => 400));
+        return new WP_Error('bad_request', 'Falta el nombre o la lista (actuales/nuevos/antiguos/compe_participantes).', array('status' => 400));
+    }
+    $compe_id = in_array('compe_participantes', $listas, true) ? intval($body['compeId'] ?? 0) : 0;
+    if (in_array('compe_participantes', $listas, true) && !$compe_id) {
+        return new WP_Error('bad_request', 'Elige la compe para "Participantes de una compe".', array('status' => 400));
     }
     $u = wp_get_current_user();
     $wpdb->insert(blokes_campanas_table(), array(
@@ -12396,6 +14554,8 @@ function superadmin_campanas_crear($request) {
         'listas' => implode(',', $listas),
         'fecha_fin' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($body['fechaFin'] ?? '')) ? $body['fechaFin'] : null,
         'destino_enlace' => esc_url_raw((string) ($body['destinoEnlace'] ?? '')),
+        'compe_id' => $compe_id ?: null,
+        'excluir_otra_activa' => !empty($body['excluirOtraActiva']) ? 1 : 0,
         'activa' => 1, 'created_at' => current_time('mysql'), 'created_by' => $u ? $u->user_login : '',
     ));
     return rest_ensure_response(array('success' => true, 'data' => array('id' => $wpdb->insert_id)));
@@ -12417,15 +14577,25 @@ function superadmin_campanas_editar($request) {
     if (isset($body['plantillaMenor']))  $campos['plantilla_menor']  = sanitize_textarea_field((string) $body['plantillaMenor']);
     if (isset($body['remitente'])) $campos['remitente'] = sanitize_text_field((string) $body['remitente']);
     if (isset($body['destinoEnlace'])) $campos['destino_enlace'] = esc_url_raw((string) $body['destinoEnlace']);
+    $listas_finales = isset($body['listas']) ? null : array_filter(explode(',', $actual['listas']));
     if (isset($body['listas'])) {
-        $listas = is_array($body['listas']) ? array_intersect($body['listas'], array('actuales', 'nuevos', 'en_espera', 'antiguos')) : array();
+        $listas = is_array($body['listas']) ? array_intersect($body['listas'], blokes_campanas_listas_validas()) : array();
         if (empty($listas)) return new WP_Error('bad_request', 'Elige al menos una lista.', array('status' => 400));
         $campos['listas'] = implode(',', $listas);
+        $listas_finales = $listas;
+    }
+    if (in_array('compe_participantes', $listas_finales, true)) {
+        $compe_id = isset($body['compeId']) ? intval($body['compeId']) : intval($actual['compe_id']);
+        if (!$compe_id) return new WP_Error('bad_request', 'Elige la compe para "Participantes de una compe".', array('status' => 400));
+        $campos['compe_id'] = $compe_id;
+    } elseif (isset($body['listas'])) {
+        $campos['compe_id'] = null; // ya no es de tipo compe: no se queda un compe_id suelto sin usar
     }
     if (array_key_exists('fechaFin', $body)) {
         $campos['fecha_fin'] = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $body['fechaFin']) ? $body['fechaFin'] : null;
     }
     if (isset($body['activa'])) $campos['activa'] = !empty($body['activa']) ? 1 : 0;
+    if (isset($body['excluirOtraActiva'])) $campos['excluir_otra_activa'] = !empty($body['excluirOtraActiva']) ? 1 : 0;
     if (empty($campos)) return new WP_Error('bad_request', 'Nada que actualizar.', array('status' => 400));
 
     $wpdb->update(blokes_campanas_table(), $campos, array('id' => $id));
@@ -12519,7 +14689,40 @@ function superadmin_campanas_destinatarios($request) {
     // en una campaña de antiguos ("volvió"), pero no en una de actuales/nuevos/en_espera: ahí
     // casi todos YA están en vigor antes de mandarles nada, y salían "Se apuntaron" sin haber
     // hecho nada (cowork, 10/11 13:10 — campaña #2, 10 de 12 enviados marcados así de golpe).
-    $es_campana_vigentes = (bool) array_intersect($listas, array('actuales', 'nuevos', 'en_espera'));
+    // compe_participantes (7/12) entra en el mismo grupo: participar en una compe no es "volver".
+    $es_campana_vigentes = (bool) array_intersect($listas, array('actuales', 'nuevos', 'en_espera', 'compe_participantes'));
+
+    // "Participantes de una compe" (7/12): no son contactos que ya existieran clasificados por
+    // su propia suscripción — hay que importarlos primero (por teléfono) para que puedan entrar
+    // en el reparto de abajo igual que cualquier otro.
+    $compe_contacto_ids = array();
+    if (in_array('compe_participantes', $listas, true) && !empty($campana['compe_id'])) {
+        $compe_contacto_ids = blokes_campanas_sincronizar_compe_contactos(intval($campana['compe_id']));
+    }
+
+    // "Excluir a quien ya está en otra campaña activa" (7/12, Ramiro): para no mandar dos
+    // mensajes a la misma persona desde dos campañas en marcha a la vez (p. ej. ya está en la
+    // campaña de actuales/nuevos/en_espera y también participó en la compe). No es por histórico
+    // de envíos (eso ya lo respeta el "!$envio" de cada filtro) sino por si la otra campaña
+    // también lo incluiría ahora mismo: mismo criterio (lista clasificada, o compe) que esta.
+    $otras_listas_excluidas = array(); // 'actuales'/'nuevos'/... => true, lo reclama otra campaña activa
+    $otros_compe_ids_excluidos = array(); // contacto_id => true, viene de otra campaña de compe
+    if (!empty($campana['excluir_otra_activa'])) {
+        $otras = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM " . blokes_campanas_table() . " WHERE activa = 1 AND id != %d", $id
+        ), ARRAY_A);
+        foreach ($otras as $otra) {
+            $otra_listas = array_filter(explode(',', $otra['listas']));
+            foreach (array_intersect($otra_listas, array('actuales', 'nuevos', 'en_espera', 'antiguos')) as $l) {
+                $otras_listas_excluidas[$l] = true;
+            }
+            if (in_array('compe_participantes', $otra_listas, true) && !empty($otra['compe_id'])) {
+                foreach (blokes_campanas_sincronizar_compe_contactos(intval($otra['compe_id'])) as $cid => $v) {
+                    $otros_compe_ids_excluidos[$cid] = true;
+                }
+            }
+        }
+    }
 
     $subs_por_tel     = blokes_campanas_subs_por_telefono();
     $externos_por_tel = blokes_campanas_externos_por_telefono();
@@ -12540,7 +14743,13 @@ function superadmin_campanas_destinatarios($request) {
         if (($c['baja_mensajes'] || $c['optin_whatsapp'] === 'no') && !$envio) continue;
         $tel   = blokes_externos_normaliza_telefono($c['telefono']);
         $lista = blokes_campanas_clasificar($tel, $subs_por_tel, $externos_por_tel, $c);
-        if (!in_array($lista, $listas, true) && !$envio) continue;
+        $es_compe_de_esta = isset($compe_contacto_ids[intval($c['id'])]) && in_array('compe_participantes', $listas, true);
+        if (!in_array($lista, $listas, true) && !$es_compe_de_esta && !$envio) continue;
+
+        if (!$envio && (
+            ($lista && isset($otras_listas_excluidas[$lista])) ||
+            isset($otros_compe_ids_excluidos[intval($c['id'])])
+        )) continue;
 
         $ya_en_vigor = isset($subs_por_tel[$tel]) && in_array($subs_por_tel[$tel]['status'], array('active', 'on-hold', 'pending'), true)
             || isset($externos_por_tel[$tel]);
@@ -12746,6 +14955,79 @@ function superadmin_gestion_optin_whatsapp($request) {
     return rest_ensure_response(array('success' => true));
 }
 
+// 10/12 (Ramiro, caso Beatriz Gómez Vidal #7013, 219 € trimestral): calcula (sin escribir nada
+// todavía) el precio y la periodicidad de cobro si esta suscripción de clase semanal pasara al
+// plan mensual/trimestral/anual indicado — misma tabla de tarifas que el alta y "Cambiar de
+// grupo" (RocoMadrid_SF_Pricing), sobre el MISMO día/horario/edad que ya tiene: solo cambia cada
+// cuánto se cobra, nunca la clase. Si el plan pedido es el que ya tiene, no hay nada que cambiar
+// ('sinCambio' => true, con el precio/periodicidad actuales tal cual). Solo aplica a
+// suscripciones de clase semanal (Classes/Días sueltos) — Pilates, Yoga y abonos no tienen este
+// selector (cada plan de abono es un producto de WooCommerce distinto, no la misma suscripción).
+function blokes_gestion_calcular_cambio_plan($sub, $plan_nuevo) {
+    if (!class_exists('RocoMadrid_Step_Form') || !class_exists('RocoMadrid_SF_Pricing')) {
+        return new WP_Error('class_not_found', 'RocoMadrid Step Form no disponible — no se puede calcular el plan de pago.', array('status' => 503));
+    }
+    $product_classes_id = intval(RocoMadrid_Step_Form::product_tarifas_id());
+    $product_single_id  = intval(RocoMadrid_Step_Form::product_dias_sueltos_id());
+    $item = null;
+    foreach ($sub->get_items() as $it) {
+        $pid = intval($it->get_product_id());
+        if ($pid === $product_classes_id || $pid === $product_single_id) { $item = $it; break; }
+    }
+    if (!$item) {
+        return new WP_Error('no_aplica', 'Esta suscripción no es de una clase semanal (Classes/Días sueltos) — aquí no se puede cambiar el plan mensual/trimestral/anual.', array('status' => 400));
+    }
+    $clave_dia = (intval($item->get_product_id()) === $product_single_id) ? 'pa_dia-suelto' : 'pa_dias';
+    $selecciones = $item->get_meta('_step_form_selections', true);
+    $dia = $horario = $edad = '';
+    if (!empty($selecciones) && is_array($selecciones)) {
+        $dia = $selecciones[$clave_dia] ?? ''; $horario = $selecciones['pa_horario'] ?? ''; $edad = $selecciones['pa_edad'] ?? '';
+    }
+    if (empty($dia) || empty($horario) || empty($edad)) {
+        $variacion_actual = wc_get_product($item->get_variation_id());
+        if ($variacion_actual) {
+            foreach ($variacion_actual->get_variation_attributes() as $key => $value) {
+                $key_lower = strtolower($key);
+                if (empty($dia) && (strpos($key_lower, 'dia-suelto') !== false || strpos($key_lower, 'dias') !== false)) $dia = $value;
+                if (empty($horario) && strpos($key_lower, 'horario') !== false) $horario = $value;
+                if (empty($edad) && strpos($key_lower, 'edad') !== false) $edad = $value;
+            }
+        }
+    }
+    $dia = blokes_normalizar_dia($dia); $horario = blokes_normalizar_horario($horario); $edad = blokes_normalizar_edad($edad);
+    if (!$dia || !$horario) {
+        return new WP_Error('sin_datos', 'No se ha podido saber el día/horario de esta clase para calcular el plan nuevo.', array('status' => 409));
+    }
+
+    $periodo_actual  = $sub->get_billing_period();
+    $interval_actual = max(1, intval($sub->get_billing_interval()));
+    $plan_actual = ($periodo_actual === 'year') ? 'annual' : (($interval_actual >= 3) ? 'quarterly' : 'monthly');
+
+    if ($plan_nuevo === $plan_actual) {
+        return array(
+            'sinCambio' => true, 'item' => $item, 'planActual' => $plan_actual, 'planNuevo' => $plan_nuevo,
+            'edad' => $edad, 'precioNuevo' => floatval($sub->get_total()),
+            'billingPeriod' => $periodo_actual, 'billingInterval' => $interval_actual,
+        );
+    }
+
+    $encontrado = blokes_buscar_variacion_clase($dia, $horario, $edad);
+    if (!$encontrado) {
+        return new WP_Error('no_existe', 'No existe esa combinación de día, horario y edad en el catálogo de clases.', array('status' => 404));
+    }
+    $planes = RocoMadrid_SF_Pricing::calculate_plan_prices(array(
+        'pa_dias' => $dia, 'pa_horario' => $horario, 'pa_edad' => $edad, 'frequency' => $encontrado['frecuencia'],
+    ));
+    $precio_nuevo = floatval($planes[$plan_nuevo]['price'] ?? $planes['monthly']['price']);
+
+    return array(
+        'sinCambio' => false, 'item' => $item, 'planActual' => $plan_actual, 'planNuevo' => $plan_nuevo,
+        'edad' => $edad, 'precioNuevo' => $precio_nuevo,
+        'billingPeriod' => ($plan_nuevo === 'annual') ? 'year' : 'month',
+        'billingInterval' => ($plan_nuevo === 'quarterly') ? 3 : 1,
+    );
+}
+
 /**
  * Marcar cobrado.
  * - Efectivo: NO toca WooCommerce ni genera factura — se apunta en una tabla propia
@@ -12755,6 +15037,12 @@ function superadmin_gestion_optin_whatsapp($request) {
  *   igual que un cobro con tarjeta en la web. Bizum entra por el banco, así que se trata igual
  *   que transferencia (31/10, decisión de Ramiro). Rechaza las suscripciones de cobro automático
  *   por tarjeta/Redsys (409), para no duplicar el cobro.
+ * - 'plan' (opcional, 'monthly'|'quarterly'|'annual'): cambia cada cuánto se cobra esta clase
+ *   semanal, recalculando el importe con la tabla de tarifas (ver
+ *   blokes_gestion_calcular_cambio_plan) — el pedido pendiente se cobra por ese importe, la
+ *   suscripción pasa a esa periodicidad con ese precio recurrente, y el próximo pago se mueve en
+ *   consecuencia. Solo con un pedido pendiente de verdad (o si se crea el de este mes); no con
+ *   "efectivo"/"invitado" ni con pago parcial.
  */
 function superadmin_gestion_marcar_cobrado($request) {
     if (!function_exists('wcs_get_subscription')) {
@@ -12770,6 +15058,13 @@ function superadmin_gestion_marcar_cobrado($request) {
     $mantener_pausa = $mantener_pausa === null ? true : (bool) $mantener_pausa;
     $simular  = (bool) $request->get_param('simular');
     $es_efectivo = $metodo === 'efectivo';
+    // 9/12 (Ramiro, "tiene que haber un método para cobrar a 0€ o invitado"): excepción de UN
+    // mes para alguien que normalmente paga — a diferencia de "Marcar exento/socio" (permanente,
+    // nunca más se le pide cobro), esto es puntual: este mes concreto queda sin cobro ni
+    // factura, el resto de meses sigue pidiendo pago normal. Se trata igual que "efectivo" (nada
+    // de WooCommerce, solo queda apuntado en Grupos/Excel), forzando el importe a 0.
+    $es_invitado = $metodo === 'invitado';
+    if ($es_invitado) $importe = 0;
     // Excepción de precio (NOTAS_PARA_CODE_pestanas_grupos.md, Ramiro 06/11 16:00): cuando el
     // importe escrito no es el total del pedido/catálogo. 'solo_este_mes' ajusta solo este
     // cobro; 'desde_ahora' además cambia el precio recurrente de la suscripción. Si no se manda
@@ -12779,18 +15074,49 @@ function superadmin_gestion_marcar_cobrado($request) {
     $ajustar_precio = sanitize_key((string) $request->get_param('ajustarPrecio'));
     if (!in_array($ajustar_precio, array('', 'solo_este_mes', 'desde_ahora'), true)) $ajustar_precio = '';
     $motivo_excepcion = sanitize_text_field((string) $request->get_param('motivoExcepcion'));
+    // 10/12 (Ramiro, caso Beatriz Gómez Vidal #7013, 219 € trimestral): "Paga: Mensual / Trimestral
+    // / Anual" — cambia cada cuánto se cobra esta clase semanal (ver
+    // blokes_gestion_calcular_cambio_plan, misma tabla de tarifas que el alta y "Cambiar de
+    // grupo"). Vacío = sin cambios, comportamiento exacto de siempre (incluye todas las llamadas
+    // que no mandan este parámetro).
+    $plan_param = sanitize_key((string) $request->get_param('plan'));
+    if (!in_array($plan_param, array('', 'monthly', 'quarterly', 'annual'), true)) $plan_param = '';
 
-    if (!$sub_id || $importe <= 0 || !$metodo) {
+    if (!$sub_id || !$metodo || ($importe <= 0 && !$es_invitado)) {
         return new WP_Error('bad_request', 'Faltan sub_id, importe o metodo.', array('status' => 400));
     }
-    if (!in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum'), true)) {
-        return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum o wellhub.', array('status' => 400));
+    if (!in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum', 'invitado'), true)) {
+        return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum, wellhub o invitado.', array('status' => 400));
+    }
+    if ($es_invitado && $nota === '') {
+        return new WP_Error('falta_motivo', 'Pon el motivo de la invitación (nota) — p. ej. "Clase de prueba".', array('status' => 400));
     }
     if ($ajustar_precio !== '' && $motivo_excepcion === '') {
         return new WP_Error('falta_motivo', 'El motivo de la excepción de precio es obligatorio.', array('status' => 400));
     }
     $sub = wcs_get_subscription($sub_id);
     if (!$sub) return new WP_Error('not_found', 'Suscripción no encontrada.', array('status' => 404));
+    // 26/11 (cowork, caso Alejandro Jiménez Beguiristain — su sub vieja 6656 cancelada seguía
+    // facturando): una suscripción cancelada no debe poder "cobrarse" nunca — ni a mano ni desde
+    // "Aplicar" (que llama a este mismo endpoint). Si el alumno tiene otra suscripción activa de
+    // verdad, el pago es de ESA, no de la cancelada.
+    if ($sub->has_status(array('cancelled', 'trash'))) {
+        return new WP_Error('sub_cancelada', 'Esta suscripción está cancelada — no se puede marcar cobrado. Si el alumno sigue viniendo, busca/crea su suscripción actual y aplica el pago ahí.', array('status' => 409));
+    }
+
+    // 10/12 (caso Beatriz #7013): el selector de plan no aplica a efectivo/invitado (ahí nunca
+    // hay pedido/factura que recalcular con la tabla de tarifas) ni a un pago parcial.
+    $cambio_plan = null;
+    if ($plan_param !== '') {
+        if ($es_efectivo || $es_invitado) {
+            return new WP_Error('bad_request', 'El selector de plan (Mensual/Trimestral/Anual) no aplica a efectivo ni invitado.', array('status' => 400));
+        }
+        if ($parcial) {
+            return new WP_Error('bad_request', 'No se puede cambiar el plan de pago en un pago parcial.', array('status' => 400));
+        }
+        $cambio_plan = blokes_gestion_calcular_cambio_plan($sub, $plan_param);
+        if (is_wp_error($cambio_plan)) return $cambio_plan;
+    }
 
     // 18/11 (Ramiro, URGENTE): "hasta que Code lo confirme, mejor que Eva no cobre ninguno de
     // esos 22" — el auto-aplicado (ya desactivado) completó el pedido pendiente real de estas 22
@@ -12832,13 +15158,13 @@ function superadmin_gestion_marcar_cobrado($request) {
         return new WP_Error('duplicado_suscripcion', 'Esta persona tiene otra suscripción en vigor de la misma clase — confirma cuál es la que se cobra (confirmarDuplicado).', array('status' => 409));
     }
 
-    // ── Efectivo: nada de WooCommerce, nada de factura ──
-    if ($es_efectivo) {
+    // ── Efectivo / Invitado (0€, un solo mes): nada de WooCommerce, nada de factura ──
+    if ($es_efectivo || $es_invitado) {
         $periodo = date('Y-m', $fecha_ts);
         // Si estaba "en espera" por simple impago (sin motivo de pausa guardado), cobrar en
-        // efectivo la reactiva igual que lo haría un cobro por WooCommerce — sin pedido, sin
-        // factura y sin email. Si estaba pausada de verdad (lesión...), no se toca: el efectivo
-        // no debe reactivar a quien sigue sin poder venir (decisión de Ramiro, 29/10).
+        // efectivo (o invitar este mes) la reactiva igual que lo haría un cobro por WooCommerce
+        // — sin pedido, sin factura y sin email. Si estaba pausada de verdad (lesión...), no se
+        // toca: esto no debe reactivar a quien sigue sin poder venir (decisión de Ramiro, 29/10).
         $pausa_motivo_antes = get_post_meta($sub_id, '_rm_pausa_motivo', true);
         $reactivaria = $sub->has_status('on-hold') && !$pausa_motivo_antes;
 
@@ -12854,10 +15180,12 @@ function superadmin_gestion_marcar_cobrado($request) {
                 'bloqueadoBug1711' => $bloqueado_bug_1711,
                 'aviso' => $hay_duplicado_sub_sin_resolver
                     ? 'Esta persona tiene otra suscripción en vigor de la misma clase — confirma cuál es la que se cobra.'
-                    : 'Simulación: no se escribiría nada todavía. El efectivo no toca WooCommerce ni genera factura, solo queda apuntado en Grupos.',
+                    : ($es_invitado
+                        ? 'Simulación: no se escribiría nada todavía. Este mes queda sin cobro ni factura (invitado/a), solo queda apuntado en Grupos.'
+                        : 'Simulación: no se escribiría nada todavía. El efectivo no toca WooCommerce ni genera factura, solo queda apuntado en Grupos.'),
             )));
         }
-        // Repetida a propósito (ya se comprobó arriba, antes de saber si era efectivo o no) —
+        // Repetida a propósito (ya se comprobó arriba, antes de saber si era efectivo/invitado) —
         // nunca está de más que la guarda de dinero se vuelva a mirar justo antes de escribir.
         if ($bloqueado_bug_1711 && !$request->get_param('confirmarRevisionBug1711')) {
             return new WP_Error('revisar_antes_1711', 'Esta suscripción fue completada por el bug del auto-aplicado (17/11) — antes de cobrarla de verdad, mira la simulación en "Informe celdas escritas por error" o confirma a propósito (confirmarRevisionBug1711).', array('status' => 409));
@@ -12866,25 +15194,27 @@ function superadmin_gestion_marcar_cobrado($request) {
         global $wpdb;
         $user = wp_get_current_user();
         $wpdb->insert(blokes_cobros_manuales_table(), array(
-            'sub_id' => $sub_id, 'periodo' => $periodo, 'importe' => $importe, 'metodo' => 'efectivo',
+            'sub_id' => $sub_id, 'periodo' => $periodo, 'importe' => $importe, 'metodo' => $metodo,
             'fecha' => date('Y-m-d', $fecha_ts), 'nota' => $nota, 'parcial' => $parcial ? 1 : 0,
             'user_id' => $user ? $user->ID : 0, 'user_login' => $user ? $user->user_login : '',
             'created_at' => current_time('mysql'),
         ));
         if ($reactivaria) {
-            blokes_gestion_sin_emails(function() use ($sub) {
-                $sub->update_status('active', 'ExcelMuerte: cobrado en efectivo, reactivada (estaba en espera por impago).');
+            blokes_gestion_sin_emails(function() use ($sub, $es_invitado) {
+                $sub->update_status('active', $es_invitado
+                    ? 'ExcelMuerte: invitado/a este mes, reactivada (estaba en espera por impago).'
+                    : 'ExcelMuerte: cobrado en efectivo, reactivada (estaba en espera por impago).');
             });
         }
         // El/los pedido(s) sin pagar que quedaban colgando (si los había) ya no deben seguir
         // contando como impago en ningún sitio, se haya reactivado la suscripción o no.
         $pedidos_cancelados = blokes_cancelar_pedidos_impagados($sub, false);
-        $despues = array('periodo' => $periodo, 'importe' => $importe, 'metodo' => 'efectivo', 'reactivada' => $reactivaria, 'pedidosCancelados' => $pedidos_cancelados);
-        blokes_gestion_log($sub_id, 'marcar_cobrado_efectivo', $antes, $despues, array('fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota));
+        $despues = array('periodo' => $periodo, 'importe' => $importe, 'metodo' => $metodo, 'reactivada' => $reactivaria, 'pedidosCancelados' => $pedidos_cancelados);
+        blokes_gestion_log($sub_id, $es_invitado ? 'marcar_cobrado_invitado' : 'marcar_cobrado_efectivo', $antes, $despues, array('fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota));
         // Web → Excel (NOTAS_PARA_CODE_sync_grupos.md): el cobro también se apunta en la Hoja de
         // Eva, si se encuentra la pestaña/fila/mes de verdad — nunca bloquea esta respuesta.
         $dh = blokes_sync_grupos_dia_horario_de_sub($sub_id);
-        blokes_sync_grupos_escribir_cobro($dh['dia'], $dh['horario'], $sub->get_billing_phone(), trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()), $periodo, $importe, 'efectivo', date('d/m/Y', $fecha_ts));
+        blokes_sync_grupos_escribir_cobro($dh['dia'], $dh['horario'], $sub->get_billing_phone(), trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()), $periodo, $importe, $metodo, date('d/m/Y', $fecha_ts));
         return rest_ensure_response(array('success' => true, 'data' => $despues));
     }
 
@@ -12920,11 +15250,43 @@ function superadmin_gestion_marcar_cobrado($request) {
     // pago es el de ESE pedido — mismo criterio de "a qué mes pertenece un pedido" que ya usa
     // blokes_sync_grupos_sub_ya_cobrado_mes() (date_created, no date_paid). `next_payment` solo
     // sirve para el caso adelantado (sin pedido todavía, hay que mirar hacia delante de verdad).
+    // Eva/cowork, 25/11 17:00 (Dani Herrero #7749: sub creada el 05/11, único pedido el de
+    // octubre, next_payment salta directo al 03/12 — NUNCA hubo ciclo de noviembre): cuando no
+    // hay pedido pendiente Y el próximo pago programado cae en un mes POSTERIOR al actual, no es
+    // un simple "adelanto voluntario" (eso sería pagar ahora lo que toca el día 3 que viene) —
+    // es un HUECO real en el calendario de cobro que deja el mes en curso sin ninguna
+    // oportunidad de pagarse nunca. En ese caso concreto el pago de Eva es DE ESTE MES: se crea
+    // y completa el pedido de renovación de ahora mismo (factura real) en vez de guardarlo como
+    // adelantado de un mes que ni siquiera es el que se está cobrando.
+    $mes_actual_marcar_cobrado = date('Y-m', $fecha_ts);
+    $crear_pedido_mes_actual = false;
     if ($order) {
         $fecha_pedido = $order->get_date_created() ?: $order->get_date_paid();
         $periodo_cubre = $fecha_pedido ? $fecha_pedido->date('Y-m') : ($next_payment_ts ? date('Y-m', $next_payment_ts) : date('Y-m'));
     } else {
-        $periodo_cubre = $next_payment_ts ? date('Y-m', $next_payment_ts) : date('Y-m');
+        $periodo_futuro = $next_payment_ts ? date('Y-m', $next_payment_ts) : $mes_actual_marcar_cobrado;
+        if ($periodo_futuro > $mes_actual_marcar_cobrado && !blokes_sync_grupos_sub_ya_cobrado_mes($sub_id, $mes_actual_marcar_cobrado)) {
+            $periodo_cubre = $mes_actual_marcar_cobrado;
+            $crear_pedido_mes_actual = true;
+        } else {
+            $periodo_cubre = $periodo_futuro;
+        }
+    }
+
+    // 26/11 (Ramiro/cowork, caso Marta Verdú #6797: pagó diciembre pero el cálculo de arriba lo
+    // metía en noviembre porque mira el pedido pendiente/next_payment, no lo que diga Eva): con
+    // "periodo" (Y-m) Eva elige el mes a mano. Si no coincide con lo que se había detectado, el
+    // pedido pendiente que se hubiera usado (o la creación del pedido de este mes) ya NO vale
+    // para ese pago — se guarda como adelantado del mes indicado, sin tocar ningún pedido que sea
+    // de otro mes.
+    $periodo_param = sanitize_text_field((string) $request->get_param('periodo'));
+    if ($periodo_param && !preg_match('/^\d{4}-\d{2}$/', $periodo_param)) {
+        return new WP_Error('bad_request', 'periodo debe tener el formato Y-m (p. ej. 2026-12).', array('status' => 400));
+    }
+    if ($periodo_param && $periodo_param !== $periodo_cubre) {
+        $order = null;
+        $crear_pedido_mes_actual = false;
+        $periodo_cubre = $periodo_param;
     }
 
     // Ya hay un adelantado guardado para este mismo mes de esta suscripción: avisar en la
@@ -12940,7 +15302,15 @@ function superadmin_gestion_marcar_cobrado($request) {
     // ¿El importe escrito es distinto del total del pedido/suscripción? (excepción de precio —
     // Ramiro 06/11 16:00). No aplica a "efectivo" (ahí nunca hay pedido ni factura) ni a
     // "parcial" (eso ya es su propio camino: pedido a medias, sin factura completa).
-    $total_referencia = $order ? floatval($order->get_total()) : floatval($sub->get_total());
+    // 10/12 (caso Beatriz #7013): con cambio de plan activo, se compara contra el importe de ESE
+    // plan (tabla de tarifas), no contra el mensual actual — y se desactiva la excepción de
+    // precio manual, que ya no pinta nada aquí (el importe nuevo lo fija el plan elegido).
+    if ($cambio_plan && !$cambio_plan['sinCambio']) {
+        $total_referencia = $cambio_plan['precioNuevo'];
+        $ajustar_precio = '';
+    } else {
+        $total_referencia = $order ? floatval($order->get_total()) : floatval($sub->get_total());
+    }
     $importe_distinto = !$es_efectivo && !$parcial && abs($importe - $total_referencia) > 0.009;
 
     // Modo simulación: ni crea ni completa ningún pedido, ni toca la suscripción — para poder
@@ -12954,7 +15324,8 @@ function superadmin_gestion_marcar_cobrado($request) {
             'proximoPago'     => $next_payment_ts ? date_i18n('d/m/Y', $next_payment_ts) : 'desconocido',
             'mesQueCubre'     => $periodo_cubre,
             'completaraPedidoExistente' => (bool) $order,
-            'seGuardaraComoAdelantado'  => !$order,
+            'creaPedidoDeEsteMes'       => $crear_pedido_mes_actual,
+            'seGuardaraComoAdelantado'  => !$order && !$crear_pedido_mes_actual,
             'adelantadoYaGuardado'      => $adelantado_existente ? array(
                 'id' => intval($adelantado_existente['id']), 'importe' => floatval($adelantado_existente['importe']),
                 'fecha' => date_i18n('d/m/Y', strtotime($adelantado_existente['created_at'])), 'por' => $adelantado_existente['user_login'],
@@ -12968,14 +15339,22 @@ function superadmin_gestion_marcar_cobrado($request) {
             'importeDistinto'      => $importe_distinto,
             'totalActual'          => $total_referencia,
             'ajustarPrecio'        => $ajustar_precio ?: null,
+            'cambioPlan'           => $cambio_plan ? array(
+                'planActual' => $cambio_plan['planActual'], 'planNuevo' => $cambio_plan['planNuevo'],
+                'sinCambio' => $cambio_plan['sinCambio'], 'precioNuevo' => $cambio_plan['precioNuevo'],
+                'proximoPagoDespues' => (!$cambio_plan['sinCambio']) ? date_i18n('d/m/Y', strtotime(
+                    '+' . ($cambio_plan['billingPeriod'] === 'year' ? '12' : $cambio_plan['billingInterval']) . ' months',
+                    $order ? ($order->get_date_created() ? $order->get_date_created()->getTimestamp() : $fecha_ts) : $fecha_ts
+                )) : null,
+            ) : null,
             'posibleDuplicadoSub'  => !empty($subs_en_vigor) ? $subs_en_vigor : null,
             'estaSub' => $esta_sub_info, 'recomendacionDuplicado' => $recomendacion,
             'bloqueadoBug1711'     => $bloqueado_bug_1711,
             'opciones' => !$importe_distinto ? null : array(
                 'solo_este_mes' => array(
-                    'disponible' => (bool) $order,
+                    'disponible' => (bool) $order || $crear_pedido_mes_actual,
                     'totalPedidoAntes' => $total_referencia, 'totalPedidoDespues' => $importe, 'totalFactura' => $importe,
-                    'aviso' => $order ? null : 'Todavía no existe el pedido de esta renovación — no se puede ajustar solo este mes hasta que exista (usa "y desde ahora" o espera a que se genere).',
+                    'aviso' => ($order || $crear_pedido_mes_actual) ? null : 'Todavía no existe el pedido de esta renovación — no se puede ajustar solo este mes hasta que exista (usa "y desde ahora" o espera a que se genere).',
                 ),
                 'desde_ahora' => array(
                     'disponible' => true,
@@ -12991,14 +15370,27 @@ function superadmin_gestion_marcar_cobrado($request) {
                         number_format($importe, 2, ',', '.'), number_format($total_referencia, 2, ',', '.'))
                     : ($order
                         ? 'Simulación: no se ha escrito nada en WooCommerce. De confirmarlo, SE EMITIRÁ FACTURA y se enviará a Hacienda (Verifactu).'
-                        : 'Simulación: todavía no existe el pedido de renovación. De confirmarlo, se guardará como "pagado por adelantado" (sin factura) y se aplicará solo cuando WooCommerce genere esa renovación.')),
+                        : ($crear_pedido_mes_actual
+                            ? 'Simulación: no existe ningún ciclo de cobro para el mes en curso — de confirmarlo, se CREARÁ el pedido de renovación de este mes y se completará ya mismo (SE EMITIRÁ FACTURA real, Verifactu).'
+                            : 'Simulación: todavía no existe el pedido de renovación. De confirmarlo, se guardará como "pagado por adelantado" (sin factura) y se aplicará solo cuando WooCommerce genere esa renovación.'))),
         );
         blokes_gestion_log($sub_id, 'marcar_cobrado_simulado', $antes, null, $preview);
         return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => $preview));
     }
 
-    if ($importe_distinto && $ajustar_precio === 'solo_este_mes' && !$order) {
+    if ($importe_distinto && $ajustar_precio === 'solo_este_mes' && !$order && !$crear_pedido_mes_actual) {
         return new WP_Error('sin_pedido', 'Todavía no existe el pedido de esta renovación — no se puede ajustar el precio solo este mes hasta que exista. Usa "y desde ahora" o espera a que se genere.', array('status' => 409));
+    }
+
+    // 26/11 (caso Sergio Díaz #7151, URGENTE): limpia la marca de factura anulada de FactuPress
+    // ANTES de tocar nada del pedido — dejarla puesta hace que FactuPress trate el pedido como
+    // cerrado y (confirmado con este caso real) descarte en silencio cualquier cambio de
+    // total/fecha hecho después, además de no emitir factura nueva. Antes esto se limpiaba más
+    // abajo, DESPUÉS de ajustar el precio de la línea — demasiado tarde para ese propio ajuste.
+    if ($order && blokes_pedido_factura_anulada($order)) {
+        $order->delete_meta_data('_aeat_cancelled_invoice');
+        $order->delete_meta_data('_aeat_cancellation_csv');
+        $order->save();
     }
 
     // "desde_ahora" cambia el precio recurrente de la suscripción YA (antes de completar el
@@ -13018,6 +15410,42 @@ function superadmin_gestion_marcar_cobrado($request) {
         blokes_gestion_log($sub_id, 'precio_especial', array('total' => $total_referencia), array('total' => $importe, 'motivo' => $motivo_excepcion));
     }
 
+    // 10/12 (caso Beatriz #7013): el cambio de plan (mensual/trimestral/anual) se aplica a la
+    // suscripción YA, antes de completar o crear ningún pedido — igual que "desde_ahora" arriba,
+    // así si hace falta crear el pedido de este mes más abajo, wcs_create_renewal_order() clona
+    // el precio/periodicidad ya actualizados en vez del precio mensual viejo.
+    if ($cambio_plan && !$cambio_plan['sinCambio']) {
+        // Misma secuencia que superadmin_gestion_cambiar_grupo(): meta visible (incluye la
+        // etiqueta "Plan de pago") ANTES de tocar el precio, un único ->save() de la línea con el
+        // precio nuevo, y recalcular/guardar la suscripción — blokes_gestion_ajustar_precio_linea()
+        // no sirve aquí porque vuelve a pedir get_items() ella misma (perdería la meta puesta en
+        // el objeto de línea que ya tenemos).
+        $items_sub = $sub->get_items();
+        if (count($items_sub) !== 1) {
+            return new WP_Error('varias_lineas', 'Esta suscripción tiene más de una línea de producto — no se puede cambiar el plan de pago a ciegas. Dímelo y lo reviso a mano.', array('status' => 409));
+        }
+        $item_sub_plan = reset($items_sub);
+        blokes_gestion_actualizar_meta_visible_grupo($item_sub_plan, $cambio_plan['edad'], $cambio_plan['billingPeriod'], $cambio_plan['billingInterval']);
+        $item_sub_plan->set_subtotal($cambio_plan['precioNuevo']);
+        $item_sub_plan->set_total($cambio_plan['precioNuevo']);
+        $item_sub_plan->save();
+        $sub->calculate_taxes();
+        $sub->calculate_totals(false);
+        $sub->set_billing_period($cambio_plan['billingPeriod']);
+        $sub->set_billing_interval($cambio_plan['billingInterval']);
+        $sub->save();
+        // Si ya existe el pedido pendiente de este mes (caso Beatriz #8115), es un objeto
+        // distinto de la suscripción — su línea/total también se ajustan al importe del plan
+        // nuevo, para que la factura salga por ese importe. Si todavía no existe, no hace falta:
+        // se crea más abajo clonando el precio de la suscripción, ya actualizado.
+        if ($order) {
+            $ok_pedido_plan = blokes_gestion_ajustar_precio_linea($order, $cambio_plan['precioNuevo']);
+            if (!$ok_pedido_plan) {
+                return new WP_Error('varias_lineas', 'Este pedido pendiente tiene más de una línea de producto — no se puede cambiar el plan de pago a ciegas. Dímelo y lo reviso a mano.', array('status' => 409));
+            }
+        }
+    }
+
     if (!$order) {
         if ($adelantado_existente) {
             return new WP_Error('adelantado_duplicado', sprintf(
@@ -13026,18 +15454,49 @@ function superadmin_gestion_marcar_cobrado($request) {
                 $adelantado_existente['user_login'], intval($adelantado_existente['id'])
             ), array('status' => 409));
         }
-        $user = wp_get_current_user();
-        $wpdb->insert(blokes_adelantados_table(), array(
-            'sub_id' => $sub_id, 'periodo' => $periodo_cubre, 'importe' => $importe, 'metodo' => $metodo,
-            'fecha_banco' => date('Y-m-d', $fecha_ts), 'nota' => $nota,
-            'user_id' => $user ? $user->ID : 0, 'user_login' => $user ? $user->user_login : '',
-            'created_at' => current_time('mysql'),
-        ));
-        $despues = array('adelantado' => true, 'periodo' => $periodo_cubre, 'importe' => $importe, 'metodo' => $metodo);
-        blokes_gestion_log($sub_id, 'marcar_cobrado_adelantado', $antes, $despues, array('fecha' => $fecha_txt, 'nota' => $nota));
-        return rest_ensure_response(array('success' => true, 'adelantado' => true, 'data' => array_merge($despues, array(
-            'aviso' => 'Guardado como pago por adelantado. Se aplicará automáticamente cuando se genere la renovación del día 3; no se crea factura todavía.',
-        ))));
+        if ($crear_pedido_mes_actual) {
+            // Crea la renovación de ESTE mes a mano, con la misma función que usa WooCommerce
+            // Subscriptions para generarla sola el día que toca — no es un pedido "inventado":
+            // nace con las líneas/importe/impuestos de la suscripción, enlazado como renovación
+            // de verdad, así que al completarlo más abajo (código ya existente, sin cambios)
+            // WooCommerce Subscriptions avanza el calendario de cobro exactamente igual que si
+            // esta renovación la hubiera generado el cron. Nunca se ha podido probar en vivo
+            // desde aquí — primera vez que se usa esta función en Blokes (25/11).
+            if (!function_exists('wcs_create_renewal_order')) {
+                return new WP_Error('wcs_renewal_no_disponible', 'WooCommerce Subscriptions no tiene disponible wcs_create_renewal_order() — no se puede crear el pedido de este mes a mano. Avisa a Ramiro/Code.', array('status' => 503));
+            }
+            $pedido_nuevo = blokes_gestion_sin_emails(function() use ($sub) { return wcs_create_renewal_order($sub); });
+            if (!$pedido_nuevo || is_wp_error($pedido_nuevo)) {
+                return new WP_Error('crear_pedido_mes_actual_fallo', 'No se ha podido crear el pedido de renovación de este mes: ' . (is_wp_error($pedido_nuevo) ? $pedido_nuevo->get_error_message() : 'error desconocido') . '.', array('status' => 500));
+            }
+            $order = $pedido_nuevo;
+            // Recalcula con el total REAL del pedido recién creado (antes se usaba el de la
+            // suscripción, una estimación) — afecta a si hace falta excepción de precio.
+            $total_referencia = floatval($order->get_total());
+            $importe_distinto = !$parcial && abs($importe - $total_referencia) > 0.009;
+            if ($importe_distinto && $ajustar_precio === '') {
+                return new WP_Error('importe_distinto', sprintf(
+                    'El importe (%s €) no coincide con el total real del pedido recién creado (%s €) — elige "solo este mes" o "y desde ahora" (ajustarPrecio) antes de confirmar.',
+                    number_format($importe, 2, ',', '.'), number_format($total_referencia, 2, ',', '.')
+                ), array('status' => 409));
+            }
+            // Sigue el código normal de abajo (excepción de precio sobre $order si toca, nota,
+            // payment_complete, factura, log, Excel) — $order ya existe, se trata exactamente
+            // igual que un pedido pendiente que ya hubiera generado WooCommerce.
+        } else {
+            $user = wp_get_current_user();
+            $wpdb->insert(blokes_adelantados_table(), array(
+                'sub_id' => $sub_id, 'periodo' => $periodo_cubre, 'importe' => $importe, 'metodo' => $metodo,
+                'fecha_banco' => date('Y-m-d', $fecha_ts), 'nota' => $nota,
+                'user_id' => $user ? $user->ID : 0, 'user_login' => $user ? $user->user_login : '',
+                'created_at' => current_time('mysql'),
+            ));
+            $despues = array('adelantado' => true, 'periodo' => $periodo_cubre, 'importe' => $importe, 'metodo' => $metodo);
+            blokes_gestion_log($sub_id, 'marcar_cobrado_adelantado', $antes, $despues, array('fecha' => $fecha_txt, 'nota' => $nota));
+            return rest_ensure_response(array('success' => true, 'adelantado' => true, 'data' => array_merge($despues, array(
+                'aviso' => 'Guardado como pago por adelantado. Se aplicará automáticamente cuando se genere la renovación del día 3; no se crea factura todavía.',
+            ))));
+        }
     }
 
     // Excepción de precio sobre el pedido ya existente — "solo este mes" (y también
@@ -13051,7 +15510,7 @@ function superadmin_gestion_marcar_cobrado($request) {
         }
     }
 
-    blokes_gestion_sin_emails(function() use ($order, $metodo_label, $importe, $fecha_ts, $fecha_txt, $parcial, $nota, $importe_distinto, $ajustar_precio, $motivo_excepcion, $total_referencia) {
+    blokes_gestion_sin_emails(function() use ($order, $metodo_label, $importe, $fecha, $fecha_ts, $fecha_txt, $parcial, $nota, $importe_distinto, $ajustar_precio, $motivo_excepcion, $total_referencia) {
         $order->set_payment_method_title($metodo_label);
         $nota_txt = sprintf('ExcelMuerte: cobrado %s € (%s) el %s.', number_format($importe, 2, ',', '.'), $metodo_label, $fecha_txt);
         if ($importe_distinto && $ajustar_precio) {
@@ -13070,23 +15529,34 @@ function superadmin_gestion_marcar_cobrado($request) {
         update_post_meta($order->get_id(), '_rm_metodo_cobro', $metodo);
         if ($parcial) update_post_meta($order->get_id(), '_rm_pago_parcial', $nota ?: '1');
         // 18/11 (cowork §11:00, pedido 3 de la limpieza del bug del auto-aplicado): este pedido
-        // puede llegar aquí con `_aeat_cancelled_invoice` de una anulación anterior (los 22 del
+        // puede llegar aquí con la marca de factura anulada de una anulación anterior (los 22 del
         // 17/11, vueltos a "pending" a propósito para que se pudieran cobrar de verdad) — si lo
         // estamos completando AHORA, de verdad, es que hay una factura nueva de camino (o ya
         // hecha) para este cobro; blokes_pedido_factura_anulada() nunca debe seguir excluyéndolo
-        // de los ingresos para siempre solo por una anulación vieja que ya quedó resuelta.
-        if ($order->get_meta('_aeat_cancelled_invoice')) {
+        // de los ingresos para siempre solo por una anulación vieja que ya quedó resuelta. Ya se
+        // limpia más arriba (antes de ajustar el precio/total) — esto se deja como red de
+        // seguridad, por si algo la volviera a poner entre medias.
+        if (blokes_pedido_factura_anulada($order)) {
             $order->delete_meta_data('_aeat_cancelled_invoice');
+            $order->delete_meta_data('_aeat_cancellation_csv');
             $order->save();
         }
-        $order->payment_complete();
-        // payment_complete() deja "processing" (el producto no es virtual/descargable):
-        // aquí se considera cobrado de verdad, así que pasa a "completado" — esto emite la
-        // factura real (Verifactu/AEAT) con la fecha de hoy, como confirmó Ramiro.
-        $order->update_status('completed', 'ExcelMuerte: pedido completado tras marcar cobrado.');
-        if ($fecha) {
-            $order->set_date_paid($fecha_ts);
-            $order->save();
+        // 26/11 (cowork, caso Paco Canillas #7543 — URGENTE): un pago parcial completaba el
+        // pedido y emitía factura Verifactu por el TOTAL del catálogo (86 €) aunque solo se
+        // hubieran cobrado 43 — la persona sigue debiendo el resto, así que ni se puede dar por
+        // cobrado ni se puede facturar por más de lo que ha entrado de verdad. Si es parcial, el
+        // pedido se queda como estaba (pending/on-hold) con lo cobrado hasta ahora anotado; nunca
+        // se llama a payment_complete()/update_status('completed') ni sale factura.
+        if (!$parcial) {
+            $order->payment_complete();
+            // payment_complete() deja "processing" (el producto no es virtual/descargable):
+            // aquí se considera cobrado de verdad, así que pasa a "completado" — esto emite la
+            // factura real (Verifactu/AEAT) con la fecha de hoy, como confirmó Ramiro.
+            $order->update_status('completed', 'ExcelMuerte: pedido completado tras marcar cobrado.');
+            if ($fecha) {
+                $order->set_date_paid($fecha_ts);
+                $order->save();
+            }
         }
     });
 
@@ -13104,11 +15574,36 @@ function superadmin_gestion_marcar_cobrado($request) {
     }
 
     $sub = wcs_get_subscription($sub_id); // recarga tras el payment_complete (y la repausa, si toca)
+    // 10/12 (caso Beatriz #7013): red de seguridad — fija next_payment a +N meses desde el
+    // pedido que se acaba de cobrar (3 para trimestral, 12 para anual), por si
+    // wcs_create_renewal_order()/payment_complete() no lo hubiera adelantado ya ellos solos al
+    // guardar el billing_interval/billing_period nuevo.
+    if ($cambio_plan && !$cambio_plan['sinCambio'] && $sub) {
+        $meses_ciclo = ($cambio_plan['billingPeriod'] === 'year') ? 12 : $cambio_plan['billingInterval'];
+        $ancla_ts = ($order && $order->get_date_created()) ? $order->get_date_created()->getTimestamp() : $fecha_ts;
+        $sub->update_dates(array('next_payment' => gmdate('Y-m-d H:i:s', strtotime('+' . $meses_ciclo . ' months', $ancla_ts))));
+    }
     $despues = array('status' => $sub ? $sub->get_status() : null, 'order_id' => $order->get_id());
+    if ($cambio_plan && !$cambio_plan['sinCambio']) {
+        $despues['cambioPlan'] = array(
+            'planAntes' => $cambio_plan['planActual'], 'planDespues' => $cambio_plan['planNuevo'],
+            'precioNuevo' => $cambio_plan['precioNuevo'],
+            'proximoPago' => ($sub && $sub->get_date('next_payment')) ? date_i18n('d/m/Y', strtotime($sub->get_date('next_payment'))) : null,
+        );
+    }
+    if ($parcial) {
+        $order_recargado_parcial = wc_get_order($order->get_id());
+        $despues['pedidoEstado'] = $order_recargado_parcial ? $order_recargado_parcial->get_status() : null;
+        $despues['aviso'] = sprintf(
+            'Pago PARCIAL de %s € anotado — el pedido #%d sigue sin completar ni facturar. Faltan %s € de esta renovación; vuelve a llamar a este endpoint cuando se cobre el resto (o con el total ya sumado).',
+            number_format($importe, 2, ',', '.'), $order->get_id(), number_format(max(0, $total_referencia - $importe), 2, ',', '.')
+        );
+    }
     blokes_gestion_log($sub_id, 'marcar_cobrado', $antes, $despues, array(
         'importe' => $importe, 'metodo' => $metodo, 'fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota,
         'mantuvo_pausa' => $estaba_pausada && $mantener_pausa,
         'precioEspecial' => ($importe_distinto && $ajustar_precio) ? array('totalAntes' => $total_referencia, 'modo' => $ajustar_precio, 'motivo' => $motivo_excepcion) : null,
+        'cambioPlan' => ($cambio_plan && !$cambio_plan['sinCambio']) ? $despues['cambioPlan'] : null,
     ));
     // Web → Excel (NOTAS_PARA_CODE_sync_grupos.md): el cobro también se apunta en la Hoja de
     // Eva, si se encuentra la pestaña/fila/mes de verdad — nunca bloquea esta respuesta (el
@@ -13201,8 +15696,21 @@ function superadmin_gestion_vuelve_tras_lesion($request) {
         $o->update_status('cancelled', 'Vuelve tras lesión/ausencia.');
     }
 
+    // 26/11 (caso Sergio Díaz #7151, URGENTE): limpiar la marca de factura anulada de FactuPress
+    // ANTES de redatar — si se deja puesta, FactuPress descarta en silencio el cambio de fecha
+    // (confirmado con este caso real: el redatado de abajo no tuvo ningún efecto).
+    if (blokes_pedido_factura_anulada($order_a_cobrar)) {
+        $order_a_cobrar->delete_meta_data('_aeat_cancelled_invoice');
+        $order_a_cobrar->delete_meta_data('_aeat_cancellation_csv');
+        $order_a_cobrar->save();
+    }
     $order_a_cobrar->set_date_created($fecha_ts);
     $order_a_cobrar->save();
+    // Verifica de verdad (recargando desde la BD) que el redatado se quedó escrito — si algo lo
+    // sigue descartando en silencio, mejor avisarlo en la respuesta que confiar a ciegas.
+    $order_a_cobrar_recargado = wc_get_order($order_a_cobrar->get_id());
+    $redatado_ok = $order_a_cobrar_recargado && $order_a_cobrar_recargado->get_date_created()
+        && $order_a_cobrar_recargado->get_date_created()->date('Y-m-d') === $fecha_ymd;
 
     $req = new WP_REST_Request('POST', '/superadmin/v1/gestion/marcar-cobrado');
     $req->set_param('sub_id', $sub_id);
@@ -13222,7 +15730,567 @@ function superadmin_gestion_vuelve_tras_lesion($request) {
     return rest_ensure_response(array('success' => true, 'data' => array(
         'subId' => $sub_id, 'pedidoCobrado' => $order_a_cobrar->get_id(), 'pedidosAnulados' => $ids_a_anular,
         'marcarCobrado' => $resultado->get_data(),
+        'redatadoOk' => $redatado_ok,
+        'aviso' => $redatado_ok ? null : sprintf('OJO: el pedido #%d no quedó redatado a %s — revísalo a mano (puede que algo siga descartando el cambio de fecha).', $order_a_cobrar->get_id(), $fecha_ymd),
     )));
+}
+
+// 26/11 (caso Sergio Díaz, sub 6526, pedido #7151, URGENTE — Ramiro dio el OK): corrige un
+// pedido que YA está "completed" con el total y la fecha equivocados — vuelve-tras-lesion y
+// marcar-cobrado no sirven aquí porque los dos buscan un pedido "pending/on-hold/failed", y éste
+// ya no lo es. Causa real confirmada con este caso: FactuPress deja `_aeat_cancellation_csv` al
+// anular una factura (no `_aeat_cancelled_invoice`, que es lo que comprobaba el código de
+// siempre) — con esa marca puesta, cualquier cambio de total/fecha que se intentara después se
+// descartaba en silencio, y al completar otra vez tampoco salía factura nueva (FactuPress lo veía
+// como ya cerrado). Simular por defecto; solo escribe con confirmar=true, y siempre devuelve el
+// pedido recargado de la BD (nunca lo que "debería" haber quedado) para poder comprobarlo.
+function superadmin_gestion_pedido_corregir_completado($request) {
+    $order_id = intval($request['id']);
+    $importe  = floatval($request->get_param('importe'));
+    $fecha    = sanitize_text_field((string) $request->get_param('fecha')); // Y-m-d
+    $motivo   = sanitize_text_field((string) $request->get_param('motivo')) ?: 'Corrección manual.';
+    $confirmar = (bool) $request->get_param('confirmar');
+
+    $order = wc_get_order($order_id);
+    if (!$order) return new WP_Error('not_found', 'Pedido no encontrado.', array('status' => 404));
+    if ($order->get_status() !== 'completed') {
+        return new WP_Error('no_completado', 'Este pedido no está "completed" — usa Marcar cobrado o Vuelve tras lesión normales.', array('status' => 409));
+    }
+    if ($importe <= 0 || !$fecha || !strtotime($fecha)) {
+        return new WP_Error('bad_request', 'Faltan importe o fecha (Y-m-d).', array('status' => 400));
+    }
+
+    $escanear_factura = function($o) {
+        $hallazgos = array();
+        foreach ($o->get_meta_data() as $meta) {
+            $k = $meta->key;
+            if (stripos($k, 'factura') !== false || stripos($k, 'invoice') !== false || stripos($k, 'verifactu') !== false || stripos($k, 'aeat') !== false) {
+                $v = $meta->value;
+                if ($v !== '' && $v !== null && !is_array($v)) $hallazgos[] = $k . ': ' . $v;
+            }
+        }
+        return $hallazgos;
+    };
+
+    $antes = array(
+        'total' => floatval($order->get_total()), 'estado' => $order->get_status(),
+        'dateCreated' => $order->get_date_created() ? $order->get_date_created()->date('Y-m-d') : null,
+        'datePaid' => $order->get_date_paid() ? $order->get_date_paid()->date('Y-m-d') : null,
+        'facturaAnuladaDetectada' => blokes_pedido_factura_anulada($order), 'metaFactura' => $escanear_factura($order),
+    );
+
+    if (!$confirmar) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'antes' => $antes,
+            'aviso' => sprintf(
+                'Simulación: no se ha escrito nada. Se limpiaría la marca de factura anulada (si la hay), se pondría el total a %s €, la fecha a %s, y se forzaría a FactuPress a emitir factura nueva reabriendo y completando otra vez el pedido. Repite con confirmar=true para hacerlo de verdad.',
+                number_format($importe, 2, ',', '.'), date_i18n('d/m/Y', strtotime($fecha))
+            ),
+        )));
+    }
+
+    $fecha_ts = strtotime($fecha . ' 12:00:00');
+
+    // 1) Quitar la marca de factura anulada ANTES de tocar nada más — si se deja puesta,
+    //    FactuPress descarta en silencio cualquier cambio de total/fecha de abajo (confirmado).
+    if (blokes_pedido_factura_anulada($order)) {
+        $order->delete_meta_data('_aeat_cancelled_invoice');
+        $order->delete_meta_data('_aeat_cancellation_csv');
+        $order->save();
+    }
+
+    // 2) Total: misma función que ya usa Marcar cobrado para la excepción de precio.
+    $ok_precio = blokes_gestion_ajustar_precio_linea($order, $importe);
+    if (!$ok_precio) {
+        return new WP_Error('varias_lineas', 'Este pedido tiene más de una línea de producto — no se puede ajustar el precio a ciegas. Dímelo y lo reviso a mano.', array('status' => 409));
+    }
+
+    // 3) Fecha: a qué mes cuenta el pago (date_created, el mismo criterio que usa el resto de la
+    //    app) y date_paid, para que el recibo/factura también la lleve bien.
+    $order->set_date_created($fecha_ts);
+    $order->set_date_paid($fecha_ts);
+    $order->save();
+
+    // 4) Reabre y vuelve a completar de verdad (no un no-op: pasa por "processing" primero) para
+    //    que se dispare el mismo gancho que usa siempre esta app al completar un pedido — con la
+    //    marca de anulación ya fuera, debería salir factura nueva de FactuPress esta vez.
+    $order->add_order_note(sprintf(
+        'ExcelMuerte: corrección manual — total %s €, fecha %s. %s',
+        number_format($importe, 2, ',', '.'), date_i18n('d/m/Y', $fecha_ts), $motivo
+    ));
+    $order->save();
+    $order->update_status('processing', 'Corrección manual: reabierto para volver a completar.');
+    $order->save();
+    $order->update_status('completed', 'Corrección manual: completado otra vez tras el ajuste.');
+
+    // 5) Recarga de verdad desde la BD — nunca el objeto en memoria — para confirmar qué quedó
+    //    escrito, no lo que debería haber quedado.
+    $order_recargado = wc_get_order($order_id);
+    $despues = array(
+        'total' => floatval($order_recargado->get_total()), 'estado' => $order_recargado->get_status(),
+        'dateCreated' => $order_recargado->get_date_created() ? $order_recargado->get_date_created()->date('Y-m-d') : null,
+        'datePaid' => $order_recargado->get_date_paid() ? $order_recargado->get_date_paid()->date('Y-m-d') : null,
+        'facturaAnuladaDetectada' => blokes_pedido_factura_anulada($order_recargado), 'metaFactura' => $escanear_factura($order_recargado),
+    );
+    $subs_del_pedido = function_exists('wcs_get_subscriptions_for_renewal_order') ? wcs_get_subscriptions_for_renewal_order($order_id) : array();
+    $sub_id_log = $subs_del_pedido ? intval(reset($subs_del_pedido)->get_id()) : 0;
+    blokes_gestion_log($sub_id_log, 'pedido_corregir_completado', $antes, $despues, array('orderId' => $order_id, 'motivo' => $motivo));
+
+    return rest_ensure_response(array('success' => true, 'data' => array('antes' => $antes, 'despues' => $despues)));
+}
+
+// 26/11 (cowork, caso Álvaro Herrero #6961 — pagó de verdad en octubre con transferencia real y
+// factura CS-0580 válida, pero el pedido quedó cancelado y sin enganchar a su suscripción actual
+// 7748, así que octubre le sale vacío): reenganchar un pedido YA FACTURADO a la suscripción
+// actual y completarlo otra vez — solo para pedidos con una factura real (si no la tiene, usa
+// "Marcar cobrado"). Como ya tiene número de factura, FactuPress no debería emitir una nueva al
+// completarlo otra vez (mismo comportamiento confirmado con Sergio Díaz: una vez facturado, no
+// vuelve a facturar aunque se recomplete) — pero no se ha probado en vivo. Simula por defecto;
+// con confirmar=true escribe y siempre devuelve el pedido recargado de la BD.
+function superadmin_gestion_pedido_reenganchar($request) {
+    if (!function_exists('wcs_get_subscription')) {
+        return new WP_Error('class_not_found', 'WooCommerce Subscriptions not available.', array('status' => 503));
+    }
+    $order_id  = intval($request['id']);
+    $sub_id    = intval($request->get_param('subId'));
+    $confirmar = (bool) $request->get_param('confirmar');
+    // 26/11 (cowork, caso Alejandro Acevedo #7349: quedó con date_paid de hoy en vez del pago
+    // real del 14/10) — igual que corregir-completado, date_paid es de solo lectura por REST
+    // (wc/v3), así que hace falta poder pasarlo aquí.
+    $fecha = sanitize_text_field((string) $request->get_param('fecha')); // 'Y-m-d', opcional
+
+    $order = wc_get_order($order_id);
+    if (!$order) return new WP_Error('not_found', 'Pedido no encontrado.', array('status' => 404));
+    $sub = wcs_get_subscription($sub_id);
+    if (!$sub) return new WP_Error('not_found', 'Suscripción no encontrada.', array('status' => 404));
+
+    $escanear_factura = function($o) {
+        $hallazgos = array();
+        foreach ($o->get_meta_data() as $meta) {
+            $k = $meta->key;
+            if (stripos($k, 'factura') !== false || stripos($k, 'invoice') !== false || stripos($k, 'verifactu') !== false || stripos($k, 'aeat') !== false) {
+                $v = $meta->value;
+                if ($v !== '' && $v !== null && !is_array($v)) $hallazgos[] = $k . ': ' . $v;
+            }
+        }
+        return $hallazgos;
+    };
+    $meta_factura = $escanear_factura($order);
+    $antes = array(
+        'estado' => $order->get_status(), 'total' => floatval($order->get_total()),
+        'datePaid' => $order->get_date_paid() ? $order->get_date_paid()->date('Y-m-d') : null,
+        'subscriptionRenewalMeta' => $order->get_meta('_subscription_renewal'),
+        'facturaAnuladaDetectada' => blokes_pedido_factura_anulada($order), 'metaFactura' => $meta_factura,
+    );
+
+    if (!$confirmar) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'antes' => $antes,
+            'aviso' => $meta_factura
+                ? sprintf('Simulación: se pondría _subscription_renewal=%d en el pedido #%d y se completaría otra vez. Como ya tiene factura, FactuPress no debería emitir una nueva — pero no se ha probado en vivo; repite con confirmar=true y pega el resultado (sobre todo metaFactura de "despues").', $sub_id, $order_id)
+                : 'Este pedido no tiene ninguna factura detectada — esto es para reenganchar un pedido YA facturado. Si no se ha cobrado de verdad, usa "Marcar cobrado" en vez de esto.',
+        )));
+    }
+    if (!$meta_factura) {
+        return new WP_Error('sin_factura', 'Este pedido no tiene factura detectada — usa "Marcar cobrado" en vez de reenganchar.', array('status' => 409));
+    }
+
+    // 26/11 (cowork, probado en vivo con #6961 → 7748: funcionó, pero mandó "Nuevo pedido de
+    // renovación" a escala@ y "Pedido de renovación completado" al cliente) — como el resto de
+    // ExcelMuerte, esto nunca debe avisar a nadie, el pedido ya se cobró hace tiempo de verdad.
+    blokes_gestion_sin_emails(function() use ($order, $sub_id, $fecha) {
+        $order->update_meta_data('_subscription_renewal', $sub_id);
+        $order->save();
+        if (!in_array($order->get_status(), array('completed', 'processing'), true)) {
+            $order->add_order_note(sprintf('ExcelMuerte: reenganchado a la suscripción #%d y completado otra vez (ya tenía factura, no debería emitirse una nueva).', $sub_id));
+            $order->save();
+            $order->update_status('processing', 'ExcelMuerte: reenganchar — reabierto.');
+            $order->update_status('completed', 'ExcelMuerte: reenganchar — completado.');
+        }
+        if ($fecha && strtotime($fecha)) {
+            $order->set_date_paid(strtotime($fecha . ' 12:00:00'));
+            $order->save();
+        }
+    });
+
+    $order_recargado = wc_get_order($order_id);
+    $despues = array(
+        'estado' => $order_recargado->get_status(), 'total' => floatval($order_recargado->get_total()),
+        'datePaid' => $order_recargado->get_date_paid() ? $order_recargado->get_date_paid()->date('Y-m-d') : null,
+        'subscriptionRenewalMeta' => $order_recargado->get_meta('_subscription_renewal'),
+        'facturaAnuladaDetectada' => blokes_pedido_factura_anulada($order_recargado), 'metaFactura' => $escanear_factura($order_recargado),
+    );
+    blokes_gestion_log($sub_id, 'pedido_reenganchar', $antes, $despues, array('orderId' => $order_id, 'fecha' => $fecha));
+    return rest_ensure_response(array('success' => true, 'data' => array('antes' => $antes, 'despues' => $despues)));
+}
+
+// 26/11 (cowork, casos #7953 Marta Verdú y #7349 Alejandro Acevedo: date_paid quedó con la fecha
+// de hoy en vez del cobro real — y date_paid es de solo lectura por REST wc/v3, así que no se
+// puede corregir desde fuera) — un solo campo, sin tocar nada más (ni total, ni estado, ni
+// factura). Simula por defecto.
+function superadmin_gestion_pedido_corregir_fecha_pago($request) {
+    $order_id = intval($request['id']);
+    $fecha    = sanitize_text_field((string) $request->get_param('fecha')); // 'Y-m-d'
+    $confirmar = (bool) $request->get_param('confirmar');
+    if (!$fecha || !strtotime($fecha)) return new WP_Error('bad_request', 'Falta fecha (Y-m-d).', array('status' => 400));
+    $order = wc_get_order($order_id);
+    if (!$order) return new WP_Error('not_found', 'Pedido no encontrado.', array('status' => 404));
+
+    $antes = array('datePaid' => $order->get_date_paid() ? $order->get_date_paid()->date('Y-m-d') : null);
+    if (!$confirmar) {
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
+            'antes' => $antes,
+            'aviso' => sprintf('SOLO SIMULACIÓN — todavía no se ha cambiado nada. Para fijar de verdad el date_paid del pedido #%d a %s, repite esta misma llamada añadiendo confirmar=true.', $order_id, $fecha),
+        )));
+    }
+    $order->set_date_paid(strtotime($fecha . ' 12:00:00'));
+    $order->save();
+    $order_recargado = wc_get_order($order_id);
+    $despues = array('datePaid' => $order_recargado->get_date_paid() ? $order_recargado->get_date_paid()->date('Y-m-d') : null);
+    blokes_gestion_log(0, 'pedido_corregir_fecha_pago', $antes, $despues, array('orderId' => $order_id, 'fecha' => $fecha));
+    return rest_ensure_response(array('success' => true, 'data' => array('antes' => $antes, 'despues' => $despues)));
+}
+
+// 27/11 (cowork — parche Redsys Bizum en subs): el parche en sí vive fuera de este fichero,
+// en parches-terceros/redsys-forzar-tarjeta-en-subs/ del repo, porque el plugin de Redsys no
+// es nuestro y una actualización suya lo pisa (solo progreso-extension1-1.php se sube al
+// servidor; esa carpeta no). Aquí solo comparamos versiones para avisar si probablemente se
+// ha perdido — no comprobamos el código del plugin (no vive en este repo). La constante se
+// actualiza a mano (commit) cada vez que alguien aplica o revisa el parche en el servidor;
+// ver el README de esa carpeta para el procedimiento completo.
+if (!defined('BLOKES_REDSYS_PARCHE_VERSION_ESPERADA')) {
+    define('BLOKES_REDSYS_PARCHE_VERSION_ESPERADA', '32.0.0'); // cowork lo aplicó en vivo 27/11 ~14:30
+}
+function blokes_redsys_plugin_instalado_info() {
+    if (!function_exists('get_plugins')) {
+        require_once ABSPATH . 'wp-admin/includes/plugin.php';
+    }
+    foreach (get_plugins() as $plugin_path => $plugin_data) {
+        if (stripos($plugin_path, 'redsys') !== false) {
+            return array(
+                'path' => $plugin_path,
+                'version' => $plugin_data['Version'] ?? '',
+                'active' => is_plugin_active($plugin_path),
+            );
+        }
+    }
+    return null;
+}
+function blokes_aviso_parche_redsys_perdido() {
+    if (!current_user_can('manage_options')) return;
+    $info = blokes_redsys_plugin_instalado_info();
+    if (!$info || !$info['active']) return; // no está el plugin, no hay nada que avisar
+    $esperada = BLOKES_REDSYS_PARCHE_VERSION_ESPERADA;
+    if (empty($esperada)) {
+        echo '<div class="notice notice-warning"><p><strong>Parche Redsys (Bizum en suscripciones):</strong> todavía no se ha anotado como aplicado en el servidor. Ver <code>parches-terceros/redsys-forzar-tarjeta-en-subs/</code> en el repo.</p></div>';
+        return;
+    }
+    if ($info['version'] !== $esperada) {
+        echo '<div class="notice notice-error"><p><strong>¡Atención!</strong> El plugin de Redsys se actualizó a la versión ' . esc_html($info['version']) . ' (el parche de Bizum en suscripciones se anotó para la versión ' . esc_html($esperada) . '). El parche probablemente se ha perdido con la actualización. Revisar <code>parches-terceros/redsys-forzar-tarjeta-en-subs/</code> antes de que lleguen pagos con Bizum en suscripciones.</p></div>';
+    }
+}
+add_action('admin_notices', 'blokes_aviso_parche_redsys_perdido');
+add_action('network_admin_notices', 'blokes_aviso_parche_redsys_perdido');
+
+// 27/11 (cowork — red de seguridad Bizum en subs, parte 2): hook independiente, no toca el
+// plugin de Redsys. Prioridad 1 para correr ANTES que check_ipn_response() del plugin
+// (hooked en la misma acción a prioridad 10 por defecto) — así no depende de que el handler
+// real no haga exit()/wp_die() antes de que nos toque. Verificado contra el fichero completo
+// del plugin que dejó cowork en parches-terceros/redsys-forzar-tarjeta-en-subs/:
+// - Reusa WooRedsysAPI::verify_signature_notif() del propio plugin (ya hace comparación en
+//   tiempo constante y tolera el padding de Bizum) en vez de reimplementar la firma.
+// - OJO: Ds_Card_Number SIEMPRE llega 'unknown' en el flujo normal de pago porque el plugin
+//   tiene una variable muerta ($dscardnumbercompl se declara pero nunca se rellena antes de
+//   leer $dscardnumbercomp, sin la "l") — NO sirve para detectar Bizum, lo marcaría también
+//   en pagos con tarjeta normales. La señal fiable es Ds_Merchant_Identifier vacío: es el
+//   token de cobro recurrente (COF) que el propio plugin usa para decidir si puede guardar
+//   tarjeta para renovaciones (líneas ~8596-8658 del fichero completo) — vacío significa que
+//   no habrá forma de cobrar la renovación sola, sea Bizum o cualquier otro método sin token.
+// - Si ya dejamos el pedido pagado y con _redsys_done='yes', el propio handler real lo detecta
+//   solo (is_paid() e _redsys_done) y sale sin repetir nada — no hace falta coordinarse con su
+//   candado de IPN duplicado, que no tocamos.
+// - TODO el cuerpo va en try/catch: un fallo aquí no puede cortar la petición, porque el
+//   handler real de pagos con tarjeta corre en la MISMA acción justo después.
+function blokes_redsys_bizum_red_seguridad() {
+    try {
+        if (empty($_POST['Ds_MerchantParameters']) || empty($_POST['Ds_Signature']) || !empty($_POST['cres'])) {
+            return; // no es la notificación estándar (cres/pares/add-method van por otro camino)
+        }
+        if (!class_exists('WooRedsysAPI') || !class_exists('WC_Gateway_Redsys') || !function_exists('WC')
+            || !function_exists('WCRed') || !function_exists('wc_get_order')) {
+            return;
+        }
+
+        $data = sanitize_text_field(wp_unslash($_POST['Ds_MerchantParameters']));
+        $remote_sign = sanitize_text_field(wp_unslash($_POST['Ds_Signature']));
+
+        $mi_obj = new WooRedsysAPI();
+        $mi_obj->decode_merchant_parameters($data); // rellena vars_pay; AÚN sin verificar firma
+
+        $ds_order_raw = $mi_obj->get_parameter('Ds_Order');
+        if (!$ds_order_raw) return;
+
+        $response = (int) $mi_obj->get_parameter('Ds_Response');
+        $transaction_type = (string) $mi_obj->get_parameter('Ds_TransactionType');
+        $merchant_identifier = (string) $mi_obj->get_parameter('Ds_Merchant_Identifier');
+        $auth_code = sanitize_text_field((string) $mi_obj->get_parameter('Ds_AuthorisationCode'));
+        $ds_amount = (string) $mi_obj->get_parameter('Ds_Amount');
+
+        if ($response > 99) return; // no autorizado, que lo gestione el handler real
+        if ('0' !== $transaction_type && '1' !== $transaction_type) return; // no es una venta normal
+        if ($merchant_identifier !== '') return; // hay token de cobro recurrente, camino normal vale
+
+        if (!empty(WCRed()->is_add_method_operation($ds_order_raw))) return; // alta de tarjeta, no un cobro
+
+        $order_number = WCRed()->clean_order_number($ds_order_raw);
+        $order_id_from_sub = WCRed()->get_order_id_from_subscription($order_number);
+        $order_id = $order_id_from_sub ? (int) $order_id_from_sub : (int) $order_number;
+        $order = wc_get_order($order_id);
+        if (!$order) return;
+
+        if ($order->is_paid() || 'yes' === $order->get_meta('_redsys_done')) return; // nada que hacer
+
+        if (!function_exists('wcs_order_contains_subscription')
+            || !wcs_order_contains_subscription($order_id, array('parent', 'renewal'))) {
+            return; // la red de seguridad es solo para pedidos de suscripción
+        }
+
+        // Clave de firma: igual prioridad que successful_request() — transient por pedido,
+        // luego meta del pedido, y solo si no hay ninguno, el ajuste del gateway por usuario.
+        $usesecretsha256 = '';
+        $secret_transient = WCRed()->get_redsys_transient('redsys_signature_' . sanitize_text_field($ds_order_raw));
+        if (!empty($secret_transient)) {
+            $usesecretsha256 = trim($secret_transient);
+        } else {
+            $secret_meta = $order->get_meta('_redsys_secretsha256');
+            if ($secret_meta) {
+                $usesecretsha256 = trim($secret_meta);
+            } else {
+                $redsys_gw = new WC_Gateway_Redsys();
+                $usesecretsha256 = (string) $redsys_gw->get_redsys_sha256($order->get_customer_id());
+            }
+        }
+
+        if (!$mi_obj->verify_signature_notif($data, $remote_sign, $usesecretsha256)) {
+            blokes_gestion_log(0, 'redsys_bizum_red_seguridad_firma_invalida', null, null, array('orderId' => $order_id, 'dsOrder' => $ds_order_raw));
+            return; // firma no válida: no tocamos nada
+        }
+
+        // El importe notificado debe coincidir con el total del pedido (igual que hace el
+        // handler real antes de completar el pago).
+        $importe_pedido = ltrim(number_format($order->get_total(), 2, '', ''), '0');
+        $importe_notificado = ltrim($ds_amount, '0');
+        if ($importe_pedido !== $importe_notificado) {
+            blokes_gestion_log(0, 'redsys_bizum_red_seguridad_importe_no_coincide', null, null, array('orderId' => $order_id, 'esperado' => $importe_pedido, 'recibido' => $importe_notificado));
+            return;
+        }
+
+        // Todo cuadra: autorizado, sin token de cobro recurrente, pedido de suscripción, firma
+        // válida, importe correcto, pedido aún no pagado. Completar y poner en renovación
+        // manual (sin token no hay forma de cobrar la siguiente renovación sola).
+        $order->add_order_note('Pagado con Bizum, sin tarjeta guardada (red de seguridad propia — Ds_AuthorisationCode: ' . $auth_code . ').');
+        $order->update_meta_data('_redsys_done', 'yes');
+        $order->update_meta_data('_authorisation_code_redsys', $auth_code);
+        $order->save();
+        $order->payment_complete($auth_code);
+
+        if (function_exists('wcs_get_subscriptions_for_order')) {
+            foreach (wcs_get_subscriptions_for_order($order_id, array('order_type' => 'any')) as $sub) {
+                $sub->set_requires_manual_renewal(true);
+                $sub->add_order_note('Pago con Bizum sin tarjeta guardada — puesta en renovación manual (red de seguridad Redsys).');
+                $sub->save();
+                if ('active' !== $sub->get_status()) {
+                    $sub->update_status('active', 'Activada tras pago Bizum detectado por la red de seguridad.');
+                }
+                blokes_gestion_log($sub->get_id(), 'redsys_bizum_red_seguridad_pago_completado', null, null, array('orderId' => $order_id, 'dsOrder' => $ds_order_raw, 'auth' => $auth_code));
+            }
+        } else {
+            blokes_gestion_log(0, 'redsys_bizum_red_seguridad_pago_completado', null, null, array('orderId' => $order_id, 'dsOrder' => $ds_order_raw, 'auth' => $auth_code));
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('blokes_gestion_log')) {
+            blokes_gestion_log(0, 'redsys_bizum_red_seguridad_excepcion', null, null, array('mensaje' => $e->getMessage()));
+        }
+    }
+}
+add_action('woocommerce_api_wc_gateway_redsys', 'blokes_redsys_bizum_red_seguridad', 1);
+
+// 26/11 (quitar Bizum del checkout en subs — Ramiro): el plugin de Redsys/Bizum no está en este
+// repo (vive solo en el servidor), así que no adivino el id exacto de la pasarela de Bizum para
+// el filtro woocommerce_available_payment_gateways — de solo lectura, lista los gateways
+// registrados de verdad para coger el id correcto antes de tocar nada.
+function superadmin_gestion_payment_gateways_listar($request) {
+    if (!function_exists('WC') || !WC()->payment_gateways()) {
+        return new WP_Error('class_not_found', 'WooCommerce no disponible.', array('status' => 503));
+    }
+    $out = array();
+    foreach (WC()->payment_gateways()->payment_gateways() as $id => $gw) {
+        $out[] = array('id' => $id, 'title' => $gw->get_title(), 'enabled' => $gw->is_available(), 'method_title' => $gw->method_title ?? null);
+    }
+    return rest_ensure_response(array('success' => true, 'data' => $out));
+}
+
+// 26/11 (cowork, criterio dado para Guillermo Arce/Álvaro Herrero/Jimena Romero-Toro/Alejandro
+// Acevedo): de solo lectura, nunca enlaza, reactiva ni cancela nada — junta tres listas para
+// decidir caso por caso.
+function superadmin_gestion_informe_pedidos_sin_enlazar($request) {
+    if (!function_exists('wcs_get_subscription')) {
+        return new WP_Error('class_not_found', 'WooCommerce Subscriptions not available.', array('status' => 503));
+    }
+    $dias = intval($request->get_param('dias')) ?: 90;
+    $desde_ts = strtotime("-{$dias} days");
+
+    $product_dias_sueltos = class_exists('RocoMadrid_Step_Form') ? RocoMadrid_Step_Form::product_dias_sueltos_id() : 0;
+    $product_tarifas      = class_exists('RocoMadrid_Step_Form') ? RocoMadrid_Step_Form::product_tarifas_id() : 0;
+    $product_pilates      = intval(get_option('rocomadrid_product_pilates', 0));
+    $product_yoga         = intval(get_option('rocomadrid_product_yoga', 0));
+    $product_ids = array_values(array_filter(array($product_dias_sueltos, $product_tarifas, $product_pilates, $product_yoga)));
+
+    $todas_subs = blokes_get_all_subscription_data();
+    $parent_ids = array();
+    foreach ($todas_subs as $s) {
+        $sub_obj = wcs_get_subscription(intval($s['id'] ?? 0));
+        if ($sub_obj) $parent_ids[intval($sub_obj->get_parent_id())] = true;
+    }
+    $tiene_producto_clase = function($o) use ($product_ids) {
+        foreach ($o->get_items() as $item) {
+            if (in_array(intval($item->get_product_id()), $product_ids, true)) return true;
+        }
+        return false;
+    };
+
+    // A) Pedidos completed/processing de Clases/Días sueltos/Pilates/Yoga sin _subscription_renewal
+    // y que no son el pedido padre de ninguna suscripción — mismo criterio que se usó a mano con
+    // Guillermo Arce (#7713): si además el cliente tiene una sub on-hold/pending-cancel del mismo
+    // horario sin pago de ese mes, se propone como candidata a enlazar.
+    $sin_enlazar = array();
+    foreach (wc_get_orders(array('status' => array('completed', 'processing'), 'date_after' => date('Y-m-d', $desde_ts), 'limit' => -1, 'return' => 'objects')) as $o) {
+        $fecha_creado = $o->get_date_created();
+        if ($o->get_meta('_subscription_renewal')) continue;
+        if (isset($parent_ids[$o->get_id()])) continue;
+        if (!$tiene_producto_clase($o)) continue;
+
+        $customer_id = intval($o->get_customer_id());
+        $telefono = $o->get_billing_phone();
+        $mes_pedido = $fecha_creado ? $fecha_creado->date('Y-m') : date('Y-m');
+        $candidatas = array();
+        foreach ($todas_subs as $s) {
+            if (!in_array($s['status_raw'] ?? $s['status'] ?? '', array('on-hold', 'pending-cancel'), true)) continue;
+            $uid_s = blokes_alumno_customer_id_de_sub($s);
+            $mismo = ($customer_id && $uid_s === $customer_id) || (!empty($telefono) && $telefono === ($s['telefono'] ?? ''));
+            if (!$mismo) continue;
+            if (blokes_sync_grupos_sub_ya_cobrado_mes(intval($s['id']), $mes_pedido)) continue;
+            $candidatas[] = array('subId' => intval($s['id']), 'dia' => $s['dia'] ?? '', 'horario' => $s['horario'] ?? '', 'statusRaw' => $s['status_raw'] ?? $s['status'] ?? '');
+        }
+        $sin_enlazar[] = array(
+            'orderId' => $o->get_id(), 'total' => floatval($o->get_total()), 'fecha' => $fecha_creado ? $fecha_creado->date('Y-m-d') : null,
+            'cliente' => trim($o->get_billing_first_name() . ' ' . $o->get_billing_last_name()),
+            'telefono' => $telefono, 'customerId' => $customer_id, 'subsCandidatas' => $candidatas,
+        );
+    }
+
+    // B) pending-cancel con fecha de fin ya pasada (debería haberse cancelado/reactivado solo).
+    $pending_cancel_fin_pasado = array();
+    $subs_pc = wcs_get_subscriptions(array('subscriptions_per_page' => -1, 'subscription_status' => array('pending-cancel')));
+    foreach ($subs_pc as $sub_obj) {
+        $fin = $sub_obj->get_date('end');
+        $fin_ts = $fin ? strtotime($fin) : null;
+        if (!$fin_ts || $fin_ts >= current_time('timestamp')) continue;
+        $tiene_pago_mes = blokes_sync_grupos_sub_ya_cobrado_mes($sub_obj->get_id(), date('Y-m'));
+        $pending_cancel_fin_pasado[] = array(
+            'subId' => $sub_obj->get_id(), 'cliente' => trim($sub_obj->get_billing_first_name() . ' ' . $sub_obj->get_billing_last_name()),
+            'fin' => date('Y-m-d', $fin_ts), 'tienePagoDelMesActual' => $tiene_pago_mes,
+            'propuesta' => $tiene_pago_mes ? 'reactivar (tiene pago de este mes)' : 'cancelar (fin ya pasado, sin pago de este mes)',
+        );
+    }
+
+    // C) Cancelados por tiempo (pago no completado, p. ej. Bizum/Redsys sin notificación) cuyo
+    // cliente no tiene NINGUNA sub en vigor — para cruzar a mano contra "VENTA BIZUM" del
+    // extracto del banco (mismo importe, mismo día, últimos 3 dígitos del teléfono).
+    $en_vigor_por_cliente = array();
+    foreach ($todas_subs as $s) {
+        if (!in_array($s['status_raw'] ?? $s['status'] ?? '', array('active', 'on-hold', 'pending', 'pending-cancel'), true)) continue;
+        $uid_s = blokes_alumno_customer_id_de_sub($s);
+        if ($uid_s) $en_vigor_por_cliente[$uid_s] = true;
+    }
+    $cancelados_sin_sub = array();
+    foreach (wc_get_orders(array('status' => array('cancelled'), 'date_after' => date('Y-m-d', $desde_ts), 'limit' => -1, 'return' => 'objects')) as $o) {
+        $fecha_creado = $o->get_date_created();
+        if (!$tiene_producto_clase($o)) continue;
+        $customer_id = intval($o->get_customer_id());
+        if ($customer_id && isset($en_vigor_por_cliente[$customer_id])) continue;
+        $telefono = $o->get_billing_phone();
+        $cancelados_sin_sub[] = array(
+            'orderId' => $o->get_id(), 'total' => floatval($o->get_total()), 'fecha' => $fecha_creado ? $fecha_creado->date('Y-m-d') : null,
+            'cliente' => trim($o->get_billing_first_name() . ' ' . $o->get_billing_last_name()),
+            'telefono' => $telefono, 'telefonoUlt3' => $telefono ? substr(preg_replace('/\D/', '', $telefono), -3) : '',
+        );
+    }
+
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'pedidosSinEnlazar' => $sin_enlazar,
+        'pendingCancelFinPasado' => $pending_cancel_fin_pasado,
+        'canceladosPorTiempoSinSub' => $cancelados_sin_sub,
+    )));
+}
+
+// 26/11 (cowork, nota 08:35 — #7132, #7035, #6961, #6957, #6549 cancelados con factura AEAT sin
+// anular; #7695, #7172, #7491 devueltos a comprobar rectificativa): de solo lectura. Para cada
+// pedido de la lista, junta su propio estado + TODOS los pedidos de la misma suscripción (para
+// ver si ese mismo periodo se cobró de verdad en otro, lo que apunta a factura duplicada) + un
+// escaneo de toda su meta por cualquier clave que suene a factura/invoice/verifactu/aeat/csv/
+// rectificativ (nunca se adivina el nombre exacto del campo del plugin, se enseña tal cual).
+function superadmin_gestion_pedidos_auditoria($request) {
+    $ids_param = (string) $request->get_param('ids');
+    $ids = array_values(array_filter(array_map('intval', explode(',', $ids_param))));
+    if (!$ids) return new WP_Error('bad_request', 'Falta ids (lista de pedidos separados por comas).', array('status' => 400));
+
+    $escanear = function($o) {
+        $hallazgos = array();
+        foreach ($o->get_meta_data() as $meta) {
+            $k = $meta->key;
+            if (stripos($k, 'factura') !== false || stripos($k, 'invoice') !== false || stripos($k, 'verifactu') !== false
+                || stripos($k, 'aeat') !== false || stripos($k, 'csv') !== false || stripos($k, 'rectificativ') !== false) {
+                $v = $meta->value;
+                if ($v !== '' && $v !== null && !is_array($v)) $hallazgos[] = $k . ': ' . $v;
+            }
+        }
+        return $hallazgos;
+    };
+
+    $filas = array();
+    foreach ($ids as $order_id) {
+        $order = wc_get_order($order_id);
+        if (!$order) { $filas[] = array('orderId' => $order_id, 'error' => 'No encontrado.'); continue; }
+        $subs = function_exists('wcs_get_subscriptions_for_renewal_order') ? wcs_get_subscriptions_for_renewal_order($order_id) : array();
+        $sub = $subs ? reset($subs) : null;
+        $otros_pedidos = array();
+        if ($sub) {
+            $todos_ids = array_filter(array_merge(array($sub->get_parent_id()), $sub->get_related_orders('ids', 'renewal')));
+            foreach ($todos_ids as $oid) {
+                $oid = intval($oid);
+                if ($oid === $order_id) continue;
+                $o2 = wc_get_order($oid);
+                if (!$o2) continue;
+                $otros_pedidos[] = array(
+                    'orderId' => $oid, 'estado' => $o2->get_status(), 'total' => floatval($o2->get_total()),
+                    'dateCreated' => $o2->get_date_created() ? $o2->get_date_created()->date('Y-m-d') : null,
+                    'datePaid' => $o2->get_date_paid() ? $o2->get_date_paid()->date('Y-m-d') : null,
+                );
+            }
+        }
+        $filas[] = array(
+            'orderId' => $order_id, 'subId' => $sub ? intval($sub->get_id()) : null,
+            'alumno' => trim($order->get_billing_first_name() . ' ' . $order->get_billing_last_name()),
+            'estado' => $order->get_status(), 'total' => floatval($order->get_total()),
+            'dateCreated' => $order->get_date_created() ? $order->get_date_created()->date('Y-m-d') : null,
+            'datePaid' => $order->get_date_paid() ? $order->get_date_paid()->date('Y-m-d') : null,
+            'facturaAnuladaDetectada' => blokes_pedido_factura_anulada($order),
+            'metaFactura' => $escanear($order),
+            'otrosPedidosDeLaMismaSuscripcion' => $otros_pedidos,
+        );
+    }
+    return rest_ensure_response(array('success' => true, 'data' => $filas));
 }
 
 // "Mandar factura" (NOTAS_PARA_CODE_pestanas_grupos.md, pestaña 3): pedidos de renovación de
@@ -13346,12 +16414,22 @@ function superadmin_gestion_facturas_pendientes_completar($request) {
 
 // Lista de adelantados sin aplicar (pendientes de que WooCommerce genere la renovación) y los
 // que no coincidieron en importe (a revisar a mano) — para el contador de "Cobrar este mes".
-function superadmin_gestion_adelantados_listar() {
+// `sub_id` (opcional, 25/11 17:00 — Eva/cowork, caso Dani Herrero #7749): para ver de un
+// vistazo cuántos adelantados tiene acumulados UNA sola suscripción, sin filtrar a mano la
+// lista entera.
+function superadmin_gestion_adelantados_listar($request = null) {
     global $wpdb;
     blokes_ensure_adelantados_table();
-    $rows = $wpdb->get_results(
-        "SELECT * FROM " . blokes_adelantados_table() . " WHERE aplicado_at IS NULL ORDER BY periodo ASC, id ASC", ARRAY_A
-    );
+    $sub_id_filtro = $request ? intval($request->get_param('sub_id')) : 0;
+    if ($sub_id_filtro) {
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM " . blokes_adelantados_table() . " WHERE aplicado_at IS NULL AND sub_id = %d ORDER BY periodo ASC, id ASC", $sub_id_filtro
+        ), ARRAY_A);
+    } else {
+        $rows = $wpdb->get_results(
+            "SELECT * FROM " . blokes_adelantados_table() . " WHERE aplicado_at IS NULL ORDER BY periodo ASC, id ASC", ARRAY_A
+        );
+    }
     $pendientes = array_values(array_filter($rows, function($r) { return !$r['revisar']; }));
     $a_revisar  = array_values(array_filter($rows, function($r) { return (bool) $r['revisar']; }));
     return rest_ensure_response(array('success' => true, 'data' => array(
@@ -13420,6 +16498,119 @@ function superadmin_gestion_pausar($request) {
     blokes_gestion_log($sub_id, 'pausar', $antes, $despues);
 
     return rest_ensure_response(array('success' => true, 'data' => $despues));
+}
+
+// 26/11 (Ramiro): si la sub vieja duplicada no tiene NINGÚN pedido pagado en los últimos 2 meses
+// ni ningún pendiente con factura, es el caso típico (una en espera olvidada) y gestión (Eva)
+// puede cancelarla sola — si no, sigue siendo cosa de un socio (regla del 19/11, sin cambios).
+function blokes_sub_segura_para_cancelar_duplicado($sub_obj) {
+    if (!$sub_obj) return false;
+    $order_ids = array_filter(array_merge(array($sub_obj->get_parent_id()), $sub_obj->get_related_orders('ids', 'renewal')));
+    $hace_2_meses = strtotime('-2 months');
+    foreach ($order_ids as $oid) {
+        $o = wc_get_order($oid);
+        if (!$o) continue;
+        $estado = $o->get_status();
+        if (in_array($estado, array('completed', 'processing'), true)) {
+            $fecha = $o->get_date_created() ?: $o->get_date_paid();
+            if ($fecha && $fecha->getTimestamp() >= $hace_2_meses) return false; // pagado hace poco
+        }
+        if (in_array($estado, array('pending', 'on-hold', 'failed'), true)) {
+            foreach ($o->get_meta_data() as $meta) {
+                $k = $meta->key;
+                if ((stripos($k, 'factura') !== false || stripos($k, 'invoice') !== false || stripos($k, 'verifactu') !== false)
+                    && $meta->value !== '' && $meta->value !== null && !is_array($meta->value)) return false; // pendiente con factura
+            }
+        }
+    }
+    return true;
+}
+
+// "Paga clases sueltas" (Ramiro, 26/11 — caso Fabiana/Lucía Lobato, resuelto a mano, Eva debe
+// poder hacerlo sola desde la ficha del alumno): botón único para cuando alguien deja la clase
+// semanal y pasa a pagar por sesión suelta. Reutiliza superadmin_gestion_pausar() tal cual (pausa
+// + motivo + cancela pendientes sin factura) y, además, si hay una suscripción VIEJA del mismo
+// alumno que se quedó colgando (nunca cancelada), la cancela también — directamente si es un caso
+// "seguro" (blokes_sub_segura_para_cancelar_duplicado, Eva puede hacerlo), si no con "fusionar"
+// (que sigue exigiendo un socio si gestión intenta cancelar algo menos evidente).
+function superadmin_gestion_paga_clases_sueltas($request) {
+    if (!function_exists('wcs_get_subscription')) {
+        return new WP_Error('class_not_found', 'WooCommerce Subscriptions not available.', array('status' => 503));
+    }
+    $sub_id  = intval($request->get_param('sub_id'));
+    $motivo  = sanitize_text_field((string) $request->get_param('motivo')) ?: 'Paga clases sueltas';
+    $simular = (bool) $request->get_param('simular');
+    if (!$sub_id) return new WP_Error('bad_request', 'Falta sub_id.', array('status' => 400));
+    $sub = wcs_get_subscription($sub_id);
+    if (!$sub) return new WP_Error('not_found', 'Suscripción no encontrada.', array('status' => 404));
+
+    // Suscripción VIEJA (id menor) del mismo alumno que siga viva (nunca ya cancelada/trash) —
+    // mismo criterio de "mismo cliente" que blokes_buscar_sub_mas_nueva(), sin exigir misma clase
+    // (una duplicada de verdad puede estar en otra clase si cambió de grupo sin que se cancelara
+    // la anterior).
+    $vieja = null;
+    $all = blokes_get_all_subscription_data();
+    $uid_actual = blokes_alumno_customer_id_de_sub(array('id' => $sub_id), $sub);
+    foreach ($all as $s) {
+        $sid = intval($s['id'] ?? 0);
+        if ($sid >= $sub_id) continue;
+        if (in_array($s['status'] ?? '', array('cancelled', 'trash'), true)) continue;
+        $uid_s = blokes_alumno_customer_id_de_sub($s);
+        $mismo_cliente = $uid_actual && $uid_s === $uid_actual;
+        if (!$mismo_cliente) $mismo_cliente = !empty($s['email']) && $sub->get_billing_email() && strcasecmp($s['email'], $sub->get_billing_email()) === 0;
+        if (!$mismo_cliente) continue;
+        $vieja = $s; break;
+    }
+
+    $req_pausar = new WP_REST_Request('POST', '/superadmin/v1/gestion/pausar');
+    $req_pausar->set_param('sub_id', $sub_id);
+    $req_pausar->set_param('motivo', $motivo);
+    $req_pausar->set_param('cancelarPedidosPendientes', true);
+    $req_pausar->set_param('simular', $simular);
+
+    $vieja_obj = $vieja ? wcs_get_subscription(intval($vieja['id'])) : null;
+    $vieja_segura = $vieja_obj ? blokes_sub_segura_para_cancelar_duplicado($vieja_obj) : false;
+
+    if ($simular) {
+        $resultado_pausar = superadmin_gestion_pausar($req_pausar);
+        $data = is_wp_error($resultado_pausar) ? array() : $resultado_pausar->get_data()['data'];
+        $data['subViejaDuplicada'] = $vieja ? intval($vieja['id']) : null;
+        $data['subViejaSeguraDeCancelar'] = $vieja ? $vieja_segura : null;
+        if ($vieja) {
+            $data['aviso'] = ($data['aviso'] ?? '') . ($vieja_segura
+                ? sprintf(' Se cancelaría también la suscripción vieja #%d (duplicada, sin pagos recientes ni pendientes con factura — se puede cancelar sin un socio).', intval($vieja['id']))
+                : sprintf(' Hay una suscripción vieja #%d que parece duplicada, pero tiene pagos recientes o pendientes con factura — su cancelación necesita que la confirme un socio ("fusionar").', intval($vieja['id'])));
+        }
+        return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => $data));
+    }
+
+    $resultado_pausar = superadmin_gestion_pausar($req_pausar);
+    if (is_wp_error($resultado_pausar)) return $resultado_pausar;
+    $data = $resultado_pausar->get_data()['data'];
+
+    $fusion_resultado = null;
+    if ($vieja_obj && $vieja_segura) {
+        $antes_vieja = array('status' => $vieja_obj->get_status());
+        blokes_gestion_sin_emails(function() use ($vieja_obj) {
+            $vieja_obj->update_status('cancelled', 'ExcelMuerte: Paga clases sueltas — duplicado viejo cancelado (sin pagos recientes ni pendientes con factura).');
+        });
+        $pedidos_vieja_cancelados = blokes_cancelar_pedidos_impagados($vieja_obj, false);
+        $fusion_resultado = array('status' => 'cancelled', 'pedidosCancelados' => $pedidos_vieja_cancelados, 'cancelacionAutomatica' => true);
+        blokes_gestion_log(intval($vieja['id']), 'fusionar', $antes_vieja, $fusion_resultado, array('viaPagaClasesSueltas' => $sub_id));
+    } elseif ($vieja) {
+        $req_fusionar = new WP_REST_Request('POST', '/superadmin/v1/gestion/fusionar');
+        $req_fusionar->set_param('sub_id_viejo', intval($vieja['id']));
+        $req_fusionar->set_param('simular', false);
+        $r = superadmin_gestion_fusionar($req_fusionar);
+        $fusion_resultado = is_wp_error($r)
+            ? array('error' => $r->get_error_message())
+            : $r->get_data()['data'];
+    }
+    $data['subViejaCancelada'] = $vieja ? intval($vieja['id']) : null;
+    $data['fusion'] = $fusion_resultado;
+
+    blokes_gestion_log($sub_id, 'paga_clases_sueltas', array('status' => 'antes de pausar'), $data, array('motivo' => $motivo));
+    return rest_ensure_response(array('success' => true, 'data' => $data));
 }
 
 /** Reanudar: vuelve a activa y borra la marca de pausa. */
@@ -13609,13 +16800,36 @@ function blokes_buscar_sub_mas_nueva($sub_id_viejo) {
     if (!$viejo) return null;
 
     $uid_viejo = blokes_alumno_customer_id_de_sub($viejo);
+    // 25/11 (cowork, M-J niños): un cambio de clase puede quedar a nombre de otra cuenta (la
+    // madre, en vez de la del alumno) — ni customer_id ni email coinciden entonces. Empareja
+    // también por el nombre del alumno y por el tutor (_rm_tutor_nombre/_rm_tutor_telefono),
+    // igual que blokes_onhold_diagnostico_calcular() para que "Revisar datos".
+    $nombre_viejo = blokes_externos_normaliza_nombre(blokes_alumno_nombre_de_sub($viejo, $uid_viejo));
+    $tutor_nombre_viejo = blokes_externos_normaliza_nombre(get_post_meta($sub_id_viejo, '_rm_tutor_nombre', true));
+    $tutor_tel_viejo = blokes_externos_normaliza_telefono(get_post_meta($sub_id_viejo, '_rm_tutor_telefono', true));
     $misma_clase = null; $otra_clase = null;
     foreach ($all as $s) {
         if (intval($s['id']) === $sub_id_viejo) continue;
-        $en_vigor = ($s['status'] ?? '') === 'active'; // ya incluye pending-cancel con status forzado a 'active'
+        // 26/11 (cowork, Fabiana/Lucía Lobato): antes solo valía 'active' (ya incluye
+        // pending-cancel con status forzado a 'active') — si la nueva también estaba "en
+        // espera" (on-hold, p. ej. por impago o pausa), fusionar daba 409 no_es_duplicado aunque
+        // sí era un duplicado real. on-hold sigue siendo una suscripción viva (no cancelada), así
+        // que también vale como "la nueva" a la que quedarse.
+        $en_vigor = in_array($s['status'] ?? '', array('active', 'on-hold'), true);
         if (!$en_vigor) continue;
         $mismo_cliente = $uid_viejo && blokes_alumno_customer_id_de_sub($s) === $uid_viejo;
         if (!$mismo_cliente) $mismo_cliente = !empty($viejo['email']) && !empty($s['email']) && strcasecmp($s['email'], $viejo['email']) === 0;
+        if (!$mismo_cliente && $nombre_viejo !== '' && strpos($nombre_viejo, ' ') !== false) {
+            $uid_s = blokes_alumno_customer_id_de_sub($s);
+            if (blokes_externos_normaliza_nombre(blokes_alumno_nombre_de_sub($s, $uid_s)) === $nombre_viejo) $mismo_cliente = true;
+        }
+        if (!$mismo_cliente && ($tutor_nombre_viejo !== '' || $tutor_tel_viejo !== '')) {
+            $sid_s = intval($s['id'] ?? 0);
+            if ($tutor_nombre_viejo !== '' && strpos($tutor_nombre_viejo, ' ') !== false
+                && blokes_externos_normaliza_nombre(get_post_meta($sid_s, '_rm_tutor_nombre', true)) === $tutor_nombre_viejo) $mismo_cliente = true;
+            if (!$mismo_cliente && $tutor_tel_viejo !== ''
+                && blokes_externos_normaliza_telefono(get_post_meta($sid_s, '_rm_tutor_telefono', true)) === $tutor_tel_viejo) $mismo_cliente = true;
+        }
         if (!$mismo_cliente) continue;
         $misma_horario_edad_dia = ($s['horario'] ?? '') === ($viejo['horario'] ?? '')
             && ($s['edad'] ?? 'Adultos') === ($viejo['edad'] ?? 'Adultos')
@@ -14330,7 +17544,13 @@ function blokes_horario_duracion_horas($horario) {
     if (!preg_match('/(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})/u', trim((string) $horario), $m)) return null;
     $ini = intval($m[1]) * 60 + intval($m[2]);
     $fin = intval($m[3]) * 60 + intval($m[4]);
-    return ($fin > $ini) ? ($fin - $ini) / 60 : null;
+    // 26/11 (caso Informe Adolescentes 1h, cowork en vivo): dividir entre 60 (int) devuelve un
+    // INT cuando sale exacto (60/60 = 1) y un FLOAT si no (90/60 = 1.5) — es el propio operador
+    // `/` de PHP. Todo lo que comparaba esto contra 1.0 con === / !== (aquí abajo y en
+    // blokes_tarifa_mensual_esperada()) nunca encontraba ninguna franja de 1h de verdad, porque
+    // int(1) === float(1.0) da FALSE en PHP. Dividir entre 60.0 fuerza float siempre, para que
+    // esas comparaciones funcionen con cualquier franja exacta de 1h.
+    return ($fin > $ini) ? ($fin - $ini) / 60.0 : null;
 }
 // 25/11 (Eva: "devuelve [] y no debería" — M-J 18:30-19:30 tiene 6 alumnos a 65 €): sin acceso
 // a los datos de producción no se pudo reproducir aquí, así que además de hacer el filtro de
@@ -14352,24 +17572,47 @@ function superadmin_informe_precio_adolescentes_1h($request) {
         $horario = $sub['horario'] ?? '';
         $duracion = blokes_horario_duracion_horas($horario);
         $todos_adolescentes[] = array('subId' => intval($sub['id'] ?? 0), 'dia' => blokes_dia_a_pareja($sub['dia'] ?? ''), 'horario' => $horario, 'edad' => $edad, 'status' => $status, 'duracionHoras' => $duracion);
-        if ($duracion !== 1.0) continue; // solo la franja de 1h, nunca la de 1h30
+        // 26/11 (cowork en vivo, diagnóstico con 23 encontrados y 0 en data): la causa real era
+        // blokes_horario_duracion_horas() — ($fin-$ini)/60 da un INT cuando sale exacto (60/60=1)
+        // y en PHP int(1) !== float(1.0), así que esto descartaba TODAS las franjas de 1h de
+        // verdad. Arreglado en la propia función (ahora divide entre 60.0); se deja aquí además
+        // una comparación con margen, nunca estricta, por si el horario viene con algún segundo
+        // de redondeo.
+        if ($duracion === null || abs($duracion - 1.0) > 0.01) continue; // solo la franja de 1h, nunca la de 1h30
         $id = intval($sub['id'] ?? 0);
         if (!$id) continue;
         $sub_obj = wcs_get_subscription($id);
         if (!$sub_obj) continue;
         $total = floatval($sub_obj->get_total());
+        $dia_pareja = blokes_dia_a_pareja($sub['dia'] ?? '');
+        $es_2dias = strpos($dia_pareja, '-') !== false;
+        // 26/11 (cowork, Samuel González/Matilde Sabido/Gael Toledo: trimestrales de 157 € que
+        // esto comparaba contra la tarifa MENSUAL de 1h, 47/57, sin mirar nunca el periodo de
+        // cobro — 157 es justo lo que toca de trimestral, no un error). Con el ciclo trimestral
+        // (billing_period 'month', interval >= 3) se compara contra el plano de Ramiro
+        // (BLOKES_TARIFA_ADOL_TRIM_*, no distingue 1h/1h30); mensual sigue igual que siempre.
+        $periodo_fact = $sub_obj->get_billing_period();
+        $intervalo_fact = max(1, intval($sub_obj->get_billing_interval()));
+        $es_trimestral = $periodo_fact === 'month' && $intervalo_fact >= 3 && $intervalo_fact < 12;
+        $esperado = $es_trimestral
+            ? ($es_2dias ? BLOKES_TARIFA_ADOL_TRIM_2D : BLOKES_TARIFA_ADOL_TRIM_1D)
+            : ($es_2dias ? BLOKES_TARIFA_ADOL_1H_2D : BLOKES_TARIFA_ADOL_1H_1D);
         $out[] = array(
             'subId'        => $id,
             'alumno'       => trim($sub_obj->get_billing_first_name() . ' ' . $sub_obj->get_billing_last_name()),
-            'dia'          => blokes_dia_a_pareja($sub['dia'] ?? ''),
+            'dia'          => $dia_pareja,
+            'dias'         => $es_2dias ? 2 : 1,
             'horario'      => $horario,
             'status'       => $status,
+            'ciclo'        => $es_trimestral ? 'trimestral' : 'mensual',
             'precioActual' => $total,
-            // Correcto de 1h: 47 € (1 día) / 57 € (2 días). Está cobrando la de 1h30: 55 € / 65 €.
-            'pagaDeMas'    => ($total >= 54.5), // 55 € o 65 € — con margen de redondeo
+            'precioEsperado' => $esperado,
+            // Margen de 2 € de redondeo, mismo criterio que blokes_tarifa_comparar().
+            'pagaDeMas'    => ($total - $esperado) > 2,
+            'noCoincide'   => abs($total - $esperado) > 2,
         );
     }
-    usort($out, function($a, $b) { return $b['pagaDeMas'] <=> $a['pagaDeMas']; });
+    usort($out, function($a, $b) { return $b['noCoincide'] <=> $a['noCoincide']; });
     return rest_ensure_response(array('success' => true, 'data' => $out, 'diagnostico' => array(
         'totalAdolescentesEncontrados' => count($todos_adolescentes),
         'detalle' => $todos_adolescentes,
@@ -14699,7 +17942,11 @@ function superadmin_gestion_buscar_alumno($request) {
  * misma excepción de precio) o un enlace de pago con tarjeta pendiente de que el cliente pague.
  */
 function superadmin_gestion_alta_cliente($request) {
-    if (!function_exists('wcs_create_subscription') || !class_exists('RocoMadrid_Step_Form') || !class_exists('RocoMadrid_SF_Pricing')) {
+    // 9/12 (Ramiro, "crear un usuario nuevo sin producto de suscripción asociado"): 'sin_clases'
+    // no necesita ninguna de estas clases (no crea pedido ni suscripción), así que no debe
+    // bloquearse por ellas — mismo valor que se vuelve a leer con sanitize_key más abajo.
+    $tipo_temprano = sanitize_key((string) $request->get_param('tipo'));
+    if ($tipo_temprano !== 'sin_clases' && (!function_exists('wcs_create_subscription') || !class_exists('RocoMadrid_Step_Form') || !class_exists('RocoMadrid_SF_Pricing'))) {
         return new WP_Error('class_not_found', 'WooCommerce Subscriptions o RocoMadrid Step Form no disponibles.', array('status' => 503));
     }
     $nombre        = sanitize_text_field((string) $request->get_param('nombre'));
@@ -14707,7 +17954,7 @@ function superadmin_gestion_alta_cliente($request) {
     $email         = sanitize_email((string) $request->get_param('email'));
     $telefono_in   = sanitize_text_field((string) $request->get_param('telefono'));
     $telefono      = blokes_externos_normaliza_telefono($telefono_in) ?: $telefono_in;
-    $tipo          = sanitize_key((string) $request->get_param('tipo')); // 'clase' | 'abono'
+    $tipo          = sanitize_key((string) $request->get_param('tipo')); // 'clase' | 'abono' | 'sin_clases'
     $dia_in        = sanitize_text_field((string) $request->get_param('dia'));
     $horario_in    = sanitize_text_field((string) $request->get_param('horario'));
     $edad_in       = sanitize_text_field((string) $request->get_param('edad'));
@@ -14732,24 +17979,44 @@ function superadmin_gestion_alta_cliente($request) {
     // un commit anterior — esta vez en commit aparte, siempre pasa primero por $simular (abajo),
     // que es lo único que revela subsEnEsperaMismaClase para que el frontend pueda ofrecerlo.
     $reactivar_sub_id = intval($request->get_param('reactivarSubId'));
+    // 27/11 (Ramiro, caso Martina de Vicente Lucas): dos modos nuevos de "Añadir alumno".
+    // alumnoEsHijo = quien asiste (nombre/apellidos de arriba) y quien paga son personas
+    // distintas — la suscripción va en la cuenta de usarClienteId (el tutor), el nombre del
+    // alumno queda en el pedido/suscripción (nunca en la cuenta del tutor, ver más abajo) y el
+    // tutor se anota con _rm_tutor_nombre/_rm_tutor_telefono, igual que hace crear_nino en la
+    // pestaña Niños — así Grupos pinta "Martina · 👪 Álvaro de Vicente".
+    // exento = invitado/socio sin cobro: ni pedido completado ni factura — mismo _rm_exento que
+    // ya existe en Grupos, puesto desde el alta en vez de después a mano.
+    $alumno_es_hijo = (bool) $request->get_param('alumnoEsHijo');
+    $exento         = (bool) $request->get_param('exento');
+    $exento_motivo  = sanitize_text_field((string) $request->get_param('exentoMotivo'));
 
     if (!$nombre || (!$email && !$telefono)) {
         return new WP_Error('bad_request', 'Falta el nombre y al menos email o teléfono.', array('status' => 400));
     }
-    if (!in_array($tipo, array('clase', 'abono'), true)) {
-        return new WP_Error('bad_request', 'tipo debe ser "clase" o "abono".', array('status' => 400));
+    if (!in_array($tipo, array('clase', 'abono', 'sin_clases'), true)) {
+        return new WP_Error('bad_request', 'tipo debe ser "clase", "abono" o "sin_clases".', array('status' => 400));
     }
-    if ($primer_pago === 'ya_pagado' && (!$metodo || $importe_pago <= 0)) {
-        return new WP_Error('bad_request', 'Falta el método o el importe del primer pago.', array('status' => 400));
-    }
-    if ($primer_pago === 'ya_pagado' && !in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum'), true)) {
-        return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum o wellhub.', array('status' => 400));
-    }
-    if (!in_array($primer_pago, array('ya_pagado', 'enlace_pago'), true)) {
-        return new WP_Error('bad_request', 'primerPago debe ser "ya_pagado" o "enlace_pago".', array('status' => 400));
-    }
-    if ($ajustar_precio !== '' && $motivo_excepcion === '') {
-        return new WP_Error('falta_motivo', 'El motivo de la excepción de precio es obligatorio.', array('status' => 400));
+    // 'sin_clases': cuenta sin ninguna suscripción asociada — no hay nada que cobrar ni exento
+    // que marcar, así que ninguna de estas validaciones de pago/producto aplica.
+    if ($tipo !== 'sin_clases') {
+        if ($exento && $exento_motivo === '') {
+            return new WP_Error('falta_motivo', 'Falta el motivo de la exención (p. ej. "Invitada – hija de socio").', array('status' => 400));
+        }
+        if (!$exento) {
+            if ($primer_pago === 'ya_pagado' && (!$metodo || $importe_pago <= 0)) {
+                return new WP_Error('bad_request', 'Falta el método o el importe del primer pago.', array('status' => 400));
+            }
+            if ($primer_pago === 'ya_pagado' && !in_array($metodo, array('transferencia', 'tarjeta', 'efectivo', 'wellhub', 'bizum'), true)) {
+                return new WP_Error('bad_request', 'Método no reconocido. Usa transferencia, tarjeta, efectivo, bizum o wellhub.', array('status' => 400));
+            }
+            if (!in_array($primer_pago, array('ya_pagado', 'enlace_pago'), true)) {
+                return new WP_Error('bad_request', 'primerPago debe ser "ya_pagado" o "enlace_pago".', array('status' => 400));
+            }
+        }
+        if ($ajustar_precio !== '' && $motivo_excepcion === '') {
+            return new WP_Error('falta_motivo', 'El motivo de la excepción de precio es obligatorio.', array('status' => 400));
+        }
     }
 
     // --- Variación/producto y precio de catálogo ---
@@ -14774,7 +18041,7 @@ function superadmin_gestion_alta_cliente($request) {
         ));
         $plan_key = ($plan === 'annual') ? 'annual' : (($plan === 'quarterly') ? 'quarterly' : 'monthly');
         $precio_catalogo = floatval($planes[$plan_key]['price'] ?? $planes['monthly']['price']);
-    } else {
+    } elseif ($tipo === 'abono') {
         $abono_ids = array(5114, 5115, 7753, 7754, 7755, 7756);
         if (!in_array($producto_abono_id, $abono_ids, true)) {
             return new WP_Error('bad_request', 'productoAbonoId debe ser uno de los abonos existentes (5114, 5115, 7753-7756).', array('status' => 400));
@@ -14784,8 +18051,14 @@ function superadmin_gestion_alta_cliente($request) {
         $precio_catalogo = floatval($producto_item->get_regular_price());
         $billing_period   = get_post_meta($producto_abono_id, '_subscription_period', true) ?: 'month';
         $billing_interval = max(1, intval(get_post_meta($producto_abono_id, '_subscription_period_interval', true) ?: 1));
+    } else {
+        // 'sin_clases': sin producto ni precio — solo se crea/reutiliza la cuenta, más abajo.
+        $precio_catalogo = 0.0;
     }
-    $importe_final = ($primer_pago === 'ya_pagado' && $importe_pago > 0) ? $importe_pago : $precio_catalogo;
+    if ($alumno_es_hijo && $tipo === 'clase' && !in_array($edad_norm, array('Menores (6-12 años)', 'Adolescentes (12-18 años)'), true)) {
+        return new WP_Error('bad_request', 'alumnoEsHijo solo tiene sentido para una clase de Menores o Adolescentes.', array('status' => 400));
+    }
+    $importe_final = $exento ? 0.0 : (($primer_pago === 'ya_pagado' && $importe_pago > 0) ? $importe_pago : $precio_catalogo);
 
     // --- Posible duplicado: mismo email (de verdad, WordPress no permite repetirlo) o
     // teléfono/nombre parecido ya visto en Grupos/externos/usuarios (reutiliza el mismo
@@ -14812,12 +18085,18 @@ function superadmin_gestion_alta_cliente($request) {
     if ($uid_por_email && !$usar_cliente_id) $usar_cliente_id = intval($uid_por_email);
     $hay_duplicado_sin_resolver = $duplicado && !$usar_cliente_id && !$confirmar_nuevo;
 
+    if ($alumno_es_hijo && !$usar_cliente_id) {
+        return new WP_Error('falta_tutor', 'alumnoEsHijo necesita elegir antes la cuenta del tutor (usarClienteId) — busca o crea primero la cuenta del padre/madre, y añade al hijo/a sobre esa cuenta.', array('status' => 400));
+    }
+
     // Ramiro, 15/11 08:35: aparte de si es la MISMA PERSONA (arriba), si esa persona YA tiene
     // una suscripción activa/en espera/pendiente, hay que preguntar antes de crearle otra más
     // — nunca automático, ni aunque ya se haya resuelto quién es.
     $confirmar_duplicado_sub = (bool) $request->get_param('confirmarDuplicado');
     $clase_objetivo_dup = ($tipo === 'clase' && $dia_norm) ? array('dia' => blokes_dia_a_pareja($dia_norm), 'horario' => $horario_norm, 'edad' => $edad_norm ?: 'Adultos') : null;
-    $subs_en_vigor = $usar_cliente_id ? blokes_subs_en_vigor_de_persona($usar_cliente_id, null, $clase_objetivo_dup) : array();
+    // 'sin_clases' no crea ninguna suscripción — no tiene sentido avisar de "ya tiene otra
+    // suscripción en vigor" para algo que no se va a crear.
+    $subs_en_vigor = ($tipo !== 'sin_clases' && $usar_cliente_id) ? blokes_subs_en_vigor_de_persona($usar_cliente_id, null, $clase_objetivo_dup) : array();
     // 20/11: de las "en vigor" de esta misma clase, las "on-hold" son candidatas claras a
     // reactivar en vez de crear otra — las "active"/"pending" no (esas sí son confirmarDuplicado
     // de verdad: dos suscripciones cobrando a la vez, no una vieja parada esperando).
@@ -14832,6 +18111,14 @@ function superadmin_gestion_alta_cliente($request) {
             'precioCatalogo' => $precio_catalogo, 'importeFinal' => $importe_final,
             'billingPeriod' => $billing_period, 'billingInterval' => $billing_interval, 'fechaInicio' => $fecha_inicio,
             'primerPago' => $primer_pago, 'usaClienteExistente' => $usar_cliente_id ?: null,
+            'alumnoEsHijo' => $alumno_es_hijo,
+            'tutor' => $alumno_es_hijo && $usar_cliente_id ? (function() use ($usar_cliente_id) {
+                $tu = get_user_by('id', $usar_cliente_id);
+                if (!$tu) return null;
+                $tn = trim(get_user_meta($usar_cliente_id, 'billing_first_name', true) . ' ' . get_user_meta($usar_cliente_id, 'billing_last_name', true));
+                return array('nombre' => $tn !== '' ? $tn : $tu->display_name, 'telefono' => (string) get_user_meta($usar_cliente_id, 'billing_phone', true));
+            })() : null,
+            'exento' => $exento, 'exentoMotivo' => $exento ? $exento_motivo : null,
             'posibleDuplicado' => $hay_duplicado_sin_resolver ? $duplicado : null,
             'posibleDuplicadoSub' => !empty($subs_en_vigor) ? $subs_en_vigor : null,
             'subsEnEsperaMismaClase' => !empty($subs_en_espera_misma_clase) ? $subs_en_espera_misma_clase : null,
@@ -14839,8 +18126,10 @@ function superadmin_gestion_alta_cliente($request) {
                 ? 'Ya hay alguien con ese teléfono/nombre parecido — elige "usar este cliente" o confirma que es una persona distinta antes de crear de verdad.'
                 : (!empty($subs_en_espera_misma_clase)
                     ? 'Esta persona ya tiene una suscripción en espera de esta misma clase — mejor reactivarla (reactivarSubId) que crear otra.'
-                    : ($uid_por_email ? 'Ya existe un usuario de WordPress con ese email — se usará esa cuenta (no se crea una nueva).'
-                        : 'Simulación: no se ha creado nada todavía.')),
+                    : ($exento ? 'Invitado/a-exento: no se cobrará nada ni se emitirá factura — el pedido se deja sin completar a propósito, nunca llega a "completado".'
+                        : ($tipo === 'sin_clases' ? 'Sin clases: se creará (o reutilizará) la cuenta, sin ninguna suscripción ni cobro asociado.'
+                            : ($uid_por_email ? 'Ya existe un usuario de WordPress con ese email — se usará esa cuenta (no se crea una nueva).'
+                                : 'Simulación: no se ha creado nada todavía.')))),
         )));
     }
 
@@ -14883,39 +18172,87 @@ function superadmin_gestion_alta_cliente($request) {
     }
 
     // --- Cliente: reutilizar o crear ---
-    $resultado_crear_usuario = function() use ($usar_cliente_id, $email, $nombre, $apellidos) {
+    // 27/11 (Ramiro, caso Martina): si hace falta crear cuenta nueva sin email (niños casi nunca
+    // tienen), ya no se corta con falta_email — se genera uno interno a partir del teléfono
+    // (telefono@rocomadrid.com, con sufijo si ya existe) para que WordPress tenga un email único
+    // que guardar, nunca pensado para recibir correo real.
+    $resultado_crear_usuario = function() use ($usar_cliente_id, $email, $nombre, $apellidos, $telefono) {
         if ($usar_cliente_id) {
             $u = get_user_by('id', $usar_cliente_id);
             return $u ? $u->ID : new WP_Error('cliente_no_encontrado', 'El cliente indicado no existe.', array('status' => 404));
         }
-        if (!$email) return new WP_Error('falta_email', 'Para crear un cliente nuevo hace falta un email.', array('status' => 400));
-        $uid = wc_create_new_customer($email, '', '', array('first_name' => $nombre, 'last_name' => $apellidos));
+        $email_real = $email;
+        if (!$email_real) {
+            if (!$telefono) return new WP_Error('falta_email', 'Para crear un cliente nuevo hace falta un email o un teléfono (para generar uno interno).', array('status' => 400));
+            $tel_limpio = preg_replace('/\D/', '', $telefono);
+            $email_real = $tel_limpio . '@rocomadrid.com';
+            $intento = 2;
+            while (email_exists($email_real)) { $email_real = $tel_limpio . '+' . $intento . '@rocomadrid.com'; $intento++; }
+        }
+        $uid = wc_create_new_customer($email_real, '', '', array('first_name' => $nombre, 'last_name' => $apellidos));
         return $uid;
     };
     $customer_id = $enviar_acceso ? $resultado_crear_usuario() : blokes_gestion_sin_emails($resultado_crear_usuario);
     if (is_wp_error($customer_id)) return $customer_id;
 
-    update_user_meta($customer_id, 'billing_first_name', $nombre);
-    update_user_meta($customer_id, 'billing_last_name', $apellidos);
-    if ($telefono) update_user_meta($customer_id, 'billing_phone', $telefono);
-    if ($email) update_user_meta($customer_id, 'billing_email', $email);
+    // 27/11 (Ramiro, caso Martina — URGENTE): con usarClienteId esto es SIEMPRE una cuenta que ya
+    // existe (normalmente la del tutor que paga, no necesariamente la del alumno) — nunca hay que
+    // tocar los datos de esa cuenta. Antes se pisaba billing_first_name/last_name del cliente
+    // reutilizado con el nombre de quien se está añadiendo ahora, y si eran personas distintas
+    // (el padre pagando por su hija) la cuenta del padre se quedaba renombrada con el nombre de
+    // la hija. El nombre/teléfono/email de este alta siguen yendo igual al pedido y a la
+    // suscripción (más abajo, $billing) — eso es lo que de verdad decide qué "alumno" se ve en
+    // Grupos — así que no hace falta tocar nunca la cuenta para que el alumno salga bien.
+    if (!$usar_cliente_id) {
+        update_user_meta($customer_id, 'billing_first_name', $nombre);
+        update_user_meta($customer_id, 'billing_last_name', $apellidos);
+        if ($telefono) update_user_meta($customer_id, 'billing_phone', $telefono);
+        if ($email) update_user_meta($customer_id, 'billing_email', $email);
+    }
+
+    // 'sin_clases': la cuenta ya está creada/reutilizada arriba — sin producto, sin pedido, sin
+    // suscripción, nada que cobrar. Se corta aquí, antes de todo lo que monta pedido+suscripción.
+    if ($tipo === 'sin_clases') {
+        $despues_sin_clases = array('customerId' => $customer_id, 'usoClienteExistente' => (bool) $usar_cliente_id);
+        blokes_gestion_log(0, 'alta_cliente_sin_clases', null, $despues_sin_clases, array(
+            'nombre' => trim($nombre . ' ' . $apellidos), 'email' => $email, 'telefono' => $telefono,
+        ));
+        return rest_ensure_response(array('success' => true, 'data' => $despues_sin_clases));
+    }
 
     $billing = array(
         'first_name' => $nombre, 'last_name' => $apellidos, 'email' => $email ?: get_userdata($customer_id)->user_email,
         'phone' => $telefono, 'country' => 'ES',
     );
 
+    // alumnoEsHijo: el tutor es la cuenta reutilizada (usarClienteId) — su nombre/teléfono se
+    // leen de ahí (nunca de un campo nuevo que haya que volver a escribir a mano) y se guardan en
+    // la suscripción como _rm_tutor_nombre/_rm_tutor_telefono, igual que crear_nino en Niños.
+    $tutor_nombre_hijo = ''; $tutor_telefono_hijo = '';
+    if ($alumno_es_hijo) {
+        $tutor_user = get_user_by('id', $customer_id);
+        if ($tutor_user) {
+            $tn = trim(get_user_meta($customer_id, 'billing_first_name', true) . ' ' . get_user_meta($customer_id, 'billing_last_name', true));
+            $tutor_nombre_hijo = $tn !== '' ? $tn : $tutor_user->display_name;
+        }
+        $tutor_telefono_hijo = $telefono ?: (string) get_user_meta($customer_id, 'billing_phone', true);
+    }
+
     $crear_todo = function() use (
         $customer_id, $billing, $producto_item, $tipo, $dia_norm, $horario_norm, $edad_norm,
         $billing_period, $billing_interval, $precio_catalogo, $importe_final, $fecha_inicio,
-        $primer_pago, $metodo, $fecha_pago, $ajustar_precio, $motivo_excepcion
+        $primer_pago, $metodo, $fecha_pago, $ajustar_precio, $motivo_excepcion,
+        $alumno_es_hijo, $tutor_nombre_hijo, $tutor_telefono_hijo, $exento, $exento_motivo
     ) {
-        $gateways = WC()->payment_gateways()->payment_gateways();
-        $bacs_title = isset($gateways['bacs']) ? $gateways['bacs']->get_title() : 'Transferencia bancaria';
-
+        // 26/11 (cowork, caso Jimena Romero-Toro #7955: la sub quedó con método "Transferencia
+        // bancaria" aunque pagó por Bizum) — esto forzaba 'bacs' a ciegas en cuanto "ya_pagado"
+        // era true, sin mirar nunca el $metodo real; el título se corregía más abajo solo en el
+        // PEDIDO, nunca en la suscripción. Igual que marcar-cobrado (que nunca llama a
+        // set_payment_method con un gateway falso para un cobro manual), aquí no se fuerza nada
+        // todavía — el título correcto se pone una sola vez más abajo, en el pedido Y la
+        // suscripción, con el método real.
         $order = wc_create_order(array('customer_id' => $customer_id, 'created_via' => 'admin_assign'));
         if (is_wp_error($order)) return $order;
-        if ($primer_pago === 'ya_pagado') { $order->set_payment_method('bacs'); $order->set_payment_method_title($bacs_title); }
         $item_pedido_id = $order->add_product($producto_item, 1, array('subtotal' => $precio_catalogo, 'total' => $precio_catalogo));
         if ($tipo === 'clase') {
             $clave_dia = (strpos($dia_norm, '-') !== false) ? 'pa_dias' : 'pa_dia-suelto';
@@ -14937,7 +18274,6 @@ function superadmin_gestion_alta_cliente($request) {
             'customer_id' => $customer_id, 'created_via' => 'admin_assign',
         ));
         if (is_wp_error($subscription)) { $order->delete(true); return $subscription; }
-        if ($primer_pago === 'ya_pagado') { $subscription->set_payment_method('bacs'); $subscription->set_payment_method_title($bacs_title); }
         $item_sub = $subscription->add_product($producto_item, 1, array('subtotal' => $precio_catalogo, 'total' => $precio_catalogo));
         if ($tipo === 'clase') {
             $clave_dia = strpos($dia_norm, '-') !== false ? 'pa_dias' : 'pa_dia-suelto';
@@ -14952,23 +18288,56 @@ function superadmin_gestion_alta_cliente($request) {
         $subscription->set_address($billing, 'billing');
 
         $start_date = $fecha_inicio . ' 00:00:00';
+        // 26/11 (cowork, caso Jimena Romero-Toro #7955: fechaInicio 2026-12-01 porque ya pagó
+        // diciembre, pero el próximo pago salió el 03/12 — un mes antes de lo que toca): con
+        // fechaInicio EXPLÍCITO (distinto de hoy) este periodo ya está pagado, así que el
+        // próximo pago es sencillamente un ciclo después de fechaInicio — calcularlo con
+        // WC_Subscriptions_Synchroniser (que busca el día de sincronización más próximo a HOY,
+        // no a fechaInicio) no tiene sentido aquí. Con fechaInicio = hoy (el alta normal, de
+        // toda la vida) se deja exactamente como estaba, para no tocar el día de sincronización
+        // habitual (el 3) de las altas del día.
         $next_payment = null;
-        if (class_exists('WC_Subscriptions_Synchroniser')) {
+        $fecha_inicio_explicita = $fecha_inicio !== current_time('Y-m-d');
+        if (!$fecha_inicio_explicita && class_exists('WC_Subscriptions_Synchroniser')) {
             $first_payment_ts = WC_Subscriptions_Synchroniser::calculate_first_payment_date($producto_item, 'timestamp');
             if ($first_payment_ts > 0) $next_payment = gmdate('Y-m-d H:i:s', $first_payment_ts);
         }
         if (!$next_payment) {
             $next_payment = ($billing_period === 'year')
-                ? gmdate('Y-m-d H:i:s', strtotime('+1 year'))
-                : gmdate('Y-m-d H:i:s', strtotime('+' . $billing_interval . ' month'));
+                ? gmdate('Y-m-d H:i:s', strtotime($start_date . ' +1 year'))
+                : gmdate('Y-m-d H:i:s', strtotime($start_date . ' +' . $billing_interval . ' month'));
         }
         try { $subscription->update_dates(array('start' => $start_date, 'next_payment' => $next_payment)); } catch (Exception $e) {}
         $subscription->calculate_totals();
         $subscription->save();
 
+        // 27/11 (Ramiro, caso Martina): tutor (alumnoEsHijo) y exento/invitado se anotan en la
+        // suscripción, nunca en el pedido ni en ninguna cuenta de usuario.
+        if ($alumno_es_hijo) {
+            if ($tutor_nombre_hijo !== '')   update_post_meta($subscription->get_id(), '_rm_tutor_nombre', $tutor_nombre_hijo);
+            if ($tutor_telefono_hijo !== '') update_post_meta($subscription->get_id(), '_rm_tutor_telefono', $tutor_telefono_hijo);
+        }
+        if ($exento) {
+            update_post_meta($subscription->get_id(), '_rm_exento', '1');
+            update_post_meta($subscription->get_id(), '_rm_exento_motivo', $exento_motivo);
+        }
+
         $importe_distinto = abs($importe_final - $precio_catalogo) > 0.009;
         $pago_url = null;
-        if ($primer_pago === 'enlace_pago') {
+        if ($exento) {
+            // Invitado/a-exento: precio a 0 en pedido Y suscripción, y el pedido se deja en
+            // "processing" A PROPÓSITO (nunca "completed") — en este plugin, según lo ya
+            // confirmado con blokes_auto_factura_*, FactuPress/Verifactu solo emite factura real
+            // al llegar un pedido a "completed"; dejarlo en "processing" es la única forma, sin
+            // tocar el plugin de FactuPress, de garantizar que esta invitación no genera factura.
+            // La suscripción se activa directamente (igual que "Reanudar"), no depende del
+            // estado del pedido.
+            blokes_gestion_ajustar_precio_linea($order, 0);
+            blokes_gestion_ajustar_precio_linea($subscription, 0);
+            $order->add_order_note('ExcelMuerte: invitado/a-exento, sin cobro. Motivo: ' . $exento_motivo);
+            $order->update_status('processing', 'ExcelMuerte: invitado/a-exento — pedido dejado sin completar a propósito (sin factura).');
+            $subscription->update_status('active', 'ExcelMuerte: invitado/a-exento — activada directamente, sin cobro.');
+        } elseif ($primer_pago === 'enlace_pago') {
             $pago_url = $order->get_checkout_payment_url();
         } else {
             if ($importe_distinto && in_array($ajustar_precio, array('solo_este_mes', 'desde_ahora'), true)) {
@@ -14984,6 +18353,8 @@ function superadmin_gestion_alta_cliente($request) {
             }
             $metodo_label = blokes_gestion_metodo_label($metodo);
             $order->set_payment_method_title($metodo_label);
+            $subscription->set_payment_method_title($metodo_label);
+            $subscription->save();
             $fecha_pago_ts = $fecha_pago ? strtotime($fecha_pago . ' 12:00:00') : time();
             $order->add_order_note(sprintf('ExcelMuerte: cobrado %s € (%s) el %s — primer pago del alta.', number_format($importe_final, 2, ',', '.'), $metodo_label, date_i18n('d/m/Y', $fecha_pago_ts)));
             $order->save();
@@ -15001,7 +18372,7 @@ function superadmin_gestion_alta_cliente($request) {
     $r = blokes_gestion_sin_emails($crear_todo);
     if (is_wp_error($r)) return $r;
 
-    if ($primer_pago === 'ya_pagado') {
+    if ($primer_pago === 'ya_pagado' && !$exento) {
         $periodo_alta = date('Y-m', strtotime($fecha_pago ?: $fecha_inicio));
         $dh = ($tipo === 'clase') ? array('dia' => $dia_norm, 'horario' => $horario_norm) : blokes_sync_grupos_dia_horario_de_sub($r['subscription']->get_id());
         blokes_sync_grupos_escribir_cobro(
@@ -15022,6 +18393,8 @@ function superadmin_gestion_alta_cliente($request) {
         'subId' => $r['subscription']->get_id(), 'orderId' => $r['order']->get_id(), 'customerId' => $customer_id,
         'tipo' => $tipo, 'dia' => $dia_norm ?: null, 'horario' => $horario_norm ?: null, 'edad' => $edad_norm ?: null,
         'precio' => $importe_final, 'primerPago' => $primer_pago, 'pagoUrl' => $r['pagoUrl'],
+        'alumnoEsHijo' => $alumno_es_hijo, 'tutorNombre' => $alumno_es_hijo ? $tutor_nombre_hijo : null,
+        'exento' => $exento, 'exentoMotivo' => $exento ? $exento_motivo : null,
     );
     blokes_gestion_log($r['subscription']->get_id(), 'alta_cliente', null, $despues);
 
@@ -17323,9 +20696,55 @@ add_action('rest_api_init', function() {
         'callback'            => 'payroll_save_config',
         'permission_callback' => $socio_perm,
     ));
+    register_rest_route('superadmin/v1', '/payroll-cash-plan', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_save_cash_plan',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-extras-via', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_save_extras_via',
+        'permission_callback' => $socio_perm,
+    ));
+    // 30/11: movimientos del banco ya subidos en Tesorería, para apuntar desde ahí los pagos de Nóminas
+    register_rest_route('superadmin/v1', '/payroll-bank', array(
+        'methods'             => 'GET',
+        'callback'            => 'payroll_bank_get',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-bank-done', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_bank_done_save',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-gestoria', array(
+        'methods'             => 'PUT',
+        'callback'            => 'payroll_save_gestoria',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/payroll-payments/import', array(
         'methods'             => 'POST',
         'callback'            => 'payroll_import_payments',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-reminders', array(
+        'methods'             => 'POST',
+        'callback'            => 'payroll_add_reminder',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-reminders/(?P<id>[a-z0-9-]+)', array(
+        'methods'             => 'DELETE',
+        'callback'            => 'payroll_delete_reminder',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-adjustments', array(
+        'methods'             => 'POST',
+        'callback'            => 'payroll_add_adjustment',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/payroll-adjustments/(?P<id>[a-z0-9-]+)', array(
+        'methods'             => array('PUT', 'DELETE'),
+        'callback'            => 'payroll_change_adjustment',
         'permission_callback' => $socio_perm,
     ));
     register_rest_route('superadmin/v1', '/payroll-partials', array(
@@ -17610,6 +21029,8 @@ function overtime_present($entry, $rates = null) {
         $out['rate_custom'] = isset($entry['rate_override']) && $entry['rate_override'] !== null;
         $out['amount']  = $rate !== null ? round($rate * $entry['hours'], 2) : null;
         $out['paid_at'] = $entry['paid_at'] ?? null;
+        // 30/11: por dónde se paga esta línea ('' = como el resto de lo suyo; transferencia/efectivo = aparte)
+        $out['via']     = $entry['via'] ?? '';
     }
     return $out;
 }
@@ -17876,6 +21297,17 @@ function payroll_edit_overtime($request) {
             if ($entries[$i]['status'] === 'pagado') $entries[$i]['paid_rate'] = $r;
         }
     }
+    // 30/11: desde Nóminas también el motivo y por dónde se paga la línea
+    if (array_key_exists('reason', $body)) {
+        $reason = trim(sanitize_textarea_field($body['reason']));
+        if ($reason === '') return new WP_Error('invalid_reason', 'Indica el motivo', array('status' => 400));
+        $entries[$i]['reason'] = mb_substr($reason, 0, 500);
+    }
+    if (array_key_exists('via', $body)) {
+        $via = (string) $body['via'];
+        if (in_array($via, array('transferencia', 'efectivo'), true)) $entries[$i]['via'] = $via;
+        else unset($entries[$i]['via']);
+    }
     $entries[$i]['updated_at'] = (new DateTime())->format('c');
     overtime_save_entries($entries);
     return rest_ensure_response(array('success' => true, 'entry' => overtime_present($entries[$i], overtime_get_rates())));
@@ -17977,7 +21409,16 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
     $pay_modes     = payroll_get_pay_modes();
     $weekly_hours  = payroll_get_weekly_hours();
     $contract_hrs  = payroll_get_contract_hours();
+    $adjustments   = payroll_get_adjustments()[$month] ?? array();
     foreach ($ordered as $p) {
+        // Ajustes del mes (02/12): los descuentos bajan lo que falta de su pago normal; lo que se
+        // suma va aparte y se marca pagado por su cuenta.
+        $my_adj = array_values(array_filter($adjustments, function($x) use ($p) { return $x['person'] === $p['id']; }));
+        $adj_neg = 0.0; $adj_pos = 0.0; $adj_out = 0.0;
+        foreach ($my_adj as $x) {
+            if ($x['amount'] < 0) $adj_neg += $x['amount'];
+            else { $adj_pos += $x['amount']; if (empty($x['paid'])) $adj_out += $x['amount']; }
+        }
         $has_hours = isset($by[$p['id']]);
         $p_base    = (overtime_has_base($p['type']) && $p['active']) ? ($base[$p['id']] ?? null) : null;
         // Forma de cobro (25/11): «por horas» calcula el importe; «nómina» suma sola las horas que
@@ -17997,7 +21438,7 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
         }
         // Profesores activos siempre; voluntarios si tienen base; externos e inactivos solo con horas ese mes.
         $always    = $p['active'] && ($p['type'] === 'profesor' || $p_base !== null);
-        if (!$has_hours && !$always) continue;
+        if (!$has_hours && !$always && !$my_adj) continue;
 
         $absent      = in_array($p['id'], $absent_ids, true);
         $base_nominal = $p_base;
@@ -18018,7 +21459,8 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             'contract_extra' => $contract_extra,
         ), $h);
         $row['extras'] = round($row['extras'], 2);
-        $row['total']  = round(($p_base ?? 0) + $row['extras'], 2);
+        $row['total']  = round(($p_base ?? 0) + $row['extras'] + $adj_neg, 2);
+        $row['adjustments'] = $my_adj;
 
         // Pago de la nómina (remesa o manual). Pendiente = base + extras aún no pagadas − lo pagado
         // en banco (un pago de remesa que supera la base también reduce lo que falta de extras).
@@ -18040,14 +21482,14 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             // paga la nómina + las extras; el efectivo es solo lo que falta hasta el total pactado.
             // Con remesa, la parte de nómina es lo pagado por el banco menos las extras del mes.
             $bank_ref  = ($pay && $pay['amount'] !== null) ? max(0, $pay['amount'] - $row['extras']) : $base_due;
-            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref);
+            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref + $adj_neg);
             $cash_paid = $cash_payments[$p['id']] ?? null;
             $row['cash_total']     = $cash_total;
             $row['cash_due']       = round($cash_base, 2);
             $row['cash_estimated'] = !($pay && $pay['amount'] !== null);
             $row['cash_paid']      = $cash_paid;
             $row['extras_in_bank'] = true;
-            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'], 2);
+            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'] + $adj_neg, 2);
             // nomina_outstanding = lo que falta por banco (nómina + extras); extras_outstanding = efectivo
             $nomina_out  = $pay ? 0 : $base_due + $row['pending_extras'];
             $extras_out  = $cash_paid ? 0 : max(0, $cash_base - $part_nomina - $part_extras);
@@ -18059,13 +21501,13 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             // El efectivo se calcula con lo que pagó realmente el banco (remesa) o, si aún no hay
             // remesa, con la base configurada (estimado). "Sin asistencia" = no se paga nada.
             $bank_ref  = ($pay && $pay['amount'] !== null) ? $pay['amount'] : $base_due;
-            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref);
+            $cash_base = $absent ? 0 : max(0, $cash_total - $bank_ref + $adj_neg);
             $cash_paid = $cash_payments[$p['id']] ?? null;
             $row['cash_total']     = $cash_total;
             $row['cash_due']       = round($cash_base + $row['extras'], 2);
             $row['cash_estimated'] = !($pay && $pay['amount'] !== null);
             $row['cash_paid']      = $cash_paid;
-            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'], 2);
+            $row['total']          = round(($absent ? 0 : max($cash_total, $bank_ref)) + $row['extras'] + $adj_neg, 2);
             // Los pagos parciales en efectivo descuentan del efectivo pendiente
             $nomina_out  = $pay ? 0 : $base_due;
             $extras_out  = $cash_paid ? 0 : max(0, $cash_base + $row['pending_extras'] - $part_nomina - $part_extras);
@@ -18077,14 +21519,20 @@ function payroll_compute_month($month, $people, $entries, $base, $rates, $absenc
             // Lo pagado por banco cubre primero la nómina; lo que exceda, las extras.
             // Los pagos parciales en efectivo descuentan de su concepto (nómina o extras).
             $bank_cover = !$pay ? 0 : ($pay['amount'] === null ? $base_due : $pay['amount']);
-            $nomina_out = max(0, $base_due - $bank_cover - $part_nomina);
-            $excess     = max(0, $bank_cover + $part_nomina - $base_due);
+            // El descuento del mes baja la nómina y, si no cabe en ella, las extras
+            $due_adj    = $base_due + $adj_neg;
+            $nomina_out = max(0, $due_adj - $bank_cover - $part_nomina);
+            $excess     = max(0, $bank_cover + $part_nomina - $due_adj);
             $extras_out = max(0, $row['pending_extras'] - $excess - $part_extras);
             // Diferencia entre lo pagado en banco y el total del mes (para detectar bases mal configuradas)
             $row['difference'] = ($pay && $pay['amount'] !== null) ? round($pay['amount'] - $row['total'], 2) : null;
         }
-        $outstanding = $nomina_out + $extras_out;
-        $any_nomina  = $pay || $part_nomina > 0;
+        $row['total'] = round($row['total'] + $adj_pos, 2);
+        $row['adjust_neg'] = round($adj_neg, 2);
+        $row['adjust_pos'] = round($adj_pos, 2);
+        $row['adjust_outstanding'] = round($adj_out, 2);
+        $outstanding = $nomina_out + $extras_out + $adj_out;
+        $any_nomina = $pay || $part_nomina > 0;
         $row['payment']            = $pay;
         $row['partials']           = $my_partials;
         $row['partial_nomina']     = round($part_nomina, 2);
@@ -18148,6 +21596,10 @@ function payroll_get($request) {
             'people'   => $people,
             'config'   => payroll_config_response($base, $rates),
             'personal' => (object) payroll_get_personal(),
+            'gestoria' => payroll_get_gestoria()[$month] ?? null,
+            'extras_via' => (object) (payroll_get_extras_via()[$month] ?? array()),
+            'cash_plan'  => (object) (payroll_get_cash_plan()[$month] ?? array()),
+            'reminders'  => payroll_get_reminders(),
         )
     ));
 }
@@ -18259,7 +21711,150 @@ function payroll_config_response($base, $rates) {
         'weekly_hours'   => (object) payroll_get_weekly_hours(),
         'pay_mode'       => (object) payroll_get_pay_modes(),
         'contract_hours' => (object) payroll_get_contract_hours(),
+        'pay_channel'    => (object) payroll_get_pay_channels(),
     );
+}
+
+// 27/11: quien cobra «por horas» o «fijo» puede cobrar en EFECTIVO en vez de por transferencia
+// (p. ej. Sunny). { id: 'efectivo' } — sin poner = transferencia. Solo cambia el informe.
+function payroll_get_pay_channels() {
+    $stored = get_option('blokes_payroll_pay_channel', array());
+    return is_array($stored) ? $stored : array();
+}
+
+// 27/11: lo que dice la gestoría que va a pagar a cada uno (líquido) en el mes, guardado desde
+// «Revisar nóminas de la gestoría» → «Añadir al informe». Solo nombre→importe (nada de NIF/IBAN).
+// { 'AAAA-MM': { amounts: { id: importe }, saved_at, saved_by } }
+// 30/11 (Álvaro): «el CSV que subo a Tesorería podría servir para automatizar los pagos de Nóminas».
+// Devuelve los cargos (importe < 0) de los movimientos ya guardados en Tesorería con fecha del mes
+// pedido o del siguiente (la remesa y los pagos de un mes suelen salir a primeros del siguiente),
+// y lo que ya se revisó desde Nóminas (blokes_payroll_bank_done: { clave: {action, month, person} }).
+// Solo lectura de los movimientos: Tesorería no cambia.
+function payroll_bank_get($request) {
+    $month = sanitize_text_field($request->get_param('month') ?? '');
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    $next   = (new DateTime($month . '-01'))->modify('+1 month')->format('Y-m');
+    $wanted = array($month, $next);
+    global $wpdb;
+    $items = array();
+    $loaded = array();
+    foreach (array_unique(array(substr($month, 0, 4), substr($next, 0, 4))) as $year) {
+        $like = $wpdb->esc_like('blokes_exp_' . $year . '_') . '%';
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s", $like), ARRAY_A);
+        foreach ($rows as $row) {
+            $saved = json_decode($row['option_value'], true);
+            if (!is_array($saved) || !in_array($saved['month'] ?? '', $wanted, true) || !is_array($saved['items'] ?? null)) continue;
+            $loaded[$saved['month']] = true;
+            foreach ($saved['items'] as $item) {
+                $imp = floatval($item['importe'] ?? 0);
+                if ($imp >= 0 || !empty($item['excluded'])) continue;
+                $items[] = array(
+                    'key'      => blokes_exp_item_key($item),
+                    'month'    => $saved['month'],
+                    'entity'   => $saved['entity'] ?? 'rocoteca',
+                    'fecha'    => $item['fecha'] ?? '',
+                    'concepto' => $item['concepto'] ?? '',
+                    'importe'  => round($imp, 2),
+                    'category' => $item['category'] ?? '',
+                );
+            }
+        }
+    }
+    $done = get_option('blokes_payroll_bank_done', array());
+    return rest_ensure_response(array(
+        'success' => true,
+        'items'   => $items,
+        'loaded'  => array_keys($loaded),
+        'done'    => (object) (is_array($done) ? $done : array()),
+    ));
+}
+// { key, action: 'aplicado'|'ignorado'|'' (quitar), month, person, note }
+function payroll_bank_done_save($request) {
+    $body   = $request->get_json_params();
+    $key    = mb_substr(sanitize_text_field($body['key'] ?? ''), 0, 300);
+    $action = (string) ($body['action'] ?? '');
+    if ($key === '') return new WP_Error('invalid_key', 'Falta el movimiento', array('status' => 400));
+    $all = get_option('blokes_payroll_bank_done', array());
+    if (!is_array($all)) $all = array();
+    if (in_array($action, array('aplicado', 'ignorado'), true)) {
+        $all[$key] = array(
+            'action' => $action,
+            'month'  => preg_match('/^\d{4}-\d{2}$/', $body['month'] ?? '') ? $body['month'] : '',
+            'person' => sanitize_title($body['person'] ?? ''),
+            'note'   => mb_substr(sanitize_text_field($body['note'] ?? ''), 0, 200),
+            'at'     => current_time('mysql'),
+        );
+    } else {
+        unset($all[$key]);
+    }
+    update_option('blokes_payroll_bank_done', $all, false);
+    return rest_ensure_response(array('success' => true, 'done' => (object) $all));
+}
+
+// 29/11: las horas extra de quien cobra por nómina pueden ir aparte un mes (la gestoría no las
+// mete): { 'AAAA-MM': { id: 'transferencia'|'efectivo' } }. Sin poner = en la nómina.
+function payroll_get_extras_via() {
+    $stored = get_option('blokes_payroll_extras_via', array());
+    return is_array($stored) ? $stored : array();
+}
+function payroll_save_extras_via($request) {
+    $body   = $request->get_json_params();
+    $month  = sanitize_text_field($body['month'] ?? '');
+    $person = sanitize_title($body['person'] ?? '');
+    $via    = (string) ($body['via'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    if (overtime_person_index(overtime_get_people(), $person) < 0) return new WP_Error('not_found', 'Persona no encontrada', array('status' => 404));
+    $all = payroll_get_extras_via();
+    if (in_array($via, array('transferencia', 'efectivo'), true)) $all[$month][$person] = $via;
+    else unset($all[$month][$person]);
+    if (empty($all[$month])) unset($all[$month]);
+    update_option('blokes_payroll_extras_via', $all, false);
+    return rest_ensure_response(array('success' => true, 'extras_via' => (object) ($all[$month] ?? array())));
+}
+
+// 30/11: de lo que falta por pagar a alguien un mes, cuánto se le va a dar en efectivo (el resto,
+// por su vía normal). P. ej. Ana: faltan 303 € → 100 en efectivo y 203 por transferencia.
+// { 'AAAA-MM': { id: importe } }. Solo planifica: no marca nada como pagado.
+function payroll_get_cash_plan() {
+    $stored = get_option('blokes_payroll_cash_plan', array());
+    return is_array($stored) ? $stored : array();
+}
+function payroll_save_cash_plan($request) {
+    $body   = $request->get_json_params();
+    $month  = sanitize_text_field($body['month'] ?? '');
+    $person = sanitize_title($body['person'] ?? '');
+    $amount = round(floatval($body['amount'] ?? 0), 2);
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    if (overtime_person_index(overtime_get_people(), $person) < 0) return new WP_Error('not_found', 'Persona no encontrada', array('status' => 404));
+    if ($amount < 0 || $amount > 100000) return new WP_Error('invalid_amount', 'Importe no válido', array('status' => 400));
+    $all = payroll_get_cash_plan();
+    if ($amount > 0) $all[$month][$person] = $amount;
+    else unset($all[$month][$person]);
+    if (empty($all[$month])) unset($all[$month]);
+    update_option('blokes_payroll_cash_plan', $all, false);
+    return rest_ensure_response(array('success' => true, 'cash_plan' => (object) ($all[$month] ?? array())));
+}
+
+function payroll_get_gestoria() {
+    $stored = get_option('blokes_payroll_gestoria', array());
+    return is_array($stored) ? $stored : array();
+}
+function payroll_save_gestoria($request) {
+    $body  = $request->get_json_params();
+    $month = sanitize_text_field($body['month'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    $people  = overtime_get_people();
+    $amounts = array();
+    foreach ((is_array($body['amounts'] ?? null) ? $body['amounts'] : array()) as $id => $v) {
+        $id = sanitize_title($id);
+        if (overtime_person_index($people, $id) < 0) continue;
+        $amounts[$id] = round((float) $v, 2);
+    }
+    $all = payroll_get_gestoria();
+    if ($amounts) $all[$month] = array('amounts' => $amounts, 'saved_at' => current_time('mysql'), 'saved_by' => activities_who());
+    else unset($all[$month]);
+    update_option('blokes_payroll_gestoria', $all, false);
+    return rest_ensure_response(array('success' => true, 'gestoria' => $all[$month] ?? null));
 }
 
 // ── Pago mixto banco + efectivo ──
@@ -18286,6 +21881,80 @@ function payroll_get_partials() {
     return is_array($stored) ? $stored : array();
 }
 
+// ── Ajustes del mes (02/12, Álvaro) ──
+// Dinero NETO que se suma o se resta a una persona un mes, con su motivo (p. ej. la mitad de un
+// curso, o regularizar lo pagado de más el mes anterior). { 'YYYY-MM': [ { id, person, amount
+// (con signo), note, via, paid, date, created_by } ] }
+function payroll_get_adjustments() {
+    $stored = get_option('blokes_payroll_adjustments', array());
+    return is_array($stored) ? $stored : array();
+}
+
+// ── «Que no se me olvide» (02/12, Álvaro) ──
+// Notas de socios fijas arriba de Nóminas, en todos los meses. No suman en ninguna cuenta ni salen
+// en los informes, y Gestión no las ve. [ { id, text, date, created_by } ]
+function payroll_get_reminders() {
+    $stored = get_option('blokes_payroll_reminders', array());
+    return is_array($stored) ? $stored : array();
+}
+
+function payroll_add_reminder($request) {
+    $body = $request->get_json_params();
+    $text = mb_substr(trim(sanitize_textarea_field($body['text'] ?? '')), 0, 500);
+    if ($text === '') return new WP_Error('invalid_text', 'Escribe el recordatorio', array('status' => 400));
+    $all = payroll_get_reminders();
+    $all[] = array('id' => wp_generate_uuid4(), 'text' => $text, 'date' => current_time('Y-m-d'), 'created_by' => wp_get_current_user()->user_email);
+    update_option('blokes_payroll_reminders', $all, false);
+    return rest_ensure_response(array('success' => true));
+}
+
+function payroll_delete_reminder($request) {
+    $id = sanitize_text_field($request['id']);
+    update_option('blokes_payroll_reminders', array_values(array_filter(payroll_get_reminders(), function($x) use ($id) { return $x['id'] !== $id; })), false);
+    return rest_ensure_response(array('success' => true));
+}
+
+function payroll_add_adjustment($request) {
+    $body   = $request->get_json_params();
+    $month  = sanitize_text_field($body['month'] ?? '');
+    $person = sanitize_title($body['person'] ?? '');
+    $amount = round(floatval($body['amount'] ?? 0), 2);
+    $note   = mb_substr(trim(sanitize_textarea_field($body['note'] ?? '')), 0, 300);
+    $via    = ($body['via'] ?? '') === 'efectivo' ? 'efectivo' : 'transferencia';
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
+    if (overtime_person_index(overtime_get_people(), $person) < 0) return new WP_Error('not_found', 'Persona no encontrada', array('status' => 404));
+    if (abs($amount) < 0.01 || abs($amount) > 20000) return new WP_Error('invalid_amount', 'Importe no válido', array('status' => 400));
+    if ($note === '') return new WP_Error('invalid_note', 'Indica el motivo del ajuste', array('status' => 400));
+    $all = payroll_get_adjustments();
+    $all[$month][] = array(
+        'id' => wp_generate_uuid4(), 'person' => $person, 'amount' => $amount, 'note' => $note, 'via' => $via,
+        'paid' => false, 'date' => current_time('Y-m-d'), 'created_by' => wp_get_current_user()->user_email,
+    );
+    update_option('blokes_payroll_adjustments', $all, false);
+    return rest_ensure_response(array('success' => true));
+}
+
+// PUT { month, paid }: marcar pagado o pendiente · DELETE ?month=: borrar
+function payroll_change_adjustment($request) {
+    $id    = sanitize_text_field($request['id']);
+    $body  = $request->get_json_params();
+    $month = sanitize_text_field($request->get_param('month') ?: ($body['month'] ?? ''));
+    $all   = payroll_get_adjustments();
+    foreach (($all[$month] ?? array()) as $i => $x) {
+        if ($x['id'] !== $id) continue;
+        if ($request->get_method() === 'DELETE') {
+            array_splice($all[$month], $i, 1);
+            if (!$all[$month]) unset($all[$month]);
+        } else {
+            $all[$month][$i]['paid']    = !empty($body['paid']);
+            $all[$month][$i]['paid_at'] = !empty($body['paid']) ? current_time('Y-m-d') : null;
+        }
+        update_option('blokes_payroll_adjustments', $all, false);
+        return rest_ensure_response(array('success' => true));
+    }
+    return new WP_Error('not_found', 'Ajuste no encontrado', array('status' => 404));
+}
+
 function payroll_add_partial($request) {
     $body    = $request->get_json_params();
     $month   = sanitize_text_field($body['month'] ?? '');
@@ -18294,6 +21963,8 @@ function payroll_add_partial($request) {
     $amount  = round(floatval($body['amount'] ?? 0), 2);
     $date    = sanitize_text_field($body['date'] ?? '');
     $note    = mb_substr(trim(sanitize_textarea_field($body['note'] ?? '')), 0, 300);   // justificación
+    // 27/11: forma de pago (antes siempre efectivo). Solo informa; no cambia las cuentas.
+    $method  = in_array($body['method'] ?? '', array('efectivo', 'bizum', 'transferencia'), true) ? $body['method'] : 'efectivo';
     if (!preg_match('/^\d{4}-\d{2}$/', $month)) {
         return new WP_Error('invalid_month', 'Formato de mes inválido', array('status' => 400));
     }
@@ -18315,7 +21986,7 @@ function payroll_add_partial($request) {
         'person'     => $person,
         'concept'    => $concept,
         'amount'     => $amount,
-        'method'     => 'efectivo',
+        'method'     => $method,
         'date'       => $date,
         'note'       => $note,
         'created_by' => wp_get_current_user()->user_email,
@@ -18438,6 +22109,16 @@ function payroll_save_config($request) {
         }
         update_option('blokes_payroll_pay_mode', $modes, false);
     }
+    if (isset($body['pay_channel']) && is_array($body['pay_channel'])) {
+        $ch = payroll_get_pay_channels();
+        foreach ($body['pay_channel'] as $id => $v) {
+            $id = sanitize_title($id);
+            if (overtime_person_index($people, $id) < 0) continue;
+            if ($v === 'efectivo') $ch[$id] = 'efectivo';
+            else unset($ch[$id]);
+        }
+        update_option('blokes_payroll_pay_channel', $ch, false);
+    }
     if (isset($body['weekly_hours'])) {
         update_option('blokes_payroll_weekly_hours', $merge(payroll_get_weekly_hours(), $body['weekly_hours']), false);
     }
@@ -18498,7 +22179,15 @@ function progreso_equip_task_type_fila($r) {
         'periodicityWeeks' => intval($r['periodicity_weeks']),
         'preferredDay' => $r['preferred_day'] ?: null,
         'subzone' => $r['subzone'] !== null ? intval($r['subzone']) : null,
+        // 11/12 (bloque 1): duration_min pasa a significar "duración total para completarla"
+        // (null = cabe en una sola asignación, como hasta ahora); tiempoAsignacionMin es el
+        // trozo que se da cada vez que se asigna (siempre tiene valor, 30 por defecto).
         'durationMin' => $r['duration_min'] !== null ? intval($r['duration_min']) : null,
+        'tiempoAsignacionMin' => intval($r['tiempo_asignacion_min'] ?: 30),
+        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe'), true) ? $r['periodicidad_modo'] : 'semanas',
+        // 5/12 (Ramiro): zona de la rotación semanal a la que está atado este tipo (null =
+        // cualquiera) — distinto de subzone (1-8 dentro de una semana ya asignada).
+        'zonaId' => isset($r['zona_id']) && $r['zona_id'] !== null ? intval($r['zona_id']) : null,
         'recurring' => (bool) $r['recurring'],
         'active' => (bool) ($r['active'] ?? 1),
         // Pauta de quién suele hacer esta tarea, en orden de preferencia (ids de trabajador) —
@@ -18522,14 +22211,24 @@ function progreso_equip_create_task_type($request) {
     $name = trim((string) $request->get_param('name'));
     if ($name === '') return new WP_Error('invalid_data', 'Falta el nombre.', array('status' => 400));
     $table = progreso_equip_table('task_types');
-    $slug = sanitize_title($name);
+    // 11/12 (Ramiro, bug real — "Dar grasa a los tornillos Allen y ordenarlos por tamaños" no se
+    // guardaba): task_types.id es varchar(40) pero sanitize_title($name) no recorta nada — con
+    // un nombre largo el slug entero no cabía, el wpdb->insert fallaba calladamente (sin
+    // comprobar el resultado) y la función devolvía success igual. Se recorta aquí a 36 (deja
+    // sitio de sobra para el "-NN" del bucle de abajo, hasta 3 cifras) y se comprueba el insert.
+    $slug = mb_substr(sanitize_title($name), 0, 36);
     $id = $slug ?: 'tarea';
     $n = 1;
     while ($wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE id = %s", $id))) { $id = $slug . '-' . (++$n); }
     $max_sort = (int) $wpdb->get_var("SELECT MAX(sort_order) FROM {$table}");
     $subzone = $request->get_param('subzone');
     $duration = $request->get_param('durationMin');
-    $wpdb->insert($table, array(
+    $zona_id = $request->get_param('zonaId');
+    // 11/12 (bloque 1): tiempo por asignación, en pasos de 15 min (mínimo 15) — y periodicidad
+    // "semana de compe y la siguiente" como alternativa a cada N semanas.
+    $tiempo_asignacion = max(15, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 15) * 15);
+    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe'), true) ? $request->get_param('periodicidadModo') : 'semanas';
+    $insertado = $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
         'params' => '', 'lead_only' => $request->get_param('leadOnly') ? 1 : 0,
@@ -18537,8 +22236,13 @@ function progreso_equip_create_task_type($request) {
         'preferred_day' => sanitize_text_field((string) $request->get_param('preferredDay')),
         'subzone' => ($subzone !== null && $subzone !== '') ? intval($subzone) : null,
         'duration_min' => ($duration !== null && $duration !== '') ? intval($duration) : null,
+        'zona_id' => ($zona_id !== null && $zona_id !== '') ? intval($zona_id) : null,
         'recurring' => 1, 'active' => 1, 'sort_order' => $max_sort + 1,
-    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d'));
+        'tiempo_asignacion_min' => $tiempo_asignacion, 'periodicidad_modo' => $periodicidad_modo,
+    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d', '%d', '%s'));
+    if ($insertado === false) {
+        return new WP_Error('db_error', 'No se ha podido crear el tipo: ' . $wpdb->last_error, array('status' => 500));
+    }
     return rest_ensure_response(array('success' => true, 'id' => $id));
 }
 
@@ -18561,6 +22265,19 @@ function progreso_equip_update_task_type($request) {
         $dm = $request->get_param('durationMin');
         $upd['duration_min'] = ($dm === '' ? null : intval($dm)); $fmt[] = '%d';
     }
+    if ($request->get_param('zonaId') !== null) {
+        $zi = $request->get_param('zonaId');
+        $upd['zona_id'] = ($zi === '' ? null : intval($zi)); $fmt[] = '%d';
+    }
+    if ($request->get_param('tiempoAsignacionMin') !== null) {
+        $upd['tiempo_asignacion_min'] = max(15, (int) round(intval($request->get_param('tiempoAsignacionMin')) / 15) * 15);
+        $fmt[] = '%d';
+    }
+    if ($request->get_param('periodicidadModo') !== null) {
+        $pm = $request->get_param('periodicidadModo');
+        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe'), true) ? $pm : 'semanas';
+        $fmt[] = '%s';
+    }
     if ($request->get_param('leadOnly') !== null) { $upd['lead_only'] = $request->get_param('leadOnly') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('preferredWorkers') !== null) {
         $pw = $request->get_param('preferredWorkers');
@@ -18571,7 +22288,10 @@ function progreso_equip_update_task_type($request) {
     // la interfaz manda `active: false`, que lo saca del reparto automático sin perder nada.
     if ($request->get_param('active') !== null) { $upd['active'] = $request->get_param('active') ? 1 : 0; $fmt[] = '%d'; }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
-    $wpdb->update(progreso_equip_table('task_types'), $upd, array('id' => $id), $fmt, array('%s'));
+    $resultado = $wpdb->update(progreso_equip_table('task_types'), $upd, array('id' => $id), $fmt, array('%s'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
+    }
     return rest_ensure_response(array('success' => true));
 }
 
@@ -18607,6 +22327,70 @@ function progreso_equip_actor($request) {
     }
     $user = wp_get_current_user();
     return ($user && $user->ID) ? ($user->display_name ?: $user->user_login) : '';
+}
+
+// Bloque 0 (12/12): "Proponer cambio" — quien no es socio no puede editar tipos de tarea ni
+// horas, pero puede dejar constancia de qué querría cambiar y por qué, para que un socio lo
+// vea y decida. No aplica nada solo: el socio hace el cambio de verdad a mano si lo acepta.
+function progreso_equip_crear_propuesta($request) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $kind = sanitize_key((string) $request->get_param('kind'));
+    $kinds_validos = array('tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana', 'tiempo_bloque');
+    if (!in_array($kind, $kinds_validos, true)) return new WP_Error('invalid_data', 'Tipo de propuesta no válido.', array('status' => 400));
+    $descripcion = trim((string) $request->get_param('descripcion'));
+    if ($descripcion === '') return new WP_Error('invalid_data', 'Falta describir qué se propone cambiar.', array('status' => 400));
+    $target_id = $request->get_param('targetId');
+    $target_label = trim((string) $request->get_param('targetLabel'));
+    $motivo = trim((string) $request->get_param('motivo'));
+
+    $wpdb->insert(progreso_equip_table('cambio_propuestas'), array(
+        'kind' => $kind,
+        'target_id' => $target_id !== null ? sanitize_text_field((string) $target_id) : null,
+        'target_label' => $target_label !== '' ? sanitize_text_field($target_label) : null,
+        'descripcion' => sanitize_textarea_field($descripcion),
+        'motivo' => $motivo !== '' ? sanitize_textarea_field($motivo) : null,
+        'status' => 'pendiente',
+        'proposed_by' => progreso_equip_actor($request),
+        'proposed_at' => current_time('mysql'),
+    ), array('%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s'));
+    return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
+}
+
+function progreso_equip_get_propuestas($request) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $rows = $wpdb->get_results(
+        "SELECT * FROM " . progreso_equip_table('cambio_propuestas') . "
+         ORDER BY (status = 'pendiente') DESC, proposed_at DESC", ARRAY_A
+    );
+    return rest_ensure_response(array('success' => true, 'data' => array_map(function($r) {
+        return array(
+            'id' => intval($r['id']), 'kind' => $r['kind'], 'targetId' => $r['target_id'], 'targetLabel' => $r['target_label'],
+            'descripcion' => $r['descripcion'], 'motivo' => $r['motivo'], 'status' => $r['status'],
+            'proposedBy' => $r['proposed_by'], 'proposedAt' => $r['proposed_at'],
+            'resolvedBy' => $r['resolved_by'], 'resolvedAt' => $r['resolved_at'], 'notaResolucion' => $r['nota_resolucion'],
+        );
+    }, $rows)));
+}
+
+function progreso_equip_resolver_propuesta($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $decision = sanitize_key((string) $request->get_param('decision'));
+    if (!in_array($decision, array('aceptada', 'rechazada'), true)) {
+        return new WP_Error('invalid_data', 'Decisión no válida.', array('status' => 400));
+    }
+    $existe = $wpdb->get_var($wpdb->prepare("SELECT id FROM " . progreso_equip_table('cambio_propuestas') . " WHERE id = %d", $id));
+    if (!$existe) return new WP_Error('not_found', 'Propuesta no encontrada.', array('status' => 404));
+    $nota = trim((string) $request->get_param('nota'));
+    $wpdb->update(progreso_equip_table('cambio_propuestas'), array(
+        'status' => $decision,
+        'resolved_by' => progreso_equip_actor($request),
+        'resolved_at' => current_time('mysql'),
+        'nota_resolucion' => $nota !== '' ? sanitize_textarea_field($nota) : null,
+    ), array('id' => $id), array('%s', '%s', '%s', '%s'), array('%d'));
+    return rest_ensure_response(array('success' => true));
 }
 
 // Ramiro 12/11 11:35: "no pueden editar alguien que no sea Álvaro o los socios las tareas, ni
@@ -18673,7 +22457,8 @@ function progreso_equip_create_loose_task($request) {
         'assignment_id' => $assignment_id, 'task_type_id' => $task_type_id, 'task_date' => $date,
         'params' => wp_json_encode($params), 'done' => 0, 'status' => 'pendiente', 'original_date' => $date,
         'created_by' => progreso_equip_actor($request), 'created_at' => current_time('mysql'),
-    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s'));
+        'sort_order' => progreso_equip_siguiente_sort_order($assignment_id),
+    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%d'));
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
@@ -18780,10 +22565,33 @@ function progreso_equip_autocrear_semanas() {
         ));
         if ($existe) continue;
 
+        // 11/12 (Ramiro, "quitar equipadores de una semana"): la semana nueva copia quién sigue
+        // AHORA (removed_at NULL) en la semana anterior, no todo el active=1 — así quien se
+        // quitó con "Quitar de la semana" no vuelve a salir solo. Si esa semana anterior no
+        // existe (o se quedó sin nadie, p. ej. se borró a todos a mano), se cae al equipo activo
+        // de siempre — nunca una semana vacía por este cambio.
+        $equipo = $activos;
+        $prev_monday = date('Y-m-d', strtotime($monday) - 7 * 86400);
+        $prev_week_id = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM " . progreso_equip_table('weeks') . " WHERE start_date = %s", $prev_monday
+        ));
+        if ($prev_week_id) {
+            $prev_worker_ids = array_map('intval', $wpdb->get_col($wpdb->prepare(
+                "SELECT worker_id FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND removed_at IS NULL",
+                intval($prev_week_id)
+            )));
+            if ($prev_worker_ids) {
+                $equipo = array_values(array_filter($activos, function($w) use ($prev_worker_ids) {
+                    return in_array(intval($w['id']), $prev_worker_ids, true);
+                }));
+                if (!$equipo) $equipo = $activos;
+            }
+        }
+
         $req = new WP_REST_Request('POST', '/progreso/v1/equipacion/weeks');
         $req->set_param('startDate', $monday);
         $req->set_param('subzones', array());
-        $req->set_param('assignments', array_map(function($w) { return array('workerId' => intval($w['id'])); }, $activos));
+        $req->set_param('assignments', array_map(function($w) { return array('workerId' => intval($w['id'])); }, $equipo));
         $req->set_param('isAuto', true);
         $res = progreso_equip_create_week($req);
         if (is_wp_error($res)) continue;
@@ -18852,21 +22660,102 @@ function progreso_equip_ensure_tables() {
     // cambios sin avisar): tabla comp_block_log — quién, cuándo y antes→después de cada PUT a
     // comp-blocks (presas, subzona, color, volúmenes, equipador, probado), para poder verlo y
     // recuperarlo la próxima vez.
-    $version = '19';
+    // v20 (29/11, punto 3): comp_blocks.photo_ruta_url/photo_ruta_attachment_id y
+    // video_url/video_attachment_id — además de la foto inicial (photo_url, ya existía), cada
+    // bloque de compe admite una foto con la ruta marcada y un vídeo, subidos desde el móvil en
+    // la misma ficha de Organización → Compe → mapa. Al apagar el modo compe, photo_url pasa a
+    // foto principal del bloke (como ya hacía) y estas dos se añaden a su galería.
+    // v21 (30/11, Ramiro): tabla comp_estrellas_tablet — en modo tablet, el profe da estrellas AL
+    // BLOQUE (no a una persona), cada toque suma +1, repetible. Aparte de bloke_interactions de
+    // cada usuario, nunca mezclado — un voto por fila, con quién y cuándo, para poder deshacer el
+    // último sin ambigüedad (se borra por su propio id, nunca "el más reciente de cualquiera").
+    // v22 (30/11 20:25, URGENTE — bug del bloque 17 Bonus→Top): tabla comp_resultado_log — quién,
+    // cuándo, de qué a qué y desde dónde (móvil/tablet/recepción) de CADA apuntar/cambiar/quitar
+    // resultado, visible en Organización → Compe → Participantes. Necesario para poder diagnosticar
+    // de verdad la próxima vez que algo así vuelva a pasar (no se pudo reproducir con solo leer el
+    // código esta vez).
+    // v23 (2/12, URGENTE Ramiro en vivo — compe 7): comp_resultados.forzado_dentro_tiempo/
+    // forzado_por/forzado_at — recepción apuntó algunos resultados fuera de la ventana de 2 h
+    // por olvido y Ramiro decide que SÍ cuenten; reapuntarlos no sirve (la ventana se mide por
+    // created_at, y el update lo conserva). Con la marca, progreso_compe_marcar_ventanas() trata
+    // el resultado como dentro de ventana para la clasificación, aunque no lo esté de verdad.
+    // Solo un socio puede ponerla (progreso_compe_forzar_dentro_tiempo), y queda en el historial
+    // de cambios (comp_resultado_log) como cualquier otro cambio.
+    // v24 (5/12, Ramiro): task_types.zona_id — atar un tipo de tarea a una zona de la rotación
+    // semanal (p. ej. "Revisar arañas" solo en la semana de la Cueva), distinto de `subzone`
+    // (1-8, dentro de una semana ya asignada). progreso_equip_create_week() (paso 3) solo
+    // propone el tipo solo cuando la zona de esa semana coincide; null = como hasta ahora, en
+    // cualquier zona.
+    // v25 (11/12, Ramiro — "quitar equipadores de una semana"): assignments.removed_at — quitar
+    // a alguien de una semana ya no borra la fila (perdería sus tareas hechas/bloques del
+    // histórico): se marca aquí y progreso_equip_get_week_detail() deja de enseñarla como
+    // columna activa, pero sigue intacta para Ver histórico. Las semanas nuevas (automáticas y
+    // «Crear semana») dejan de meter a todo el que está active=1, y copian en su lugar quién
+    // sigue con removed_at NULL en la semana anterior.
+    // v26 (11/12, Ramiro — "tiempos, horas por equipador..."), fase 1 (solo base de datos y
+    // permisos, sin apilado todavía): workers.work_hours y assignments.work_hours_override —
+    // JSON {"modo":"dias","dias":{"tue":120,"thu":120}} o {"modo":"total","minutos":240} (Edu,
+    // sin separadores de día). Sustituye a work_days como fuente de horas/días; work_days se
+    // queda tal cual por ahora (lo sigue usando el reparto automático de siempre hasta que la
+    // fase de apilado por día lo reemplace de verdad). task_types.tiempo_asignacion_min (30 por
+    // defecto, el trozo que se da en cada asignación) y periodicidad_modo ('semanas', como
+    // hasta ahora, o 'compe' — la semana de la próxima competición real y la siguiente a ella,
+    // ver progreso_equip_semana_toca_tipo_compe()); duration_min (ya existía) pasa a significar
+    // "duración total para completarla" (null = cabe en una sola asignación). Editar estos tres
+    // sitios (tipos de tarea, horas de un equipador, horas de una semana concreta) pasa a ser
+    // solo de un socio — ni Álvaro ni gestión.
+    // v27 (12/12, Ramiro — "tiempos, horas... reparto por días y orden de tareas"), fase 2
+    // (apilado por día + orden): tasks.sort_order — orden de "hacerlo" dentro de la columna de
+    // una persona, editable a mano (arrastrar/flechas) y propuesto por el auto-reparto (compe
+    // primero, luego arrastradas, luego el resto). progreso_equip_get_week_detail() recalcula,
+    // en cada lectura, en qué día de la semana cae cada tarea apilando por orden sobre las horas
+    // efectivas de esa persona esa semana (work_hours_override > workers.work_hours; si no hay
+    // horas puestas, sigue sin apilar, como hasta ahora) y persiste la fecha resultante — por
+    // eso "task_date" pasa a ser una vista derivada para quien tiene horas puestas, no el dato
+    // de verdad (que es el orden + las horas). Ver progreso_equip_recalcular_apilado_semana().
+    // v28 (12/12, Ramiro — probado en vivo la fase 1, "falta el botón Proponer cambio"): tabla
+    // blokes_equip_cambio_propuestas — bloque 0, la parte que faltaba. Quien no es socio (Álvaro
+    // incluido) no puede editar tipos de tarea ni horas, pero sí puede dejar una propuesta (qué,
+    // por qué) para que un socio la acepte o la rechace — no aplica el cambio sola, es solo un
+    // aviso con seguimiento (contador en Normas). Nada que ver con el historial de cambios con
+    // deshacer, que sigue para el final de todo esto.
+    // v29 (12/12, Ramiro — probado en vivo la fase 2, punto 8): workers.time_per_block_min —
+    // tiempo que le lleva a cada equipador poner UN bloque (pasos de 15 min, solo lo pone un
+    // socio, igual que work_hours). Los bloques YA PLANIFICADOS esta semana (progreso_equip_
+    // table('blocks'), no el rango blocks_min/blocks_max que es solo orientativo) restan de sus
+    // horas igual que una tarea, y ocupan sitio en la pila ANTES que las tareas sueltas — ver
+    // progreso_equip_recalcular_apilado_semana().
+    // v30 (12/12, Ramiro — probado en vivo el punto 8, "de otra manera"): "Poner bloques" deja
+    // de ser una tarea de la pila — pasa a assignments.blocks_objetivo (cuántos quedan por
+    // crear esta semana; NULL = el apartado no sale para esa persona esa semana). Cada bloque
+    // real creado con "+ Añadir bloque" descuenta 1 de ese número (sin bajar de 0) y entra él
+    // mismo en la pila con su propio día/orden (blocks.block_date/sort_order, nuevas columnas) —
+    // dura el tiempo por bloque del equipador, igual que cualquier tarea. La migración de abajo
+    // (progreso_equip_migrar_poner_bloques_a_cabecera) pasa las tareas "Poner bloques" que
+    // hubiera pendientes a este nuevo contador y las borra.
+    // v31 (12/12, probado en vivo — "en semanas ya creadas sale el botón en vez del número"):
+    // las semanas creadas ANTES de v30 tienen blocks_objetivo NULL en todas sus asignaciones
+    // (la columna no existía al crearlas) — progreso_equip_backfill_blocks_objetivo_semanas_
+    // futuras() le pone el valor por defecto (máximo de blocks_min-blocks_max) a las de
+    // semanas que todavía no han empezado, igual que ya hace progreso_equip_create_week() para
+    // las nuevas. Las semanas ya empezadas o pasadas no se tocan (no reabre nada del histórico).
+    $version = '31';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
     dbDelta("CREATE TABLE " . progreso_equip_table('workers') . " (
-        id         bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-        name       varchar(100)        NOT NULL,
-        email      varchar(190)        NOT NULL DEFAULT '',
-        work_days  varchar(50)         NOT NULL DEFAULT '',
-        blocks_min tinyint(3)          NOT NULL DEFAULT 1,
-        blocks_max tinyint(3)          NOT NULL DEFAULT 2,
-        is_lead    tinyint(1)          NOT NULL DEFAULT 0,
-        active     tinyint(1)          NOT NULL DEFAULT 1,
-        eventual   tinyint(1)          NOT NULL DEFAULT 0,
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        name                varchar(100)        NOT NULL,
+        email               varchar(190)        NOT NULL DEFAULT '',
+        work_days           varchar(50)         NOT NULL DEFAULT '',
+        blocks_min          tinyint(3)          NOT NULL DEFAULT 1,
+        blocks_max          tinyint(3)          NOT NULL DEFAULT 2,
+        is_lead             tinyint(1)          NOT NULL DEFAULT 0,
+        active              tinyint(1)          NOT NULL DEFAULT 1,
+        eventual            tinyint(1)          NOT NULL DEFAULT 0,
+        work_hours          text                NULL,
+        time_per_block_min  smallint(5) UNSIGNED NULL,
         PRIMARY KEY (id)
     ) {$charset};");
 
@@ -18913,6 +22802,9 @@ function progreso_equip_ensure_tables() {
         blocks_max tinyint(3)          NOT NULL DEFAULT 2,
         work_days  varchar(50)         NOT NULL DEFAULT '',
         status     varchar(20)         NOT NULL DEFAULT 'pendiente',
+        removed_at datetime            NULL,
+        work_hours_override text       NULL,
+        blocks_objetivo smallint(5) UNSIGNED NULL,
         PRIMARY KEY (id),
         KEY week_id (week_id),
         KEY worker_id (worker_id)
@@ -18933,6 +22825,7 @@ function progreso_equip_ensure_tables() {
         original_worker_id bigint(20) UNSIGNED NULL,
         competition_id    bigint(20) UNSIGNED NULL,
         manual             tinyint(1)          NOT NULL DEFAULT 0,
+        sort_order        smallint(5)         NOT NULL DEFAULT 0,
         created_by        varchar(100)        NULL,
         created_at        datetime            NULL,
         updated_by        varchar(100)        NULL,
@@ -18940,6 +22833,27 @@ function progreso_equip_ensure_tables() {
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id),
         KEY task_date (task_date)
+    ) {$charset};");
+
+    // v28 — bloque 0: propuesta de cambio de quien no es socio (tipo de tarea, horas de un
+    // equipador, horas de una semana concreta). target_id es un id en texto porque según el
+    // `kind` es un task_type_id (texto), un worker_id o un assignment_id (números) — nunca se
+    // usa para hacer un JOIN de verdad, solo para que el socio sepa a qué se refiere.
+    dbDelta("CREATE TABLE " . progreso_equip_table('cambio_propuestas') . " (
+        id               bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        kind             varchar(30)          NOT NULL,
+        target_id        varchar(40)          NULL,
+        target_label     varchar(150)         NULL,
+        descripcion      text                 NOT NULL,
+        motivo           text                 NULL,
+        status           varchar(12)          NOT NULL DEFAULT 'pendiente',
+        proposed_by      varchar(100)         NULL,
+        proposed_at      datetime             NULL,
+        resolved_by      varchar(100)         NULL,
+        resolved_at      datetime             NULL,
+        nota_resolucion  text                 NULL,
+        PRIMARY KEY (id),
+        KEY status (status)
     ) {$charset};");
 
     dbDelta("CREATE TABLE " . progreso_equip_table('blocks') . " (
@@ -18952,6 +22866,8 @@ function progreso_equip_ensure_tables() {
         done            tinyint(1)          NOT NULL DEFAULT 0,
         uploaded_webapp tinyint(1)          NOT NULL DEFAULT 0,
         created_at      datetime            NOT NULL,
+        block_date      date                NULL,
+        sort_order      smallint(5)         NOT NULL DEFAULT 0,
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id)
     ) {$charset};");
@@ -18985,6 +22901,10 @@ function progreso_equip_ensure_tables() {
         equipador      varchar(60)         NOT NULL DEFAULT '',
         photo_url      varchar(255)        NOT NULL DEFAULT '',
         photo_attachment_id bigint(20) UNSIGNED NULL,
+        photo_ruta_url varchar(255)        NOT NULL DEFAULT '',
+        photo_ruta_attachment_id bigint(20) UNSIGNED NULL,
+        video_url      varchar(255)        NOT NULL DEFAULT '',
+        video_attachment_id bigint(20) UNSIGNED NULL,
         tested         tinyint(1)          NOT NULL DEFAULT 0,
         status         varchar(20)         NOT NULL DEFAULT 'planeado',
         bloke_post_id  bigint(20) UNSIGNED NULL,
@@ -19009,6 +22929,9 @@ function progreso_equip_ensure_tables() {
         estado            varchar(20)         NOT NULL DEFAULT 'pendiente',
         validado_por      bigint(20) UNSIGNED NULL,
         validado_at       datetime            NULL,
+        forzado_dentro_tiempo tinyint(1)      NOT NULL DEFAULT 0,
+        forzado_por       bigint(20) UNSIGNED NULL,
+        forzado_at        datetime            NULL,
         created_at        datetime            NOT NULL,
         updated_at        datetime            NOT NULL,
         PRIMARY KEY (id),
@@ -19098,7 +23021,37 @@ function progreso_equip_ensure_tables() {
         active            tinyint(1)   NOT NULL DEFAULT 1,
         sort_order        tinyint(3)   NOT NULL DEFAULT 0,
         preferred_workers varchar(100) NOT NULL DEFAULT '',
+        zona_id           tinyint(3)   NULL,
+        tiempo_asignacion_min smallint(5) NOT NULL DEFAULT 30,
+        periodicidad_modo varchar(10) NOT NULL DEFAULT 'semanas',
         PRIMARY KEY (id)
+    ) {$charset};");
+
+    dbDelta("CREATE TABLE " . progreso_equip_table('comp_estrellas_tablet') . " (
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        competition_id      bigint(20) UNSIGNED NOT NULL,
+        comp_block_id       bigint(20) UNSIGNED NOT NULL,
+        votado_por_user_id  bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+        votado_por_nombre   varchar(190)        NOT NULL DEFAULT '',
+        created_at          datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY por_bloque (comp_block_id)
+    ) {$charset};");
+
+    dbDelta("CREATE TABLE " . progreso_equip_table('comp_resultado_log') . " (
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        competition_id      bigint(20) UNSIGNED NOT NULL,
+        comp_block_id       bigint(20) UNSIGNED NOT NULL,
+        participante_tipo   varchar(12)         NOT NULL,
+        participante_id     bigint(20) UNSIGNED NOT NULL,
+        valor_anterior      varchar(10)         NOT NULL DEFAULT '',
+        valor_nuevo         varchar(10)         NOT NULL DEFAULT '',
+        origen              varchar(12)         NOT NULL DEFAULT '',
+        actor_user_id       bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+        actor_nombre        varchar(190)        NOT NULL DEFAULT '',
+        created_at          datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY por_participante (competition_id, participante_tipo, participante_id)
     ) {$charset};");
 
     update_option('blokes_equip_tables_version', $version);
@@ -19110,6 +23063,8 @@ function progreso_equip_ensure_tables() {
     progreso_equip_limpiar_retrasadas_global();
     progreso_equip_backfill_semanas_auto();
     progreso_equip_fijar_email_jefe_equipacion();
+    progreso_equip_migrar_poner_bloques_a_cabecera();
+    progreso_equip_backfill_blocks_objetivo_semanas_futuras();
 
     // Periodicidades reales de Ramiro (1/11 17:20): se habían quedado todas a 1 (cowork
     // sospecha que un reseed del 29/10 las pisó). Una sola vez, no vuelve a tocarlas si alguien
@@ -19265,6 +23220,51 @@ function progreso_equip_fijar_email_jefe_equipacion() {
             "UPDATE " . progreso_equip_table('workers') . " SET email = %s WHERE is_lead = 1 AND active = 1 ORDER BY id ASC LIMIT 1",
             $correcto
         ));
+    }
+}
+
+// v30, migración de una sola vez: "Poner bloques" deja de ser una tarea de la pila — pasa el
+// objetivo de cada una (pendiente, no hecha) a assignments.blocks_objetivo y la borra. Solo
+// toca las que todavía están pendientes/retrasadas (nunca una ya hecha, que es histórico de una
+// semana pasada y no afecta al cálculo de horas de aquí en adelante).
+function progreso_equip_migrar_poner_bloques_a_cabecera() {
+    global $wpdb;
+    $tasks_table = progreso_equip_table('tasks');
+    $rows = $wpdb->get_results(
+        "SELECT id, assignment_id, params FROM $tasks_table WHERE task_type_id = 'poner_bloques' AND done = 0 AND status != 'descartada'",
+        ARRAY_A
+    );
+    foreach ($rows as $r) {
+        $params = json_decode($r['params'], true) ?: array();
+        $n = progreso_equip_objetivo_bloques_numero($params['objetivo'] ?? null);
+        $wpdb->update(
+            progreso_equip_table('assignments'), array('blocks_objetivo' => $n),
+            array('id' => intval($r['assignment_id'])), array('%d'), array('%d')
+        );
+        $wpdb->delete($tasks_table, array('id' => intval($r['id'])), array('%d'));
+    }
+}
+
+// v31, probado en vivo: las semanas creadas antes de v30 se quedaron con blocks_objetivo NULL
+// en sus asignaciones (la columna no existía). Les pone el valor por defecto — como ya hace
+// progreso_equip_create_week() para las nuevas — pero SOLO en semanas que todavía no han
+// empezado (start_date >= hoy), para no reabrir nada de una semana ya en curso o pasada.
+function progreso_equip_backfill_blocks_objetivo_semanas_futuras() {
+    global $wpdb;
+    $hoy = current_time('Y-m-d');
+    $assignments_table = progreso_equip_table('assignments');
+    $weeks_table = progreso_equip_table('weeks');
+    $workers_table = progreso_equip_table('workers');
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT a.id, a.blocks_min, a.blocks_max FROM $assignments_table a
+         INNER JOIN $weeks_table w ON w.id = a.week_id
+         INNER JOIN $workers_table wk ON wk.id = a.worker_id
+         WHERE a.blocks_objetivo IS NULL AND w.start_date >= %s AND wk.time_per_block_min IS NOT NULL",
+        $hoy
+    ), ARRAY_A);
+    foreach ($rows as $r) {
+        $n = max(intval($r['blocks_min']), intval($r['blocks_max']));
+        $wpdb->update($assignments_table, array('blocks_objetivo' => $n), array('id' => intval($r['id'])), array('%d'), array('%d'));
     }
 }
 
@@ -19528,6 +23528,220 @@ function progreso_equip_seed_if_empty() {
     }
 }
 
+// Horas/días de un equipador (bloque 3, Ramiro 11/12 — "tiempos, horas por equipador..."):
+// {"modo":"dias","dias":{"tue":120,"thu":120}} o {"modo":"total","minutos":240} (sin
+// separadores de día, p. ej. Edu). Minutos siempre en pasos de 15. Devuelve null si $raw no
+// tiene una forma válida — el llamador debe entonces no tocar la columna.
+function progreso_equip_sanear_work_hours($raw) {
+    if (!is_array($raw)) return null;
+    $modo = isset($raw['modo']) ? sanitize_key((string) $raw['modo']) : '';
+    $redondear = function($min) { return max(0, (int) round(intval($min) / 15) * 15); };
+    if ($modo === 'total') {
+        return wp_json_encode(array('modo' => 'total', 'minutos' => $redondear($raw['minutos'] ?? 0)));
+    }
+    if ($modo === 'dias' && is_array($raw['dias'] ?? null)) {
+        $dias_validos = array('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun');
+        $dias = array();
+        foreach ($raw['dias'] as $d => $min) {
+            $d = sanitize_key((string) $d);
+            if (!in_array($d, $dias_validos, true)) continue;
+            $m = $redondear($min);
+            if ($m > 0) $dias[$d] = $m;
+        }
+        return wp_json_encode(array('modo' => 'dias', 'dias' => $dias));
+    }
+    return null;
+}
+function progreso_equip_decodificar_work_hours($json) {
+    if (!$json) return null;
+    $v = json_decode($json, true);
+    return is_array($v) ? $v : null;
+}
+// v29, punto 8: tiempo por bloque de un equipador, en pasos de 15 min — null si no se manda
+// (deja la columna como estaba) o si llega 0/vacío (quita el valor puesto).
+function progreso_equip_sanear_minutos_bloque($raw) {
+    if ($raw === null || $raw === '') return null;
+    $min = max(0, (int) round(intval($raw) / 15) * 15);
+    return $min > 0 ? $min : null;
+}
+// v29, punto 8 (ronda 2): el objetivo de "Poner bloques" llega como rango "1-2" (valor por
+// defecto al crear la semana, blocks_min-blocks_max) o como un número suelto si se ha editado
+// a mano — se queda con el mayor de los dos en el rango.
+function progreso_equip_objetivo_bloques_numero($raw) {
+    if ($raw === null || $raw === '') return 0;
+    if (is_numeric($raw)) return max(0, intval($raw));
+    if (preg_match('/(\d+)\s*-\s*(\d+)/', (string) $raw, $m)) return max(intval($m[1]), intval($m[2]));
+    if (preg_match('/\d+/', (string) $raw, $m)) return intval($m[0]);
+    return 0;
+}
+
+// Siguiente posición libre al final de la cola de una persona — para que una tarea añadida a
+// mano ("+ Tarea", duplicar) aparezca al final en vez de colarse delante por tener sort_order 0
+// por defecto. 200 es la banda del "resto" que usa progreso_equip_create_week() (compe=0,
+// arrastradas=100, resto=200+), así que una tarea nueva cae ahí o más atrás todavía.
+// v30: los bloques comparten este mismo espacio de orden con las tareas (la pila los mezcla).
+function progreso_equip_siguiente_sort_order($assignment_id) {
+    global $wpdb;
+    $max_t = $wpdb->get_var($wpdb->prepare(
+        "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
+    ));
+    $max_b = $wpdb->get_var($wpdb->prepare(
+        "SELECT MAX(sort_order) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
+    ));
+    $max = max(intval($max_t), intval($max_b));
+    return ($max_t !== null || $max_b !== null) ? $max + 1 : 200;
+}
+
+// Cuánto dura una asignación de este tipo de tarea (bloque 1: "tiempo por asignación", 30 min
+// por defecto si el tipo no lo tiene puesto o es una tarea de texto libre "custom").
+function progreso_equip_duracion_tarea_tipo($task_type_id, $tiempo_por_tipo) {
+    return isset($tiempo_por_tipo[$task_type_id]) ? $tiempo_por_tipo[$task_type_id] : 30;
+}
+
+// 12/12 (fase 2, bloque 4/5): recalcula en qué día de la semana cae cada tarea SIN HACER de
+// cada persona, apilando por orden (tasks.sort_order) sobre sus horas EFECTIVAS de esta semana
+// — work_hours_override de la asignación si lo hay, si no workers.work_hours; si ninguna de las
+// dos existe, esa persona sigue sin apilar (como hasta ahora, el reparto de siempre manda). Las
+// tareas de una competición (competition_id) nunca cambian de fecha aquí — el plan de la compe
+// sigue como está — pero SÍ restan de la capacidad del día en el que ya caen, para que el resto
+// de tareas cuente bien cuánto hueco les queda de verdad. Una vez hecha, la fecha de una tarea
+// queda congelada (no se vuelve a mover al releer la semana). Devuelve, por assignment_id, el
+// resumen de horas para el contador del bloque 5 (null = esa persona no tiene horas puestas).
+function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
+    global $wpdb;
+    $week = $wpdb->get_row($wpdb->prepare(
+        "SELECT start_date FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id
+    ), ARRAY_A);
+    if (!$week) return array();
+    $week_start = $week['start_date'];
+    $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+    $dias_orden = array('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun');
+
+    $worker_ids = array_values(array_unique(array_map(function($a) { return intval($a['worker_id']); }, $assignments)));
+    $work_hours_por_worker = array();
+    $tiempo_bloque_por_worker = array();
+    if ($worker_ids) {
+        $ph = implode(',', array_fill(0, count($worker_ids), '%d'));
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, work_hours, time_per_block_min FROM " . progreso_equip_table('workers') . " WHERE id IN ($ph)", ...$worker_ids
+        ), ARRAY_A);
+        foreach ($rows as $r) {
+            $work_hours_por_worker[intval($r['id'])] = $r['work_hours'];
+            $tiempo_bloque_por_worker[intval($r['id'])] = $r['time_per_block_min'] !== null ? intval($r['time_per_block_min']) : 0;
+        }
+    }
+    $tipos = $wpdb->get_results("SELECT id, tiempo_asignacion_min FROM " . progreso_equip_table('task_types'), ARRAY_A);
+    $tiempo_por_tipo = array();
+    foreach ($tipos as $t) $tiempo_por_tipo[$t['id']] = intval($t['tiempo_asignacion_min'] ?: 30);
+
+    $resumenes = array();
+    foreach ($assignments as $a) {
+        $assignment_id = intval($a['id']);
+        $horas = progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null);
+        if (!$horas) $horas = progreso_equip_decodificar_work_hours($work_hours_por_worker[intval($a['worker_id'])] ?? null);
+        if (!$horas) { $resumenes[$assignment_id] = null; continue; }
+
+        $tiempo_bloque = $tiempo_bloque_por_worker[intval($a['worker_id'])] ?? 0;
+        // v30: "Poner bloques" ya no es una tarea — assignments.blocks_objetivo son los bloques
+        // que quedan por CREAR esta semana (null = el apartado no sale para esta persona). Sus
+        // minutos entran en el total/restante general, pero no en ningún día concreto (todavía
+        // no tienen fecha) — cada bloque YA CREADO sí entra en la pila como una pieza más, con
+        // su propio día (ver $piezas más abajo).
+        $objetivo_restante_min = ($a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : 0) * $tiempo_bloque;
+
+        $tasks = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, task_type_id, task_date, done, competition_id, sort_order FROM " . progreso_equip_table('tasks') . "
+             WHERE assignment_id = %d AND status != 'descartada' AND moved_to_task_id IS NULL",
+            $assignment_id
+        ), ARRAY_A);
+        $blocks = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, block_date, done, sort_order FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d",
+            $assignment_id
+        ), ARRAY_A);
+
+        // Tareas y bloques comparten la misma cola de orden (sort_order) — se mezclan en una
+        // sola pila, cada uno con su propia duración (la tarea, la de su tipo; el bloque, el
+        // tiempo por bloque del equipador).
+        $piezas = array();
+        foreach ($tasks as $t) {
+            $piezas[] = array(
+                'kind' => 'task', 'id' => intval($t['id']), 'sort' => intval($t['sort_order']),
+                'dur' => progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo),
+                'congelada' => !empty($t['competition_id']) || $t['done'], 'fecha_actual' => $t['task_date'],
+            );
+        }
+        foreach ($blocks as $b) {
+            $piezas[] = array(
+                'kind' => 'block', 'id' => intval($b['id']), 'sort' => intval($b['sort_order']),
+                'dur' => $tiempo_bloque, 'congelada' => (bool) $b['done'], 'fecha_actual' => $b['block_date'],
+            );
+        }
+        usort($piezas, function($x, $y) { return $x['sort'] <=> $y['sort'] ?: $x['id'] <=> $y['id']; });
+
+        if (($horas['modo'] ?? '') === 'total') {
+            $usado = $objetivo_restante_min;
+            foreach ($piezas as $p) $usado += $p['dur'];
+            $resumenes[$assignment_id] = array(
+                'totalMin' => intval($horas['minutos'] ?? 0), 'usedMin' => $usado,
+                'remainingMin' => intval($horas['minutos'] ?? 0) - $usado, 'days' => null,
+            );
+            continue;
+        }
+
+        $dias = array();
+        foreach ($dias_orden as $code) {
+            $min = intval($horas['dias'][$code] ?? 0);
+            if ($min <= 0) continue;
+            $dias[] = array(
+                'code' => $code,
+                'date' => date('Y-m-d', strtotime($week_start) + $day_offset[$code] * 86400),
+                'capacityMin' => $min, 'usedMin' => 0,
+            );
+        }
+        if (!$dias) { $resumenes[$assignment_id] = null; continue; }
+        $last_idx = count($dias) - 1;
+        $fecha_por_dia = array();
+        foreach ($dias as $i => $d) $fecha_por_dia[$d['date']] = $i;
+
+        $resto = array();
+        foreach ($piezas as $p) {
+            // 12/12 (arreglo, probado en vivo — "las hechas consumen horas desde el lunes en vez
+            // de contar en su fecha real"): una tarea de competición nunca se mueve, y una ya
+            // hecha (o un bloque ya puesto) tampoco — su fecha queda congelada desde que se marcó
+            // y solo resta de la capacidad del día en el que YA está. Un bloque recién creado
+            // (fecha_actual aún null) pasa por el reparto normal una vez, para que le toque día.
+            if ($p['congelada'] && $p['fecha_actual'] !== null) {
+                if (isset($fecha_por_dia[$p['fecha_actual']])) $dias[$fecha_por_dia[$p['fecha_actual']]]['usedMin'] += $p['dur'];
+                continue;
+            }
+            $resto[] = $p;
+        }
+
+        $idx = 0;
+        foreach ($resto as $p) {
+            if ($dias[$idx]['usedMin'] > 0 && $dias[$idx]['usedMin'] + $p['dur'] > $dias[$idx]['capacityMin'] && $idx < $last_idx) {
+                $idx++;
+            }
+            $fecha_calculada = $dias[$idx]['date'];
+            $dias[$idx]['usedMin'] += $p['dur'];
+            if ($fecha_calculada !== $p['fecha_actual']) {
+                $tabla = $p['kind'] === 'block' ? progreso_equip_table('blocks') : progreso_equip_table('tasks');
+                $campo = $p['kind'] === 'block' ? 'block_date' : 'task_date';
+                $wpdb->update($tabla, array($campo => $fecha_calculada), array('id' => $p['id']), array('%s'), array('%d'));
+            }
+        }
+
+        $total_cap = array_sum(array_column($dias, 'capacityMin'));
+        $total_usado = array_sum(array_column($dias, 'usedMin')) + $objetivo_restante_min;
+        foreach ($dias as &$d) $d['remainingMin'] = $d['capacityMin'] - $d['usedMin'];
+        unset($d);
+        $resumenes[$assignment_id] = array(
+            'totalMin' => $total_cap, 'usedMin' => $total_usado, 'remainingMin' => $total_cap - $total_usado, 'days' => $dias,
+        );
+    }
+    return $resumenes;
+}
+
 function progreso_equip_get_workers() {
     global $wpdb;
     progreso_equip_ensure_tables();
@@ -19538,6 +23752,8 @@ function progreso_equip_get_workers() {
             'workDays' => array_values(array_filter(explode(',', $r['work_days']))),
             'blocksMin' => intval($r['blocks_min']), 'blocksMax' => intval($r['blocks_max']),
             'isLead' => (bool) $r['is_lead'], 'active' => (bool) $r['active'], 'eventual' => (bool) $r['eventual'],
+            'workHours' => progreso_equip_decodificar_work_hours($r['work_hours'] ?? null),
+            'timePerBlockMin' => $r['time_per_block_min'] !== null ? intval($r['time_per_block_min']) : null,
         );
     }, $rows)));
 }
@@ -19547,18 +23763,28 @@ function progreso_equip_create_worker($request) {
     progreso_equip_ensure_tables();
     $name = trim((string) $request->get_param('name'));
     if ($name === '') return new WP_Error('invalid_data', 'Falta el nombre.', array('status' => 400));
+    // 11/12: las horas (workHours) son solo de un socio — el resto de este formulario (nombre,
+    // días "de siempre" work_days, bloques objetivo) sigue abierto a $equip_perm, como ya era.
+    // 12/12 (punto 8): el tiempo por bloque es del mismo grupo que las horas — solo un socio.
+    if (($request->get_param('workHours') !== null || $request->get_param('timePerBlockMin') !== null) && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas y el tiempo por bloque de un equipador solo los edita un socio.', array('status' => 403));
+    }
     $work_days = $request->get_param('workDays');
     $work_days = is_array($work_days) ? implode(',', array_map('sanitize_text_field', $work_days)) : '';
+    $work_hours = progreso_equip_sanear_work_hours($request->get_param('workHours'));
+    $time_per_block = progreso_equip_sanear_minutos_bloque($request->get_param('timePerBlockMin'));
     $wpdb->insert(progreso_equip_table('workers'), array(
-        'name'       => sanitize_text_field($name),
-        'email'      => sanitize_email((string) $request->get_param('email')),
-        'work_days'  => $work_days,
-        'blocks_min' => intval($request->get_param('blocksMin')) ?: 1,
-        'blocks_max' => intval($request->get_param('blocksMax')) ?: 2,
-        'is_lead'    => $request->get_param('isLead') ? 1 : 0,
-        'active'     => 1,
-        'eventual'   => $request->get_param('eventual') ? 1 : 0,
-    ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d'));
+        'name'               => sanitize_text_field($name),
+        'email'              => sanitize_email((string) $request->get_param('email')),
+        'work_days'          => $work_days,
+        'blocks_min'         => intval($request->get_param('blocksMin')) ?: 1,
+        'blocks_max'         => intval($request->get_param('blocksMax')) ?: 2,
+        'is_lead'            => $request->get_param('isLead') ? 1 : 0,
+        'active'             => 1,
+        'eventual'           => $request->get_param('eventual') ? 1 : 0,
+        'work_hours'         => $work_hours,
+        'time_per_block_min' => $time_per_block,
+    ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d', '%s', '%d'));
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
@@ -19571,6 +23797,11 @@ function progreso_equip_update_worker($request) {
     // escribir su propio email aquí y marcarse is_lead=1 para autonombrarse jefe.
     if (($request->get_param('email') !== null || $request->get_param('isLead') !== null) && !progreso_equip_puede_todo_compe()) {
         return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede cambiar el email o el responsable de un trabajador.', array('status' => 403));
+    }
+    // 11/12: igual que al crear — las horas son solo de un socio.
+    // 12/12 (punto 8): el tiempo por bloque es del mismo grupo que las horas — solo un socio.
+    if (($request->get_param('workHours') !== null || $request->get_param('timePerBlockMin') !== null) && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas y el tiempo por bloque de un equipador solo los edita un socio.', array('status' => 403));
     }
     $upd = array(); $fmt = array();
     if ($request->get_param('name') !== null)  { $upd['name']  = sanitize_text_field($request->get_param('name'));  $fmt[] = '%s'; }
@@ -19585,6 +23816,14 @@ function progreso_equip_update_worker($request) {
     if ($request->get_param('isLead') !== null)    { $upd['is_lead']    = $request->get_param('isLead') ? 1 : 0;    $fmt[] = '%d'; }
     if ($request->get_param('active') !== null)    { $upd['active']     = $request->get_param('active') ? 1 : 0;    $fmt[] = '%d'; }
     if ($request->get_param('eventual') !== null)  { $upd['eventual']   = $request->get_param('eventual') ? 1 : 0;  $fmt[] = '%d'; }
+    if ($request->get_param('workHours') !== null) {
+        $wh = progreso_equip_sanear_work_hours($request->get_param('workHours'));
+        if ($wh !== null) { $upd['work_hours'] = $wh; $fmt[] = '%s'; }
+    }
+    if ($request->get_param('timePerBlockMin') !== null) {
+        $upd['time_per_block_min'] = progreso_equip_sanear_minutos_bloque($request->get_param('timePerBlockMin'));
+        $fmt[] = '%d';
+    }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('workers'), $upd, array('id' => $id), $fmt, array('%d'));
     return rest_ensure_response(array('success' => true));
@@ -19740,26 +23979,31 @@ function progreso_equip_get_weeks_historico() {
 function progreso_equip_merge_rolled_task($week_id, $assignment_id, $type_id, $target_date, $params, $max_postponed, $earliest_original, $original_worker_id) {
     global $wpdb;
     $tasks_table = progreso_equip_table('tasks');
-    $assignments_table = progreso_equip_table('assignments');
 
+    // 12/12 (arreglo, probado en vivo — "la arrastrada de Ana apareció en la columna de Álvaro"):
+    // antes se buscaba "ya hay una tarjeta de este tipo en la semana" (a.week_id), sin mirar de
+    // quién — así que si dos personas arrastraban el mismo tipo, la segunda se fundía en la de
+    // la primera. Ahora se busca por assignment_id (de la PERSONA destino), nunca por semana.
     $existing = $wpdb->get_row($wpdb->prepare(
-        "SELECT t.* FROM {$tasks_table} t
-         JOIN {$assignments_table} a ON a.id = t.assignment_id
-         WHERE a.week_id = %d AND t.task_type_id = %s AND t.done = 0 AND t.moved_to_task_id IS NULL
-           AND t.status != 'descartada'
-         ORDER BY t.id ASC LIMIT 1",
-        $week_id, $type_id
+        "SELECT * FROM {$tasks_table}
+         WHERE assignment_id = %d AND task_type_id = %s AND done = 0 AND moved_to_task_id IS NULL
+           AND status != 'descartada'
+         ORDER BY id ASC LIMIT 1",
+        $assignment_id, $type_id
     ), ARRAY_A);
 
     if ($existing) {
         $existing_original = $existing['original_date'] ?: $existing['task_date'];
         $new_original = ($earliest_original !== null && $earliest_original < $existing_original) ? $earliest_original : $existing_original;
         $new_original_worker = $existing['original_worker_id'] ? intval($existing['original_worker_id']) : $original_worker_id;
+        // 12/12 (fase 2, bloque 6): las arrastradas van en su propia banda de orden (100 — detrás
+        // de compe, delante del resto) aunque la tarjeta ya existiera con otro sort_order.
         $wpdb->update($tasks_table, array(
             'postponed_count'    => max(intval($existing['postponed_count']), $max_postponed + 1),
             'original_date'      => $new_original,
             'original_worker_id' => $new_original_worker,
-        ), array('id' => intval($existing['id'])), array('%d', '%s', '%d'), array('%d'));
+            'sort_order'         => 100,
+        ), array('id' => intval($existing['id'])), array('%d', '%s', '%d', '%d'), array('%d'));
         return intval($existing['id']);
     }
 
@@ -19773,7 +24017,8 @@ function progreso_equip_merge_rolled_task($week_id, $assignment_id, $type_id, $t
         'original_date'       => $earliest_original,
         'postponed_count'     => $max_postponed + 1,
         'original_worker_id'  => $original_worker_id,
-    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d'));
+        'sort_order'          => 100,
+    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d', '%d'));
     return $wpdb->insert_id;
 }
 
@@ -19819,48 +24064,67 @@ function progreso_equip_sweep_overdue_into_current_week() {
          WHERE a.week_id = %d", $week_id
     ), ARRAY_A);
     if (!$assignments) return;
-    $target = null;
-    foreach ($assignments as $a) { if ($a['is_lead']) { $target = $a; break; } }
-    if (!$target) $target = $assignments[0];
+    $assignments_by_worker = array();
+    foreach ($assignments as $a) $assignments_by_worker[intval($a['worker_id'])] = $a;
+    $lead = null;
+    foreach ($assignments as $a) { if ($a['is_lead']) { $lead = $a; break; } }
+    if (!$lead) $lead = $assignments[0];
 
     $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
     $cerrados = blokes_club_days_cerrados($week['start_date'], date('Y-m-d', strtotime($week['start_date']) + 6 * 86400));
-    $work_days = array_filter(explode(',', $target['work_days'] !== '' ? $target['work_days'] : $target['worker_work_days']));
-    $dates = array();
-    foreach ($work_days as $wd) {
-        if (!isset($day_offset[$wd])) continue;
-        $d = date('Y-m-d', strtotime($week['start_date']) + $day_offset[$wd] * 86400);
-        if ($d >= $today && !isset($cerrados[$d])) $dates[] = $d;
-    }
-    sort($dates);
-    if (empty($dates)) $dates[] = $today;
-    $n = count($dates);
-
-    $pending_by_type = array();
-    foreach ($pending as $old) { $pending_by_type[$old['task_type_id']][] = $old; }
-
-    $i = 0;
-    foreach ($pending_by_type as $type_id => $olds) {
-        $max_postponed = 0; $earliest_original = null; $original_worker_id = null;
-        foreach ($olds as $old) {
-            $max_postponed = max($max_postponed, intval($old['postponed_count']));
-            $od = $old['original_date'] ?: $old['task_date'];
-            if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
-            if ($original_worker_id === null) {
-                $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
-            }
+    // 12/12 (arreglo, probado en vivo — "la arrastrada apareció en la columna del responsable en
+    // vez de en la de quien la tenía"): antes esto se calculaba UNA vez para el responsable y
+    // todo el mundo se arrastraba ahí; ahora cada persona recoge lo suyo, en sus propios días.
+    $dates_cache = array();
+    $dates_for = function($a) use (&$dates_cache, $day_offset, $cerrados, $week, $today) {
+        $aid = intval($a['id']);
+        if (isset($dates_cache[$aid])) return $dates_cache[$aid];
+        $work_days = array_filter(explode(',', $a['work_days'] !== '' ? $a['work_days'] : $a['worker_work_days']));
+        $dates = array();
+        foreach ($work_days as $wd) {
+            if (!isset($day_offset[$wd])) continue;
+            $d = date('Y-m-d', strtotime($week['start_date']) + $day_offset[$wd] * 86400);
+            if ($d >= $today && !isset($cerrados[$d])) $dates[] = $d;
         }
-        $target_date = $dates[$i % $n];
-        $i++;
-        $new_task_id = progreso_equip_merge_rolled_task(
-            $week_id, intval($target['id']), $type_id, $target_date, $olds[0]['params'],
-            $max_postponed, $earliest_original, $original_worker_id
-        );
-        foreach ($olds as $old) {
-            $wpdb->update($tasks_table,
-                array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
-                array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+        sort($dates);
+        if (empty($dates)) $dates[] = $today;
+        $dates_cache[$aid] = $dates;
+        return $dates;
+    };
+
+    $pending_by_worker_type = array();
+    foreach ($pending as $old) {
+        $origen = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+        $pending_by_worker_type[$origen][$old['task_type_id']][] = $old;
+    }
+
+    foreach ($pending_by_worker_type as $origen_worker_id => $por_tipo) {
+        $destino = isset($assignments_by_worker[$origen_worker_id]) ? $assignments_by_worker[$origen_worker_id] : $lead;
+        $dates = $dates_for($destino);
+        $n = count($dates);
+        $i = 0;
+        foreach ($por_tipo as $type_id => $olds) {
+            $max_postponed = 0; $earliest_original = null; $original_worker_id = null;
+            foreach ($olds as $old) {
+                $max_postponed = max($max_postponed, intval($old['postponed_count']));
+                $od = $old['original_date'] ?: $old['task_date'];
+                if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
+                if ($original_worker_id === null) {
+                    $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+                }
+            }
+            $target_date = $dates[$i % $n];
+            $i++;
+            $new_task_id = progreso_equip_merge_rolled_task(
+                $week_id, intval($destino['id']), $type_id, $target_date, $olds[0]['params'],
+                $max_postponed, $earliest_original, $original_worker_id
             );
+            foreach ($olds as $old) {
+                $wpdb->update($tasks_table,
+                    array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
+                    array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+                );
+            }
         }
     }
 }
@@ -19898,6 +24162,23 @@ function progreso_equip_semana_es_de_compe($start_date) {
         $precompe_inicio = date('Y-m-d', strtotime($c['comp_date']) - intval($c['lead_weeks']) * 7 * 86400);
         $compe_fin = $c['comp_end_date'] ?: $c['comp_date'];
         if ($start_date <= $compe_fin && $fin >= $precompe_inicio) return true;
+    }
+    return false;
+}
+
+// Periodicidad "semana de compe y la siguiente" (bloque 1, Ramiro 11/12) — distinto de
+// progreso_equip_semana_es_de_compe() de arriba (esa es para saltar la rotación de zonas y
+// también cuenta la precompe; esta es solo para saber si toca un tipo de tarea: la semana en
+// la que cae comp_date, o la semana justo después).
+function progreso_equip_semana_toca_tipo_compe($start_date) {
+    global $wpdb;
+    $fin = date('Y-m-d', strtotime($start_date) + 6 * 86400);
+    $semana_anterior_lunes = date('Y-m-d', strtotime($start_date) - 7 * 86400);
+    $semana_anterior_fin = date('Y-m-d', strtotime($start_date) - 86400);
+    $comps = $wpdb->get_col("SELECT comp_date FROM " . progreso_equip_table('competitions') . " WHERE is_test = 0");
+    foreach ($comps as $comp_date) {
+        if ($comp_date >= $start_date && $comp_date <= $fin) return true;
+        if ($comp_date >= $semana_anterior_lunes && $comp_date <= $semana_anterior_fin) return true;
     }
     return false;
 }
@@ -20104,10 +24385,17 @@ function progreso_equip_create_week($request) {
         $a_work_days_in = $a['workDays'] ?? null;
         $work_days_override = is_array($a_work_days_in) ? implode(',', array_map('sanitize_text_field', $a_work_days_in)) : '';
 
+        // v30 ("Poner bloques" ya no es una tarea): por defecto, quien tiene tiempo por bloque
+        // puesto empieza la semana con el objetivo de bloques por crear (el máximo de su
+        // blocksMin-blocksMax) en la cabecera; quien no, sin el apartado (NULL, "Poner bloques"
+        // sale como botón para activarlo a mano).
+        $blocks_objetivo_default = !empty($worker['time_per_block_min']) ? max($blocks_min, $blocks_max) : null;
+
         $wpdb->insert($assignments_table, array(
             'week_id' => $week_id, 'worker_id' => $worker_id, 'subzones' => implode(',', $a_subzones),
             'blocks_min' => $blocks_min, 'blocks_max' => $blocks_max, 'work_days' => $work_days_override, 'status' => 'pendiente',
-        ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s'));
+            'blocks_objetivo' => $blocks_objetivo_default,
+        ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s', '%d'));
         $assignment_id = $wpdb->insert_id;
         $created_assignments[] = $assignment_id;
 
@@ -20137,14 +24425,22 @@ function progreso_equip_create_week($request) {
         ? $crew[$lead_worker_id]
         : (!empty($crew) ? reset($crew) : null);
 
-    // 2. Nada se pierde: cualquier tarea sin hacer de una semana anterior que
-    //    todavía no se movió a mano (postpone) pasa sola a esta semana nueva,
-    //    asignada al responsable, y queda marcada "retrasada" en su semana de
-    //    origen. Una sola tarjeta por tipo de tarea (si hay varias sueltas del
-    //    mismo tipo esperando, se juntan en una, con el recuento de retrasos
-    //    más alto) para no acumular duplicados semana tras semana.
+    // 2. Nada se pierde: cualquier tarea sin hacer de una semana anterior que todavía no se
+    //    movió a mano (postpone) pasa sola a esta semana nueva, a LA MISMA PERSONA que la tenía
+    //    si sigue en el equipo esta semana (si no, al responsable), y queda marcada "retrasada"
+    //    en su semana de origen. Una sola tarjeta por tipo de tarea y persona (si hay varias
+    //    sueltas del mismo tipo esperando, se juntan en una, con el recuento de retrasos más
+    //    alto) para no acumular duplicados semana tras semana.
+    // 12/12 (arreglo, probado en vivo — "la arrastrada de Ana apareció en la columna de Álvaro,
+    // saltándose la semana del 14 y cayendo en la del 21"): (a) antes todo se juntaba en el
+    // responsable sin mirar de quién era la tarea — ahora cada persona recoge la suya; (b) si ya
+    // existe una semana anterior a esta (creada pero que todavía no ha empezado) que debería
+    // recogerla primero, se le deja a ella — progreso_equip_sweep_overdue_into_current_week() la
+    // recoge sola en cuanto le toque ser "la semana actual" — para no saltársela al crear una
+    // semana más adelante por adelantado (cowork probando varias semanas de golpe).
     $rolled_type_ids = array();
-    if ($rollover_target) {
+    $rolled_by_worker = array(); // worker_id => nº de tareas arrastradas, para el aviso del paso 4
+    if (!empty($crew)) {
         // Solo se arrastran tareas cuyo día ya ha pasado (no las de la
         // semana en curso que todavía no han llegado a su fecha): una
         // semana nueva puede crearse mientras la anterior aún no termina.
@@ -20160,39 +24456,52 @@ function progreso_equip_create_week($request) {
              JOIN " . progreso_equip_table('weeks') . " wk ON wk.id = a.week_id
              WHERE t.task_date < %s AND t.done = 0 AND t.moved_to_task_id IS NULL
                AND t.status != 'descartada'
-               AND wk.start_date < %s AND wk.id != %d AND wk.is_test = %d",
-            $today, $start_date, $week_id, $is_test
+               AND wk.start_date < %s AND wk.id != %d AND wk.is_test = %d
+               AND NOT EXISTS (
+                   SELECT 1 FROM " . progreso_equip_table('weeks') . " wk2
+                   WHERE wk2.archived = 0 AND wk2.is_test = %d
+                     AND wk2.start_date > wk.start_date AND wk2.start_date < %s
+               )",
+            $today, $start_date, $week_id, $is_test, $is_test, $start_date
         ), ARRAY_A);
-        $pending_by_type = array();
-        foreach ($pending as $old) { $pending_by_type[$old['task_type_id']][] = $old; }
+        $pending_by_worker_type = array();
+        foreach ($pending as $old) {
+            $origen = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+            $pending_by_worker_type[$origen][$old['task_type_id']][] = $old;
+        }
 
-        $dates = $rollover_target['dates'];
-        $n = count($dates);
-        $i = 0;
-        foreach ($pending_by_type as $type_id => $olds) {
-            $rolled_type_ids[$type_id] = true;
-            $max_postponed = 0;
-            $earliest_original = null;
-            $original_worker_id = null;
-            foreach ($olds as $old) {
-                $max_postponed = max($max_postponed, intval($old['postponed_count']));
-                $od = $old['original_date'] ?: $old['task_date'];
-                if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
-                if ($original_worker_id === null) {
-                    $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+        foreach ($pending_by_worker_type as $origen_worker_id => $por_tipo) {
+            $destino = isset($crew[$origen_worker_id]) ? $crew[$origen_worker_id] : $rollover_target;
+            if (!$destino) continue;
+            $dates = $destino['dates'];
+            $n = count($dates);
+            $i = 0;
+            foreach ($por_tipo as $type_id => $olds) {
+                $rolled_type_ids[$type_id] = true;
+                $max_postponed = 0;
+                $earliest_original = null;
+                $original_worker_id = null;
+                foreach ($olds as $old) {
+                    $max_postponed = max($max_postponed, intval($old['postponed_count']));
+                    $od = $old['original_date'] ?: $old['task_date'];
+                    if ($earliest_original === null || $od < $earliest_original) $earliest_original = $od;
+                    if ($original_worker_id === null) {
+                        $original_worker_id = $old['original_worker_id'] ? intval($old['original_worker_id']) : intval($old['worker_id']);
+                    }
                 }
-            }
-            $target_date = $n > 0 ? $dates[$i % $n] : $start_date;
-            $i++;
-            $new_task_id = progreso_equip_merge_rolled_task(
-                $week_id, $rollover_target['assignment_id'], $type_id, $target_date, $olds[0]['params'],
-                $max_postponed, $earliest_original, $original_worker_id
-            );
-            foreach ($olds as $old) {
-                $wpdb->update($tasks_table,
-                    array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
-                    array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+                $target_date = $n > 0 ? $dates[$i % $n] : $start_date;
+                $i++;
+                $new_task_id = progreso_equip_merge_rolled_task(
+                    $week_id, $destino['assignment_id'], $type_id, $target_date, $olds[0]['params'],
+                    $max_postponed, $earliest_original, $original_worker_id
                 );
+                $rolled_by_worker[intval($destino['worker']['id'])] = ($rolled_by_worker[intval($destino['worker']['id'])] ?? 0) + 1;
+                foreach ($olds as $old) {
+                    $wpdb->update($tasks_table,
+                        array('status' => 'retrasada', 'moved_to_task_id' => $new_task_id),
+                        array('id' => intval($old['id'])), array('%s', '%d'), array('%d')
+                    );
+                }
             }
         }
     }
@@ -20202,12 +24511,27 @@ function progreso_equip_create_week($request) {
     //    toca ya (no hace falta esperar a que pasen las N semanas de una
     //    tarea que nunca se llegó a hacer). Si ya viene una retrasada de ese
     //    tipo (paso 2), no se genera otra — la retrasada ya cubre esta semana.
-    $rolled_count = count($rolled_type_ids);
 
     $due_types = array();
     foreach ($task_types as $type) {
         if (empty($type['recurring'])) continue; // tarea de proyecto puntual (compe): nunca se propone sola
+        // v30: "Poner bloques" ya no se propone como tarea — vive en assignments.blocks_objetivo
+        // (puesto más arriba al crear cada asignación de esta semana).
+        if ($type['id'] === 'poner_bloques') continue;
+        // 5/12 (Ramiro): tarea atada a una zona de la rotación (p. ej. "Revisar arañas" solo en
+        // la semana de la Cueva) — si el tipo tiene zonaId puesto, solo se propone sola cuando
+        // la zona de ESTA semana ($zona_sugerida_id, calculada más arriba) es esa misma; nunca
+        // afecta a lo que ya viene arrastrado (eso sigue cubriendo su semana da igual la zona).
+        if ($type['zonaId'] !== null && $type['zonaId'] !== $zona_sugerida_id) continue;
         if (isset($rolled_type_ids[$type['id']])) continue;
+        // 11/12 (bloque 1): periodicidad "semana de compe y la siguiente" — distinta de "cada N
+        // semanas", usa la fecha de la próxima/última compe en vez de cuándo se hizo por última
+        // vez. No es de dónde parte lo de más abajo (progreso_equip_semana_toca_tipo_compe()
+        // decide por sí sola).
+        if (($type['periodicidadModo'] ?? 'semanas') === 'compe') {
+            if (progreso_equip_semana_toca_tipo_compe($start_date)) $due_types[] = $type;
+            continue;
+        }
         $weeks_n = max(1, intval($type['periodicityWeeks']));
         if ($weeks_n <= 1) { $due_types[] = $type; continue; }
         $last = $wpdb->get_var($wpdb->prepare(
@@ -20216,6 +24540,16 @@ function progreso_equip_create_week($request) {
         $gap = $weeks_n * 7 * 86400 - 86400; // un día de margen por redondeo
         if (!$last || (strtotime($start_date) - strtotime($last)) >= $gap) $due_types[] = $type;
     }
+    // 12/12 (fase 2, bloque 6): "el auto-reparto propone un orden inicial (primero compe, luego
+    // arrastradas, luego el resto)" — las arrastradas ya se insertaron en el paso 2 con
+    // sort_order 100; aquí solo hace falta que, dentro de $due_types, compe vaya antes que el
+    // resto (banda 0 vs 200 en el paso 5) — usort es estable desde PHP 8, así que el orden
+    // relativo dentro de cada banda no cambia.
+    usort($due_types, function($a, $b) {
+        $pa = (($a['periodicidadModo'] ?? 'semanas') === 'compe') ? 0 : 1;
+        $pb = (($b['periodicidadModo'] ?? 'semanas') === 'compe') ? 0 : 1;
+        return $pa <=> $pb;
+    });
 
     // 4. ¿Quién recibe cada tarea que toca?
     //    - "lead_only": siempre al responsable (se marca a mano para lo que de verdad solo
@@ -20229,8 +24563,9 @@ function progreso_equip_create_week($request) {
     //      hecho en el histórico de la propia app; sin historial, turno rotatorio — igual que
     //      antes.
     $warnings = array();
-    if ($rolled_count > 0 && $rollover_target) {
-        $warnings[] = "{$rolled_count} tarea(s) retrasada(s) asignada(s) a {$rollover_target['worker']['name']} para repartir.";
+    foreach ($rolled_by_worker as $wid => $n) {
+        if (!isset($crew[$wid])) continue;
+        $warnings[] = "{$n} tarea(s) retrasada(s) asignada(s) a {$crew[$wid]['worker']['name']} para repartir.";
     }
     $rr_cursor = 0;
     foreach ($due_types as $type) {
@@ -20283,6 +24618,9 @@ function progreso_equip_create_week($request) {
             $default_params = array();
             if (in_array('subzona', $type['params'], true))  $default_params['subzona']  = $info['subzones'][0] ?? null;
             if (in_array('objetivo', $type['params'], true)) $default_params['objetivo'] = "{$info['blocks_min']}-{$info['blocks_max']}";
+            // Bloque 6: orden inicial propuesto — compe (0) antes que el resto (200) — $i ya
+            // refleja esa prioridad porque $due_types/$queue quedó ordenado arriba.
+            $banda = (($type['periodicidadModo'] ?? 'semanas') === 'compe') ? 0 : 200;
             $wpdb->insert($tasks_table, array(
                 'assignment_id'      => $info['assignment_id'],
                 'task_type_id'       => $type['id'],
@@ -20292,7 +24630,8 @@ function progreso_equip_create_week($request) {
                 'status'             => 'pendiente',
                 'original_date'      => $date,
                 'original_worker_id' => $info['worker']['id'],
-            ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d'));
+                'sort_order'         => $banda + $i,
+            ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d'));
         }
     }
 
@@ -20358,11 +24697,19 @@ function progreso_equip_get_week_detail($request) {
     $week = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id), ARRAY_A);
     if (!$week) return new WP_Error('not_found', 'Semana no encontrada.', array('status' => 404));
 
+    // 11/12: quitada de la semana (removed_at) ya no es una columna activa — sigue intacta
+    // para Ver histórico, pero no debe salir aquí (ni en "+Persona", que se calcula a partir
+    // de esta misma lista en el frontend).
     $assignments = $wpdb->get_results($wpdb->prepare(
         "SELECT a.*, w.name as worker_name, w.is_lead FROM " . progreso_equip_table('assignments') . " a
          JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
-         WHERE a.week_id = %d ORDER BY w.is_lead DESC, w.name ASC", $week_id
+         WHERE a.week_id = %d AND a.removed_at IS NULL ORDER BY w.is_lead DESC, w.name ASC", $week_id
     ), ARRAY_A);
+
+    // 12/12 (fase 2, bloque 4/5): antes de leer las tareas, recalcula en qué día cae cada una
+    // (apilado por orden sobre las horas efectivas) para quien ya tiene horas puestas — persiste
+    // la fecha que resulte, así que la SELECT de abajo ya la lee actualizada.
+    $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
 
     $assignment_ids = array_map(function($a) { return intval($a['id']); }, $assignments);
     $tasks_by_assignment  = array();
@@ -20373,7 +24720,7 @@ function progreso_equip_get_week_detail($request) {
         // equipo (contaba como pendiente/retrasada en Semana y en la tira) — se queda solo en
         // Ver histórico (progreso_equip_get_weeks_historico() no filtra por status).
         $tasks = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM " . progreso_equip_table('tasks') . " WHERE assignment_id IN ($ph) AND status != 'descartada' ORDER BY task_date ASC, id ASC",
+            "SELECT * FROM " . progreso_equip_table('tasks') . " WHERE assignment_id IN ($ph) AND status != 'descartada' ORDER BY task_date ASC, sort_order ASC, id ASC",
             ...$assignment_ids
         ), ARRAY_A);
         $moved_to_ids = array_values(array_filter(array_map(function($t) { return intval($t['moved_to_task_id']); }, $tasks)));
@@ -20401,10 +24748,11 @@ function progreso_equip_get_week_detail($request) {
                 // necesita saber qué tareas son de compe para ponerlas primero — antes no se
                 // mandaba, aunque la columna ya existe desde que se generan los planes de compe.
                 'competitionId' => $t['competition_id'] ? intval($t['competition_id']) : null,
+                'sortOrder' => intval($t['sort_order']),
             );
         }
         $blocks = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM " . progreso_equip_table('blocks') . " WHERE assignment_id IN ($ph) ORDER BY id ASC",
+            "SELECT * FROM " . progreso_equip_table('blocks') . " WHERE assignment_id IN ($ph) ORDER BY sort_order ASC, id ASC",
             ...$assignment_ids
         ), ARRAY_A);
         foreach ($blocks as $b) {
@@ -20412,6 +24760,9 @@ function progreso_equip_get_week_detail($request) {
                 'id' => intval($b['id']), 'subzone' => intval($b['subzone']), 'grade' => $b['grade_color'],
                 'holdSetIds' => array_values(array_filter(array_map('intval', explode(',', $b['hold_set_ids'])))),
                 'isTraverse' => (bool) $b['is_traverse'], 'done' => (bool) $b['done'], 'uploadedWebapp' => (bool) $b['uploaded_webapp'],
+                // v30: día/orden en la pila, igual que una tarea — progreso_equip_recalcular_
+                // apilado_semana() los calcula/persiste antes de que esta SELECT los lea.
+                'date' => $b['block_date'], 'sortOrder' => intval($b['sort_order']),
             );
         }
     }
@@ -20423,15 +24774,20 @@ function progreso_equip_get_week_detail($request) {
     foreach ($assignments as $a) $nombres_por_assignment[intval($a['id'])] = $a['worker_name'];
     $reales_por_assignment = progreso_equip_contar_blokes_reales_semana($week['start_date'], $nombres_por_assignment);
 
-    $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment) {
+    $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment, $hours_summary_por_assignment) {
         $id = intval($a['id']);
         return array(
             'id' => $id, 'workerId' => intval($a['worker_id']), 'workerName' => $a['worker_name'], 'isLead' => (bool) $a['is_lead'],
             'subzones' => array_values(array_filter(array_map('intval', explode(',', $a['subzones'])))),
             'blocksMin' => intval($a['blocks_min']), 'blocksMax' => intval($a['blocks_max']), 'status' => $a['status'],
             'workDays' => array_values(array_filter(explode(',', $a['work_days']))),
+            'workHoursOverride' => progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null),
+            'hoursSummary' => $hours_summary_por_assignment[$id] ?? null,
             'tasks' => $tasks_by_assignment[$id] ?? array(), 'blocks' => $blocks_by_assignment[$id] ?? array(),
             'blokesRealesCreados' => intval($reales_por_assignment[$id] ?? 0),
+            // v30: cuántos bloques quedan por crear esta semana (null = el apartado "Poner
+            // bloques" no sale para esta persona esta semana).
+            'blocksObjetivo' => $a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : null,
         );
     }, $assignments);
 
@@ -20466,6 +24822,29 @@ function progreso_equip_update_assignment($request) {
     }
     if ($request->get_param('blocksMin') !== null) { $upd['blocks_min'] = intval($request->get_param('blocksMin')); $fmt[] = '%d'; }
     if ($request->get_param('blocksMax') !== null) { $upd['blocks_max'] = intval($request->get_param('blocksMax')); $fmt[] = '%d'; }
+    // v30 ("Poner bloques" en la cabecera): cuántos quedan por crear esta semana — solo Álvaro,
+    // Eva o un socio lo sube/baja o lo quita; `blocksObjetivoQuitar` borra el apartado entero
+    // (vuelve a NULL, "sin Poner bloques esta semana").
+    if ($request->get_param('blocksObjetivo') !== null || $request->get_param('blocksObjetivoQuitar')) {
+        if (!progreso_equip_puede_todo_compe()) {
+            return new WP_Error('forbidden', 'El objetivo de "Poner bloques" de esta semana solo lo cambia Álvaro, Eva o un socio.', array('status' => 403));
+        }
+        if ($request->get_param('blocksObjetivoQuitar')) {
+            $upd['blocks_objetivo'] = null;
+        } else {
+            $upd['blocks_objetivo'] = max(0, intval($request->get_param('blocksObjetivo')));
+        }
+        $fmt[] = '%d';
+    }
+    // 11/12 (bloque 3, "Editar días" de una semana concreta pasa a poder tocar también las
+    // horas): solo un socio, igual que las horas "de siempre" del equipador. null (campo
+    // presente pero vacío) borra el override — vuelve a usar las horas del equipador.
+    if ($request->get_param('workHoursOverride') !== null) {
+        if (!blokes_es_socio()) return new WP_Error('forbidden', 'Las horas de una semana solo las edita un socio.', array('status' => 403));
+        $who = $request->get_param('workHoursOverride');
+        $upd['work_hours_override'] = ($who === '' || $who === false) ? null : progreso_equip_sanear_work_hours($who);
+        $fmt[] = '%s';
+    }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('assignments'), $upd, array('id' => $id), $fmt, array('%d'));
     return rest_ensure_response(array('success' => true));
@@ -20489,19 +24868,171 @@ function progreso_equip_week_add_assignment($request) {
     $worker = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('workers') . " WHERE id = %d", $worker_id), ARRAY_A);
     if (!$worker) return new WP_Error('not_found', 'Trabajador no encontrado.', array('status' => 404));
 
-    $existe = $wpdb->get_var($wpdb->prepare(
-        "SELECT id FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND worker_id = %d", $week_id, $worker_id
-    ));
-    if ($existe) return new WP_Error('duplicate', 'Esa persona ya tiene una asignación esta semana.', array('status' => 409, 'assignmentId' => intval($existe)));
+    $existe = $wpdb->get_row($wpdb->prepare(
+        "SELECT id, removed_at FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND worker_id = %d", $week_id, $worker_id
+    ), ARRAY_A);
+    if ($existe && $existe['removed_at'] === null) {
+        return new WP_Error('duplicate', 'Esa persona ya tiene una asignación esta semana.', array('status' => 409, 'assignmentId' => intval($existe['id'])));
+    }
 
     $work_days_in = $request->get_param('workDays');
     $work_days = is_array($work_days_in) ? implode(',', array_map('sanitize_text_field', $work_days_in)) : '';
+    // 11/12: si ya se había quitado de esta semana (removed_at), se reactiva la misma fila en
+    // vez de crear otra — nada de lo de antes de quitarla (tareas hechas, bloques) se pierde ni
+    // se duplica.
+    if ($existe) {
+        $wpdb->update(progreso_equip_table('assignments'),
+            array('removed_at' => null, 'work_days' => $work_days),
+            array('id' => intval($existe['id'])), array('%s', '%s'), array('%d'));
+        return rest_ensure_response(array('success' => true, 'assignmentId' => intval($existe['id'])));
+    }
+    $blocks_objetivo_default = !empty($worker['time_per_block_min']) ? max(intval($worker['blocks_min']), intval($worker['blocks_max'])) : null;
     $wpdb->insert(progreso_equip_table('assignments'), array(
         'week_id' => $week_id, 'worker_id' => $worker_id, 'subzones' => '',
         'blocks_min' => intval($worker['blocks_min']), 'blocks_max' => intval($worker['blocks_max']),
-        'work_days' => $work_days, 'status' => 'pendiente',
-    ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s'));
+        'work_days' => $work_days, 'status' => 'pendiente', 'blocks_objetivo' => $blocks_objetivo_default,
+    ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s', '%d'));
     return rest_ensure_response(array('success' => true, 'assignmentId' => $wpdb->insert_id));
+}
+
+// POST /equipacion/assignments/{id}/quitar — "Quitar de la semana" (Ramiro 11/12): a diferencia
+// del DELETE de abajo, aquí la persona puede tener tareas sin hacer y bloques puestos — nada se
+// pierde. Las tareas sin hacer de verdad (ni ya movidas -retrasada- ni cerradas -descartada-)
+// pasan al responsable de esta semana (o, si quien se quita ES el responsable o no hay
+// responsable, a cualquier otra persona que quede); las hechas y los bloques se quedan tal cual,
+// atados a esta misma fila, que nunca se borra — solo se marca removed_at para que
+// progreso_equip_get_week_detail() deje de enseñarla como columna activa (sigue intacta en Ver
+// histórico). removeFromNextWeek=1 hace lo mismo en la semana siguiente, si ya existe y la
+// persona sigue en ella.
+// POST /equipacion/assignments/{id}/orden — nuevo orden de "hacerlo" para las tareas de esta
+// persona esta semana (fase 2, bloque 6): `taskIds` con TODOS los ids activos de esa asignación,
+// en el orden que deben quedar. progreso_equip_get_week_detail() recalcula el apilado por día a
+// partir de este orden la próxima vez que se lea la semana (progreso_equip_recalcular_apilado_
+// semana()) — aquí solo se guarda la posición, nunca la fecha.
+function progreso_equip_reordenar_tareas($request) {
+    global $wpdb;
+    $assignment_id = intval($request['id']);
+    // v30: la pila mezcla tareas y bloques (cada uno con su propio sort_order, en su propia
+    // tabla) — el orden que manda el arrastre es una lista de { kind: 'task'|'block', id } para
+    // poder reordenar los dos tipos juntos.
+    $items_in = (array) $request->get_param('items');
+    $items = array();
+    foreach ($items_in as $it) {
+        $kind = is_array($it) ? ($it['kind'] ?? null) : null;
+        $id = is_array($it) ? intval($it['id'] ?? 0) : 0;
+        if (!$id || !in_array($kind, array('task', 'block'), true)) continue;
+        $items[] = array('kind' => $kind, 'id' => $id);
+    }
+    if (!$items) return new WP_Error('invalid_data', 'Falta el orden (items).', array('status' => 400));
+
+    $task_ids = array_values(array_unique(array_map(function($it) { return $it['id']; }, array_filter($items, function($it) { return $it['kind'] === 'task'; }))));
+    $block_ids = array_values(array_unique(array_map(function($it) { return $it['id']; }, array_filter($items, function($it) { return $it['kind'] === 'block'; }))));
+
+    if ($task_ids) {
+        $existentes_t = array_map('intval', $wpdb->get_col($wpdb->prepare(
+            "SELECT id FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
+        )));
+        foreach ($task_ids as $tid) {
+            if (!in_array($tid, $existentes_t, true)) {
+                return new WP_Error('invalid_data', 'Esa tarea no es de esta persona esta semana.', array('status' => 400));
+            }
+        }
+    }
+    if ($block_ids) {
+        $existentes_b = array_map('intval', $wpdb->get_col($wpdb->prepare(
+            "SELECT id FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
+        )));
+        foreach ($block_ids as $bid) {
+            if (!in_array($bid, $existentes_b, true)) {
+                return new WP_Error('invalid_data', 'Ese bloque no es de esta persona esta semana.', array('status' => 400));
+            }
+        }
+    }
+
+    foreach ($items as $i => $it) {
+        $table = $it['kind'] === 'block' ? progreso_equip_table('blocks') : progreso_equip_table('tasks');
+        $wpdb->update($table, array('sort_order' => $i), array('id' => $it['id']), array('%d'), array('%d'));
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
+function progreso_equip_quitar_assignment($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $resultado = progreso_equip_quitar_assignment_una($id);
+    if (is_wp_error($resultado)) return $resultado;
+
+    $siguiente = null;
+    if ($request->get_param('removeFromNextWeek')) {
+        $semana = $wpdb->get_row($wpdb->prepare(
+            "SELECT a.worker_id, wk.start_date FROM " . progreso_equip_table('assignments') . " a
+             JOIN " . progreso_equip_table('weeks') . " wk ON wk.id = a.week_id
+             WHERE a.id = %d", $id
+        ), ARRAY_A);
+        if ($semana) {
+            $next_monday = date('Y-m-d', strtotime($semana['start_date']) + 7 * 86400);
+            $next_assignment_id = $wpdb->get_var($wpdb->prepare(
+                "SELECT a2.id FROM " . progreso_equip_table('assignments') . " a2
+                 JOIN " . progreso_equip_table('weeks') . " wk2 ON wk2.id = a2.week_id
+                 WHERE wk2.start_date = %s AND a2.worker_id = %d AND a2.removed_at IS NULL",
+                $next_monday, intval($semana['worker_id'])
+            ));
+            if ($next_assignment_id) {
+                $r2 = progreso_equip_quitar_assignment_una(intval($next_assignment_id));
+                if (!is_wp_error($r2)) $siguiente = $r2;
+            }
+        }
+    }
+
+    return rest_ensure_response(array('success' => true, 'quitada' => $resultado, 'siguienteSemana' => $siguiente));
+}
+
+// Lógica de una sola asignación — la función de arriba la llama dos veces cuando también hay
+// que quitar de la semana siguiente. Nunca borra la fila (para no perder tareas hechas/bloques).
+function progreso_equip_quitar_assignment_una($id) {
+    global $wpdb;
+    $assignments_table = progreso_equip_table('assignments');
+    $tasks_table = progreso_equip_table('tasks');
+    $a = $wpdb->get_row($wpdb->prepare(
+        "SELECT a.*, w.name as worker_name FROM {$assignments_table} a
+         JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
+         WHERE a.id = %d", $id
+    ), ARRAY_A);
+    if (!$a) return new WP_Error('not_found', 'Asignación no encontrada.', array('status' => 404));
+    if ($a['removed_at'] !== null) {
+        return array('workerName' => $a['worker_name'], 'reasignadas' => 0, 'reasignadoA' => null, 'yaEstaba' => true);
+    }
+
+    $pendientes = $wpdb->get_results($wpdb->prepare(
+        "SELECT id FROM {$tasks_table} WHERE assignment_id = %d AND done = 0 AND status NOT IN ('retrasada', 'descartada')",
+        $id
+    ), ARRAY_A);
+
+    $destino = null;
+    if ($pendientes) {
+        $destino = $wpdb->get_row($wpdb->prepare(
+            "SELECT a2.id AS id, w2.name AS name FROM {$assignments_table} a2
+             JOIN " . progreso_equip_table('workers') . " w2 ON w2.id = a2.worker_id
+             WHERE a2.week_id = %d AND a2.id != %d AND a2.removed_at IS NULL
+             ORDER BY w2.is_lead DESC, w2.name ASC LIMIT 1",
+            intval($a['week_id']), $id
+        ), ARRAY_A);
+        if (!$destino) {
+            return new WP_Error('sin_destino', "{$a['worker_name']} tiene " . count($pendientes) . " tarea(s) sin hacer y es la única persona de esta semana — no hay a quién pasárselas.", array('status' => 409));
+        }
+        $ids = array_map(function($t) { return intval($t['id']); }, $pendientes);
+        $ph = implode(',', array_fill(0, count($ids), '%d'));
+        $wpdb->query($wpdb->prepare("UPDATE {$tasks_table} SET assignment_id = %d WHERE id IN ($ph)", intval($destino['id']), ...$ids));
+    }
+
+    $wpdb->update($assignments_table, array('removed_at' => current_time('mysql')), array('id' => $id), array('%s'), array('%d'));
+
+    return array(
+        'workerName' => $a['worker_name'],
+        'reasignadas' => count($pendientes),
+        'reasignadoA' => $destino['name'] ?? null,
+        'yaEstaba' => false,
+    );
 }
 
 // DELETE /equipacion/assignments/{id} — solo si está vacía (sin tareas, sin bloques): para
@@ -20745,7 +25276,7 @@ function progreso_equip_update_task($request) {
     // pero editarla, moverla de persona, cambiarle el día, el texto o la subzona es solo de
     // Álvaro o un socio — esos campos SÍ llegan por este mismo endpoint, así que el filtro va
     // aquí dentro, no en el permission_callback de la ruta (que tiene que dejar pasar "done").
-    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona');
+    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona', 'objetivo');
     foreach ($campos_restringidos as $campo) {
         if ($request->get_param($campo) !== null && !progreso_equip_puede_todo_compe()) {
             return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede editar, mover o cambiar de día una tarea.', array('status' => 403));
@@ -20805,7 +25336,7 @@ function progreso_equip_update_task($request) {
     }
     // Editar el texto (tareas de texto libre), las notas (Ramiro, 5/11 06:54) o la subzona
     // (cowork, 11/11 05:40: "+ Tarea" ya admitía subzona al crear, pero editarla no se podía).
-    if ($request->get_param('customText') !== null || $request->get_param('notas') !== null || $request->get_param('subzona') !== null) {
+    if ($request->get_param('customText') !== null || $request->get_param('notas') !== null || $request->get_param('subzona') !== null || $request->get_param('objetivo') !== null) {
         $row = $wpdb->get_row($wpdb->prepare("SELECT task_type_id, params FROM " . progreso_equip_table('tasks') . " WHERE id = %d", $id), ARRAY_A);
         if (!$row) return new WP_Error('not_found', 'Tarea no encontrada.', array('status' => 404));
         $params = json_decode($row['params'], true) ?: array();
@@ -20821,6 +25352,12 @@ function progreso_equip_update_task($request) {
         if ($request->get_param('subzona') !== null) {
             $subzona = intval($request->get_param('subzona'));
             if ($subzona < 1 || $subzona > 8) unset($params['subzona']); else $params['subzona'] = $subzona;
+        }
+        // 12/12 (punto 8, ronda 2): el objetivo de "Poner bloques" de ESTA semana — se guarda
+        // como número plano (0 incluido, "esta semana no toca poner bloques") en vez del rango
+        // "min-max" que trae por defecto al crearse.
+        if ($request->get_param('objetivo') !== null && $row['task_type_id'] === 'poner_bloques') {
+            $params['objetivo'] = (string) max(0, intval($request->get_param('objetivo')));
         }
         $upd['params'] = wp_json_encode($params ?: new stdClass()); $fmt[] = '%s';
     }
@@ -20899,9 +25436,9 @@ function progreso_equip_cerrar_arrastradas($request) {
 // Las tareas no se cancelan: solo se mueven a la semana siguiente. La
 // original se queda en su semana marcada "retrasada" (histórico de lo que
 // se fue quedando atrás) y se crea una copia en la semana siguiente para
-// el responsable, que la reparte. Si esa semana siguiente no existe
-// todavía, la tarea queda "retrasada" sin copia — progreso_equip_create_week
-// la recoge sola en cuanto se cree esa semana.
+// la MISMA persona (si ya no está esa semana, al responsable). Si esa
+// semana siguiente no existe todavía, la tarea queda "retrasada" sin copia
+// — progreso_equip_create_week la recoge sola en cuanto se cree esa semana.
 function progreso_equip_postpone_task($request) {
     global $wpdb;
     $id = intval($request['id']);
@@ -20931,23 +25468,34 @@ function progreso_equip_postpone_task($request) {
         return rest_ensure_response(array('success' => true, 'queued' => true));
     }
 
-    $lead_assignment = $wpdb->get_row($wpdb->prepare(
-        "SELECT a.id FROM " . progreso_equip_table('assignments') . " a
-         JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
-         WHERE a.week_id = %d ORDER BY w.is_lead DESC, a.id ASC LIMIT 1", intval($next_week['id'])
+    // 12/12 (arreglo, probado en vivo — "tiene que ir a la misma persona, no al responsable"):
+    // primero se busca la asignación de la MISMA persona que tenía la tarea en la semana
+    // siguiente; solo si ya no está en el equipo esa semana se cae al responsable.
+    $origen_worker_id = $task['original_worker_id'] ? intval($task['original_worker_id']) : intval($task['worker_id']);
+    $destino_assignment = $wpdb->get_row($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('assignments') . " WHERE week_id = %d AND worker_id = %d LIMIT 1",
+        intval($next_week['id']), $origen_worker_id
     ), ARRAY_A);
-    if (!$lead_assignment) {
+    if (!$destino_assignment) {
+        $destino_assignment = $wpdb->get_row($wpdb->prepare(
+            "SELECT a.id FROM " . progreso_equip_table('assignments') . " a
+             JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
+             WHERE a.week_id = %d ORDER BY w.is_lead DESC, a.id ASC LIMIT 1", intval($next_week['id'])
+        ), ARRAY_A);
+    }
+    if (!$destino_assignment) {
         $wpdb->update($tasks_table, array('status' => 'retrasada'), array('id' => $id), array('%s'), array('%d'));
         return rest_ensure_response(array('success' => true, 'queued' => true));
     }
 
     // Igual que el barrido y el arrastre al crear semana: si en la semana siguiente ya hay una
-    // tarjeta pendiente de este mismo tipo, se junta con ella (sube su ×n) en vez de crear una
-    // segunda tarjeta del mismo tipo esa semana (cowork, 1/11 17:20 — «regar» salía duplicada).
+    // tarjeta pendiente de este mismo tipo PARA ESA MISMA PERSONA, se junta con ella (sube su
+    // ×n) en vez de crear una segunda tarjeta del mismo tipo esa semana (cowork, 1/11 17:20 —
+    // «regar» salía duplicada).
     $new_task_id = progreso_equip_merge_rolled_task(
-        intval($next_week['id']), intval($lead_assignment['id']), $task['task_type_id'], $next_start, $task['params'],
+        intval($next_week['id']), intval($destino_assignment['id']), $task['task_type_id'], $next_start, $task['params'],
         intval($task['postponed_count']), $task['original_date'] ?: $task['task_date'],
-        $task['original_worker_id'] ? intval($task['original_worker_id']) : intval($task['worker_id'])
+        $origen_worker_id
     );
 
     $wpdb->update($tasks_table,
@@ -20995,7 +25543,8 @@ function progreso_equip_duplicar_tarea($request) {
             'params'         => $task['params'], 'done' => 0, 'status' => 'pendiente', 'original_date' => $task['task_date'],
             'competition_id' => $task['competition_id'], 'manual' => intval($task['manual']),
             'created_by'     => progreso_equip_actor($request), 'created_at' => current_time('mysql'),
-        ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d', '%s', '%s'));
+            'sort_order'     => progreso_equip_siguiente_sort_order($assignment_id),
+        ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d', '%s', '%s', '%d'));
         $creadas++;
     }
     return rest_ensure_response(array('success' => true, 'creadas' => $creadas, 'omitidas' => $omitidas));
@@ -21045,7 +25594,25 @@ function progreso_equip_create_block($request) {
         'done'            => $done,
         'uploaded_webapp' => 0,
         'created_at'      => current_time('mysql'),
-    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%s'));
+        // v30: sin día todavía — progreso_equip_recalcular_apilado_semana() le pone uno de
+        // verdad (y lo persiste) la próxima vez que se lea la semana, igual que a una tarea
+        // nueva. Comparte el mismo espacio de orden que las tareas, para que la pila los mezcle.
+        'block_date'      => null,
+        'sort_order'      => progreso_equip_siguiente_sort_order($assignment_id),
+    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%s', '%s', '%d'));
+
+    // v30 ("Cada bloque que se añade descuenta 1 del número de la cabecera"): nunca por debajo
+    // de 0 — pasados el objetivo, los bloques de más siguen entrando pero el contador se queda
+    // en "0 ✓".
+    $objetivo_actual = $wpdb->get_var($wpdb->prepare(
+        "SELECT blocks_objetivo FROM " . progreso_equip_table('assignments') . " WHERE id = %d", $assignment_id
+    ));
+    if ($objetivo_actual !== null) {
+        $wpdb->update(
+            progreso_equip_table('assignments'), array('blocks_objetivo' => max(0, intval($objetivo_actual) - 1)),
+            array('id' => $assignment_id), array('%d'), array('%d')
+        );
+    }
 
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id, 'warning' => $warning));
 }
@@ -21063,7 +25630,24 @@ function progreso_equip_update_block($request) {
 
 function progreso_equip_delete_block($request) {
     global $wpdb;
-    $wpdb->delete(progreso_equip_table('blocks'), array('id' => intval($request['id'])), array('%d'));
+    $block_id = intval($request['id']);
+    // Probado en vivo (12/12): borrar un bloque tiene que devolver 1 al "por poner" de la
+    // cabecera — si no, el objetivo se queda corto para siempre tras un borrado.
+    $assignment_id = $wpdb->get_var($wpdb->prepare(
+        "SELECT assignment_id FROM " . progreso_equip_table('blocks') . " WHERE id = %d", $block_id
+    ));
+    $wpdb->delete(progreso_equip_table('blocks'), array('id' => $block_id), array('%d'));
+    if ($assignment_id) {
+        $objetivo_actual = $wpdb->get_var($wpdb->prepare(
+            "SELECT blocks_objetivo FROM " . progreso_equip_table('assignments') . " WHERE id = %d", intval($assignment_id)
+        ));
+        if ($objetivo_actual !== null) {
+            $wpdb->update(
+                progreso_equip_table('assignments'), array('blocks_objetivo' => intval($objetivo_actual) + 1),
+                array('id' => intval($assignment_id)), array('%d'), array('%d')
+            );
+        }
+    }
     return rest_ensure_response(array('success' => true));
 }
 
@@ -21085,6 +25669,22 @@ function progreso_equip_get_competitions($request = null) {
     return rest_ensure_response(array('success' => true, 'data' => array_map('progreso_equip_competition_fila', $rows)));
 }
 
+// 9/12 (Ramiro, botones peligrosos de Organización → Compe): si esta compe YA pasó sus
+// resultados a ligas/zona personal/tele (se encendió el modo compe y luego se apagó, a mano o
+// por el cron de auto-apagado), modo_activo vuelve a 0 pero cada comp_block que llegó a estar
+// activo se quedó con su bloke_post_id — eso es lo único que distingue "nunca se encendió" de
+// "se encendió y ya se apagó" (modo_activo=0 en los dos casos). Mismo criterio que ya usa
+// progreso_compe_quitar_resultado_organizacion() para decidir si hay que deshacer ligas.
+function progreso_equip_compe_ya_paso_a_ligas($id) {
+    global $wpdb;
+    $comp = $wpdb->get_row($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id), ARRAY_A);
+    if (!$comp || intval($comp['modo_activo'])) return false;
+    $tiene_bloke = $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d AND bloke_post_id IS NOT NULL", $id
+    ));
+    return intval($tiene_bloke) > 0;
+}
+
 // Resumen rápido (días que faltan, tareas y bloques) para que la lista de competiciones diga
 // algo de un vistazo en vez de una fila de texto plano (Ramiro, 4/11 05:48: "no pude ver la compe
 // que creamos" — ni tarjeta pulsable ni estado, parecía que no había nada).
@@ -21103,6 +25703,7 @@ function progreso_equip_competition_fila($r) {
         'tasksTotal' => $tasks_total, 'tasksHechas' => $tasks_hechas,
         'blocksTotal' => $blocks_total, 'blocksColocados' => $blocks_colocados,
         'modoActivo' => (bool) $r['modo_activo'],
+        'yaPasoALigas' => progreso_equip_compe_ya_paso_a_ligas($id),
     );
 }
 
@@ -21162,9 +25763,15 @@ function progreso_equip_get_competition_detail($request) {
             'holdSetIds' => array_values(array_filter(array_map('intval', explode(',', $b['hold_set_ids'])))),
             'volumes' => $b['volumes'], 'equipador' => $b['equipador'],
             'photoUrl' => $b['photo_url'], 'tested' => (bool) $b['tested'],
+            // 29/11, punto 3: foto con la ruta marcada y vídeo del bloque.
+            'photoRutaUrl' => $b['photo_ruta_url'], 'videoUrl' => $b['video_url'],
             'status' => $b['status'],
         );
     }, $blocks);
+    // 29/11 (urgente, Ramiro): límite real de subida de este servidor (el menor entre
+    // upload_max_filesize y post_max_size, que es lo que de verdad deja pasar PHP) — para el
+    // aviso de "vídeo demasiado grande" en la ficha del bloque, en vez de adivinar un número.
+    $data['maxUploadMb'] = round(wp_max_upload_size() / 1048576, 1);
     return rest_ensure_response(array('success' => true, 'data' => $data));
 }
 
@@ -21389,6 +25996,24 @@ function progreso_equip_update_comp_block($request) {
             $upd['photo_attachment_id'] = null; $fmt[] = '%d';
         }
     }
+    // 29/11, punto 3: igual que photoUrl de arriba, para "quitar" la foto con la ruta marcada o
+    // el vídeo (subirlas es aparte, por /photo-ruta y /video).
+    if ($request->get_param('photoRutaUrl') !== null) {
+        $nueva_url = sanitize_text_field((string) $request->get_param('photoRutaUrl'));
+        $upd['photo_ruta_url'] = $nueva_url; $fmt[] = '%s';
+        if ($nueva_url === '' && !empty($bloque_antes['photo_ruta_attachment_id'])) {
+            wp_delete_attachment(intval($bloque_antes['photo_ruta_attachment_id']), true);
+            $upd['photo_ruta_attachment_id'] = null; $fmt[] = '%d';
+        }
+    }
+    if ($request->get_param('videoUrl') !== null) {
+        $nueva_url = sanitize_text_field((string) $request->get_param('videoUrl'));
+        $upd['video_url'] = $nueva_url; $fmt[] = '%s';
+        if ($nueva_url === '' && !empty($bloque_antes['video_attachment_id'])) {
+            wp_delete_attachment(intval($bloque_antes['video_attachment_id']), true);
+            $upd['video_attachment_id'] = null; $fmt[] = '%d';
+        }
+    }
     if ($request->get_param('tested') !== null) { $upd['tested'] = $request->get_param('tested') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('xPct') !== null) { $upd['x_pct'] = floatval($request->get_param('xPct')); $fmt[] = '%f'; }
     if ($request->get_param('yPct') !== null) { $upd['y_pct'] = floatval($request->get_param('yPct')); $fmt[] = '%f'; }
@@ -21455,14 +26080,29 @@ function progreso_equip_get_comp_block_historial($request) {
     global $wpdb;
     $id = intval($request['id']);
     $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT changed_by_nombre, changed_at, cambios FROM " . progreso_equip_table('comp_block_log') . "
+        "SELECT changed_by_nombre, changed_by_user_id, changed_at, cambios FROM " . progreso_equip_table('comp_block_log') . "
          WHERE comp_block_id = %d ORDER BY changed_at DESC, id DESC LIMIT 20", $id
     ), ARRAY_A);
-    $data = array_map(function($r) {
+    // 25/11 (cowork: "los cambios de Álvaro salen como Sara porque en ese ordenador estaba
+    // elegida Sara"): `changed_by_nombre` es el selector "¿quién eres?", no la sesión real.
+    // `changed_by_user_id` ya se guardaba pero no se devolvía — ahora se resuelve a un nombre
+    // y se manda aparte como `usuarioSesion`, para poder mostrar los dos cuando no coinciden.
+    $nombres_user_id = array();
+    $data = array_map(function($r) use (&$nombres_user_id) {
+        $uid = intval($r['changed_by_user_id']);
+        $usuario_sesion = null;
+        if ($uid) {
+            if (!array_key_exists($uid, $nombres_user_id)) {
+                $u = get_userdata($uid);
+                $nombres_user_id[$uid] = $u ? ($u->display_name ?: $u->user_login) : null;
+            }
+            $usuario_sesion = $nombres_user_id[$uid];
+        }
         return array(
-            'nombre'  => $r['changed_by_nombre'],
-            'fecha'   => $r['changed_at'],
-            'cambios' => json_decode($r['cambios'], true) ?: array(),
+            'nombre'        => $r['changed_by_nombre'],
+            'usuarioSesion' => $usuario_sesion,
+            'fecha'         => $r['changed_at'],
+            'cambios'       => json_decode($r['cambios'], true) ?: array(),
         );
     }, $rows);
     return rest_ensure_response(array('success' => true, 'data' => $data));
@@ -21529,6 +26169,13 @@ function progreso_equip_delete_comp_block($request) {
     if (!empty($block['photo_attachment_id'])) {
         wp_delete_attachment(intval($block['photo_attachment_id']), true);
     }
+    // 29/11, punto 3: igual para la foto de la ruta y el vídeo, que ya existían antes de borrar.
+    if (!empty($block['photo_ruta_attachment_id'])) {
+        wp_delete_attachment(intval($block['photo_ruta_attachment_id']), true);
+    }
+    if (!empty($block['video_attachment_id'])) {
+        wp_delete_attachment(intval($block['video_attachment_id']), true);
+    }
     $wpdb->delete(progreso_equip_table('comp_blocks'), array('id' => $id), array('%d'));
     return rest_ensure_response(array('success' => true));
 }
@@ -21536,6 +26183,24 @@ function progreso_equip_delete_comp_block($request) {
 // POST /equipacion/comp-blocks/{id}/photo — sube la foto del bloque desde el móvil (Álvaro no
 // va a usar la API para pegar una URL, Ramiro 1/11 17:20). Misma mecánica que el avatar del
 // perfil (`blokes_api_upload_avatar`): `media_handle_upload` a la mediateca de WordPress.
+// 29/11 (urgente, Ramiro): aviso claro si el fichero supera el límite de subida del
+// servidor (el menor entre upload_max_filesize y post_max_size, que es lo que de verdad
+// deja pasar PHP), antes de intentar media_handle_upload() — importante sobre todo para
+// el vídeo, que puede pesar bastante más que una foto.
+function progreso_equip_validar_tamano_subida($file) {
+    $max = wp_max_upload_size();
+    if ($file['size'] > $max) {
+        $max_mb = round($max / 1048576, 1);
+        $file_mb = round($file['size'] / 1048576, 1);
+        return new WP_Error(
+            'file_too_big',
+            "El fichero pesa {$file_mb} MB y el límite de este servidor es {$max_mb} MB — comprímelo (sobre todo si es vídeo) o pide a cowork que suba el límite del servidor.",
+            array('status' => 413)
+        );
+    }
+    return true;
+}
+
 function progreso_equip_upload_comp_block_photo($request) {
     global $wpdb;
     $id = intval($request['id']);
@@ -21544,6 +26209,8 @@ function progreso_equip_upload_comp_block_photo($request) {
 
     $files = $request->get_file_params();
     if (empty($files['file'])) return new WP_Error('no_file', 'Falta el fichero.', array('status' => 400));
+    $validacion = progreso_equip_validar_tamano_subida($files['file']);
+    if (is_wp_error($validacion)) return $validacion;
     require_once ABSPATH . 'wp-admin/includes/file.php';
     require_once ABSPATH . 'wp-admin/includes/media.php';
     require_once ABSPATH . 'wp-admin/includes/image.php';
@@ -21565,6 +26232,39 @@ function progreso_equip_upload_comp_block_photo($request) {
         array('id' => $id), array('%s', '%d'), array('%d')
     );
     return rest_ensure_response(array('success' => true, 'photoUrl' => $url));
+}
+
+// 29/11, punto 3: igual que progreso_equip_upload_comp_block_photo() de arriba, pero
+// parametrizada — la usan /photo-ruta y /video (foto con la ruta marcada y vídeo del bloque).
+// media_handle_upload() no distingue tipo de fichero, así que sirve igual para el vídeo.
+function progreso_equip_upload_comp_block_media($request, $columna_url, $columna_attachment_id, $clave_respuesta) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $bloque = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", $id), ARRAY_A);
+    if (!$bloque) return new WP_Error('not_found', 'Bloque no encontrado.', array('status' => 404));
+
+    $files = $request->get_file_params();
+    if (empty($files['file'])) return new WP_Error('no_file', 'Falta el fichero.', array('status' => 400));
+    $validacion = progreso_equip_validar_tamano_subida($files['file']);
+    if (is_wp_error($validacion)) return $validacion;
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+    require_once ABSPATH . 'wp-admin/includes/media.php';
+    require_once ABSPATH . 'wp-admin/includes/image.php';
+
+    $attachment_id = media_handle_upload('file', 0);
+    if (is_wp_error($attachment_id)) return $attachment_id;
+    $url = wp_get_attachment_url($attachment_id);
+
+    if (!empty($bloque[$columna_attachment_id])) {
+        wp_delete_attachment(intval($bloque[$columna_attachment_id]), true);
+    }
+
+    $wpdb->update(
+        progreso_equip_table('comp_blocks'),
+        array($columna_url => $url, $columna_attachment_id => $attachment_id),
+        array('id' => $id), array('%s', '%d'), array('%d')
+    );
+    return rest_ensure_response(array('success' => true, $clave_respuesta => $url));
 }
 
 // ============================================================
@@ -21672,6 +26372,38 @@ function blokes_marcar_completado_placeholder_si_no_estaba($placeholder_id, $pos
     }
 }
 
+// 29/11, punto 3: aplica al bloke real (ya en blog 1, post_status a punto de ser 'publish') la
+// foto inicial (destacada/featured) y la galería (foto con la ruta marcada + vídeo) del bloque
+// de compe — se llama al apagar el modo compe, a mano o automático, siempre con la fila de
+// comp_blocks YA FRESCA de la base de datos (no un "pendiente" guardado solo al activar la
+// compe: Setter sube/cambia estas fotos durante toda la compe, así que lo del momento de
+// activar quedaba obsoleto en cuanto subían la de verdad).
+// 30/11 (Ramiro, punto de las estrellas de tablet): "se quedan en el bloke cuando pase a la
+// colección normal al acabar la compe" — $votos_tablet es el recuento YA LEÍDO por quien llama
+// (antes de su propio switch_to_blog(1): esta función corre ya en blog 1, y comp_estrellas_
+// tablet vive en el blog de equipación, con otro prefijo de tablas — nunca se consulta aquí
+// dentro). Se SUMA a lo que ya tuviera bloke_interactions.star_1 (las valoraciones de cada
+// usuario), nunca lo sustituye.
+function progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet = 0) {
+    if (!empty($b['photo_attachment_id'])) {
+        set_post_thumbnail($post_id, intval($b['photo_attachment_id']));
+    } elseif (!empty($b['photo_url'])) {
+        // Por si no hubiera attachment_id guardado (bloques de antes de este cambio).
+        $attachment_id = attachment_url_to_postid($b['photo_url']);
+        if ($attachment_id) set_post_thumbnail($post_id, $attachment_id);
+    }
+    $galeria = array();
+    if (!empty($b['photo_ruta_attachment_id'])) $galeria[] = intval($b['photo_ruta_attachment_id']);
+    if (!empty($b['video_attachment_id'])) $galeria[] = intval($b['video_attachment_id']);
+    if ($galeria) update_field('bloke_gallery', $galeria, $post_id);
+    if ($votos_tablet > 0) {
+        $interactions = get_field('bloke_interactions', $post_id);
+        if (!is_array($interactions)) $interactions = array('star_1' => 0, 'star_2' => 0, 'star_3' => 0, 'skull' => 0);
+        $interactions['star_1'] = intval($interactions['star_1'] ?? 0) + $votos_tablet;
+        update_field('bloke_interactions', $interactions, $post_id);
+    }
+}
+
 // POST /equipacion/competitions/{id}/modo-compe — body {activo: bool}. Solo un socio (Ramiro,
 // 07/11 08:46: "lo enciende/apaga un socio"). Al ENCENDER: crea (si no existía ya) un bloke real
 // por cada uno de los 16 comp_blocks, oculto (post_status 'draft') hasta que alguien lo publique
@@ -21681,6 +26413,77 @@ function blokes_marcar_completado_placeholder_si_no_estaba($placeholder_id, $pos
 // verdad si la había) y cualquier resultado YA VALIDADO de esta compe se traspasa a completions
 // normales (zona personal + ligas) — lo que siga "pendiente" o "rechazado" no cuenta, igual que
 // antes de apagar el modo.
+// DELETE /progreso/v1/equipacion/competitions/{id}/participantes (Ramiro, 30/11: "borramos todos
+// los participantes actuales, que eran de prueba") — vacía de un tirón TODO lo que haya apuntado
+// cualquiera en esta compe (comp_resultados, comp_categorias, comp_participantes_rapidos y su
+// historial de cambios de categoría), para poder empezar de cero. NUNCA toca comp_blocks (mapa,
+// color, fotos, posiciones) ni las estrellas de tablet (comp_estrellas_tablet) — eso no es "un
+// participante", y Ramiro no lo pidió. No se puede deshacer, por eso exige socio (mismo nivel que
+// encender/apagar el modo compe).
+function progreso_equip_competition_vaciar_participantes($request) {
+    if (!blokes_es_socio()) return new WP_Error('forbidden', 'Solo un socio puede vaciar los participantes.', array('status' => 403));
+    global $wpdb;
+    $id = intval($request['id']);
+    $comp = $wpdb->get_row($wpdb->prepare("SELECT id FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id), ARRAY_A);
+    if (!$comp) return new WP_Error('not_found', 'Competición no encontrada.', array('status' => 404));
+    // 9/12 (Ramiro): esto borra comp_resultados SIN deshacer lo que ya pasó a ligas/zona
+    // personal/tele al apagar el modo compe — vaciar de golpe una compe que ya pasó a ligas deja
+    // ese histórico huérfano (en Colección/ligas ya cuenta, aquí ya no). Para corregir UN
+    // resultado concreto de una compe cerrada está "Quitar" en Participantes (sí deshace ligas,
+    // persona a persona) — vaciar entero solo tiene sentido con una compe que todavía no corrió.
+    if (progreso_equip_compe_ya_paso_a_ligas($id)) {
+        return new WP_Error('ya_paso_a_ligas', 'Esta compe ya pasó resultados a ligas/colección — vaciar todos los participantes de golpe los dejaría huérfanos ahí. Para corregir a alguien en concreto, usa "Quitar" en su fila (sí deshace ligas).', array('status' => 409));
+    }
+    $resultados_borrados = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d", $id));
+    $categorias_borradas = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_categorias') . " WHERE competition_id = %d", $id));
+    $rapidos_borrados = (int) $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE competition_id = %d", $id));
+    $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('comp_categoria_log') . " WHERE competition_id = %d", $id));
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'resultadosBorrados' => $resultados_borrados, 'categoriasBorradas' => $categorias_borradas, 'rapidosBorrados' => $rapidos_borrados,
+    )));
+}
+
+// 5/12 (Ramiro): al apagar una compe (a mano o sola al pasar compEndDate), sus tareas de
+// equipación (tasks.competition_id = X, las que generó progreso_equip_competition_generate_plan,
+// recurring=0) que todavía no se hicieron dejan de tener sentido — la compe ya terminó, nadie va
+// a "tocar bloques de la compe" la semana que viene. Sin esto, progreso_equip_create_week()
+// (paso 2, arrastre) y progreso_equip_sweep_overdue_into_current_week() las siguen recogiendo
+// semana tras semana para siempre, coladas junto con las tareas normales — mismo patrón que
+// progreso_equip_cerrar_arrastradas(): nunca se borran, se marcan 'descartada' siguiendo toda la
+// cadena de moved_to_task_id (puede haber ya varias generaciones de arrastre).
+function progreso_equip_cerrar_tareas_de_competicion($competition_id) {
+    global $wpdb;
+    $tasks_table = progreso_equip_table('tasks');
+    $raices = $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM {$tasks_table} WHERE competition_id = %d AND done = 0 AND status != 'descartada'", $competition_id
+    ));
+    if (!$raices) return 0;
+    $vistos = array();
+    $pendientes = $raices;
+    while ($pendientes) {
+        $id = intval(array_shift($pendientes));
+        if (isset($vistos[$id])) continue;
+        $vistos[$id] = true;
+        $siguiente = $wpdb->get_var($wpdb->prepare("SELECT moved_to_task_id FROM {$tasks_table} WHERE id = %d", $id));
+        if ($siguiente) $pendientes[] = intval($siguiente);
+    }
+    $ids = array_keys($vistos);
+    $ph = implode(',', array_fill(0, count($ids), '%d'));
+    $wpdb->query($wpdb->prepare("UPDATE {$tasks_table} SET status = 'descartada' WHERE id IN ($ph)", ...$ids));
+    return count($ids);
+}
+
+// POST /equipacion/competitions/{id}/cerrar-tareas — mismo cierre de arriba, pero llamable a
+// mano para una compe que ya se apagó ANTES de que apagar lo hiciera solo (p. ej. la compe 7).
+function progreso_equip_cerrar_tareas_de_competicion_endpoint($request) {
+    $id = intval($request['id']);
+    global $wpdb;
+    $comp = $wpdb->get_var($wpdb->prepare("SELECT id FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $id));
+    if (!$comp) return new WP_Error('not_found', 'Competición no encontrada.', array('status' => 404));
+    $cerradas = progreso_equip_cerrar_tareas_de_competicion($id);
+    return rest_ensure_response(array('success' => true, 'data' => array('competitionId' => $id, 'tareasCerradas' => $cerradas)));
+}
+
 function progreso_equip_set_modo_compe($request) {
     if (!blokes_es_socio()) return new WP_Error('forbidden', 'Solo un socio puede encender o apagar el modo compe.', array('status' => 403));
     global $wpdb;
@@ -21703,11 +26506,20 @@ function progreso_equip_set_modo_compe($request) {
     ), ARRAY_A);
 
     if ($simular) {
+        // 30/11 (Ramiro, para probar que la ventana de 2 h NUNCA filtra esto): cuántos
+        // resultados pasarán de verdad a ligas/zona personal al apagar — TODOS los top=1 de
+        // user/placeholder, estén o no dentro de la ventana de nadie (misma consulta que usa la
+        // rama real, más abajo, y progreso_equip_apagar_compe_auto).
+        $resultados_a_pasar = $activo ? 0 : intval($wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM " . progreso_equip_table('comp_resultados') . "
+             WHERE competition_id = %d AND top = 1 AND participante_tipo IN ('user', 'placeholder')", $id
+        )));
         return rest_ensure_response(array('success' => true, 'simulado' => true, 'data' => array(
             'modoActivoDespues' => $activo, 'bloques' => count($blocks),
+            'resultadosAPasar' => $resultados_a_pasar,
             'aviso' => $activo
                 ? 'Se crearán (o reutilizarán) ' . count($blocks) . ' blokes ocultos, uno por bloque de la compe.'
-                : 'Los blokes de la compe pasarán a publicados (colección normal) y los resultados ya validados contarán en ligas/zona personal.',
+                : "Los blokes de la compe pasarán a publicados (colección normal) y {$resultados_a_pasar} resultados ya validados (dentro o fuera de la ventana de 2 h de cada uno) contarán en ligas/zona personal.",
         )));
     }
 
@@ -21754,7 +26566,11 @@ function progreso_equip_set_modo_compe($request) {
             update_post_meta($post_id, '_comp_competition_id', $id);
             update_post_meta($post_id, '_comp_block_id', intval($b['id']));
             update_post_meta($post_id, '_comp_block_number', intval($b['number']));
-            if ($b['photo_url']) update_post_meta($post_id, '_comp_photo_pendiente', $b['photo_url']);
+            // 29/11, punto 3: la foto (inicial, ruta, vídeo) ya NO se guarda como "pendiente" en
+            // post meta aquí — Setter sube/cambia fotos en comp_blocks durante toda la compe, así
+            // que una foto de PRIMER guardado quedaba obsoleta en cuanto subían otra. Ahora se
+            // lee directo de comp_blocks (la fila de verdad) al apagar — progreso_equip_
+            // aplicar_media_comp_block(), más abajo.
             $bloques_tocados[] = $post_id;
         }
         if ($es_multisite) restore_current_blog();
@@ -21777,6 +26593,15 @@ function progreso_equip_set_modo_compe($request) {
         ), ARRAY_A);
         $bloque_a_post = array();
         foreach ($blocks as $b) { $bloque_a_post[intval($b['id'])] = intval($b['bloke_post_id']); }
+        // 30/11 (Ramiro): votos de estrella de tablet de cada bloque — se leen AQUÍ (blog de
+        // equipación, antes del switch_to_blog(1) de abajo) para poder pasarlos ya calculados;
+        // progreso_equip_aplicar_media_comp_block() corre en blog 1 y nunca puede consultar esta
+        // tabla directamente (otro prefijo de tablas).
+        $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+            "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id", $id
+        ), ARRAY_A);
+        $votos_tablet_por_bloque = array();
+        foreach ($votos_tablet_filas as $vf) $votos_tablet_por_bloque[intval($vf['comp_block_id'])] = intval($vf['votos']);
 
         if ($es_multisite) switch_to_blog(1);
         foreach ($blocks as $b) {
@@ -21786,12 +26611,7 @@ function progreso_equip_set_modo_compe($request) {
             if ($post && $post->post_status !== 'publish') {
                 wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
             }
-            $photo_pendiente = get_post_meta($post_id, '_comp_photo_pendiente', true);
-            if ($photo_pendiente) {
-                $attachment_id = attachment_url_to_postid($photo_pendiente);
-                if ($attachment_id) set_post_thumbnail($post_id, $attachment_id);
-                delete_post_meta($post_id, '_comp_photo_pendiente');
-            }
+            progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet_por_bloque[intval($b['id'])] ?? 0);
             $bloques_tocados[] = $post_id;
         }
         // Resultados ya validados → completions normales (zona personal + ligas). Nunca los
@@ -21806,11 +26626,117 @@ function progreso_equip_set_modo_compe($request) {
             }
         }
         if ($es_multisite) restore_current_blog();
+        // 5/12 (Ramiro): tareas de equipación de esta compe, sin hacer, dejan de arrastrarse
+        // semana tras semana — ver progreso_equip_cerrar_tareas_de_competicion().
+        progreso_equip_cerrar_tareas_de_competicion($id);
+        // 5/12 (Ramiro): "al apagar una compe, su bloque Resultados entra solo en la tele" —
+        // misma idea que la de arriba, otro helper llamado desde los dos sitios donde se apaga
+        // una compe (aquí y progreso_equip_apagar_compe_auto()). Se asegura su propio blog (y
+        // su propia tabla) por dentro — nunca depende de en qué blog esté corriendo esto.
+        blokes_tele_crear_slide_resultados_compe($id);
     }
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => $activo ? 1 : 0), array('id' => $id), array('%d'), array('%d'));
     return rest_ensure_response(array('success' => true, 'data' => array('modoActivo' => $activo, 'bloques' => $bloques_tocados)));
 }
+
+// Apagado automático al pasar compEndDate (Ramiro, 29/11, punto 2) — misma lógica que la rama
+// "apagar" de progreso_equip_set_modo_compe() de arriba (blokes publicados, fotos pendientes
+// aplicadas, tops validados a completions normales), duplicada aquí a propósito en vez de
+// reutilizar esa función: ahí lo primero es blokes_es_socio(), que no existe en un cron (nadie
+// logueado) — así no hace falta tocar el endpoint que ya usa el botón manual.
+function progreso_equip_apagar_compe_auto($comp) {
+    global $wpdb;
+    $id = intval($comp['id']);
+    $blocks = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $id
+    ), ARRAY_A);
+    $resultados = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND top = 1 AND participante_tipo IN ('user', 'placeholder')", $id
+    ), ARRAY_A);
+    $bloque_a_post = array();
+    foreach ($blocks as $b) { $bloque_a_post[intval($b['id'])] = intval($b['bloke_post_id']); }
+    // 30/11 (Ramiro): mismo recuento de votos de tablet que la rama manual, leído antes del
+    // switch_to_blog(1) de abajo.
+    $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id", $id
+    ), ARRAY_A);
+    $votos_tablet_por_bloque = array();
+    foreach ($votos_tablet_filas as $vf) $votos_tablet_por_bloque[intval($vf['comp_block_id'])] = intval($vf['votos']);
+
+    $es_multisite = is_multisite();
+    $bloques_tocados = array();
+    if ($es_multisite) switch_to_blog(1);
+    foreach ($blocks as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        if (!$post_id) continue;
+        $post = get_post($post_id);
+        if ($post && $post->post_status !== 'publish') {
+            wp_update_post(array('ID' => $post_id, 'post_status' => 'publish'));
+        }
+        progreso_equip_aplicar_media_comp_block($post_id, $b, $votos_tablet_por_bloque[intval($b['id'])] ?? 0);
+        $bloques_tocados[] = $post_id;
+    }
+    foreach ($resultados as $r) {
+        $post_id = $bloque_a_post[intval($r['comp_block_id'])] ?? 0;
+        if (!$post_id) continue;
+        if ($r['participante_tipo'] === 'placeholder') {
+            blokes_marcar_completado_placeholder_si_no_estaba(intval($r['participante_id']), $post_id);
+        } else {
+            blokes_marcar_completado_si_no_estaba(intval($r['participante_id']), $post_id);
+        }
+    }
+    if ($es_multisite) restore_current_blog();
+    // 5/12 (Ramiro): mismo cierre de tareas de equipación que la rama manual de arriba.
+    progreso_equip_cerrar_tareas_de_competicion($id);
+    // 5/12 (Ramiro): mismo bloque "Resultados" en la tele que la rama manual de arriba — este
+    // es el camino que de verdad corrió para la compe 7 (apagado automático a las 23:59). Se
+    // asegura su propio blog (y su propia tabla) por dentro — nunca depende de en qué blog
+    // esté corriendo el cron.
+    blokes_tele_crear_slide_resultados_compe($id);
+
+    $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
+
+    // Aviso en el Diario (Ramiro, 29/11): recordatorio sin asignar — socios y gestión lo ven
+    // siempre (diario_item_visible), y sin asignar también lo ve el resto del equipo.
+    diario_items_ensure_table();
+    $now = current_time('mysql');
+    $wpdb->insert(diario_items_table(), array(
+        'kind' => 'recordatorio',
+        'title' => 'Compe "' . $comp['name'] . '" apagada automáticamente',
+        'detail' => count($bloques_tocados) . ' bloque(s) publicados en la Colección. Revisa fotos/vídeo y pásalos a Tareas y Setter cuando puedas.',
+        'status' => 'pendiente', 'urgent' => 0, 'qty' => '', 'due_date' => '',
+        'assignee' => '', 'requester' => 'Sistema', 'answer' => '',
+        'created_by' => 'Sistema (auto)', 'created_uid' => 0, 'updated_by' => 'Sistema (auto)',
+        'created_at' => $now, 'updated_at' => $now,
+    ));
+
+    error_log('[blokes-compe] Compe ' . $id . ' (' . $comp['name'] . ') apagada automáticamente — ' . count($bloques_tocados) . ' bloques publicados.');
+
+    return $bloques_tocados;
+}
+
+// Revisa cada hora si alguna compe activa (no de prueba) ya pasó su compEndDate a las 23:59
+// hora de Madrid, y la apaga sola — mismo patrón de cron que ya usa el resto del plugin
+// (blokes_auto_factura_cron, blokes_sync_grupos_cron...).
+add_action('blokes_compe_auto_apagar_cron', function () {
+    global $wpdb;
+    $tz = new DateTimeZone('Europe/Madrid');
+    $ahora = new DateTime('now', $tz);
+    $comps = $wpdb->get_results(
+        "SELECT * FROM " . progreso_equip_table('competitions') . " WHERE modo_activo = 1 AND is_test = 0", ARRAY_A
+    );
+    foreach ($comps as $comp) {
+        $fin = $comp['comp_end_date'] ?: $comp['comp_date'];
+        if (!$fin) continue;
+        $limite = DateTime::createFromFormat('Y-m-d H:i:s', $fin . ' 23:59:59', $tz);
+        if (!$limite || $ahora < $limite) continue;
+        progreso_equip_apagar_compe_auto($comp);
+    }
+});
+add_action('init', function () {
+    if (!wp_next_scheduled('blokes_compe_auto_apagar_cron')) wp_schedule_event(time() + 300, 'hourly', 'blokes_compe_auto_apagar_cron');
+});
 
 // GET /progreso/v1/compe/estado — público (sin login), lo usa tanto el móvil para saber si
 // mostrar "apuntar resultados" como (más adelante) la pantalla de la tele. Nunca enseña la foto
@@ -21835,25 +26761,86 @@ function progreso_compe_estado($request) {
             "SELECT * FROM " . progreso_equip_table('competitions') . " WHERE modo_activo = 1 ORDER BY id DESC LIMIT 1", ARRAY_A
         );
     }
+    // 5/12 (Ramiro, compe 7 ya apagada): sin compe activa, en vez de un callejón sin salida —
+    // si la última compe de verdad (no de prueba) ya se celebró y se apagó, se enseña su
+    // clasificación final (CompeTerminadaView en el frontend) en vez de nada. `terminada` la
+    // distingue de una futura todavía sin empezar (que el frontend sigue resolviendo con
+    // /compe/proxima, sin tocar). Reutiliza TODO lo de abajo (bloques/totales/estrellas) tal
+    // cual — es el mismo bloque de datos, solo cambia cuál $comp se mira.
+    $terminada = false;
+    if (!$comp) {
+        // Fix 5/12 (probado en vivo, compe 7 no salía): comp_end_date puede estar vacío/NULL —
+        // un evento de un solo día solo lleva comp_date (mismo patrón que ya usa el resto del
+        // fichero, p. ej. 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date']).
+        // Exigir comp_end_date IS NOT NULL dejaba fuera justo a compe 7.
+        $comp = $wpdb->get_row(
+            "SELECT * FROM " . progreso_equip_table('competitions') . "
+             WHERE is_test = 0 AND modo_activo = 0 AND COALESCE(comp_end_date, comp_date) < CURDATE()
+             ORDER BY COALESCE(comp_end_date, comp_date) DESC, id DESC LIMIT 1", ARRAY_A
+        );
+        $terminada = (bool) $comp;
+    }
     if (!$comp) return rest_ensure_response(array('success' => true, 'data' => array('activo' => false)));
     $blocks = $wpdb->get_results($wpdb->prepare(
-        "SELECT id, number, grade_color, bloke_post_id, subzone FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $comp['id']
+        "SELECT id, number, grade_color, bloke_post_id, subzone, x_pct, y_pct FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $comp['id']
     ), ARRAY_A);
     // "Dónde está cada bloque" (Ramiro, 09/11 05:45): misma subzona que ya guarda Organización
     // (comp_blocks.subzone) y la misma tabla sala↔subzona de progreso_equip_set_modo_compe() —
     // si el bloque no tiene subzona asignada todavía, "zona por confirmar" en vez de adivinar.
     $sala_de = array(1 => 'entrada', 2 => 'entrada', 3 => 'sala_grande', 4 => 'sala_grande', 5 => 'sala_grande', 6 => 'sala_grande', 7 => 'sala_grande', 8 => 'cueva');
     $sala_label = array('entrada' => 'Entrada', 'sala_grande' => 'Sala Grande', 'cueva' => 'Cueva');
+    // 29/11 (Ramiro): totales de tops/bonus de cada bloque, para el aviso que sale al tocar un
+    // número en el mapa de la cabecera — de TODOS los participantes (con cuenta, alumnos
+    // manuales y pases rápidos), no solo los que ya cuentan para ligas. "Bonus" = llegó a la
+    // zona pero no hizo top (top=1 ya implica zona=1 en progreso_compe_apuntar_resultado, así
+    // que no se cuenta dos veces).
+    $totales_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, SUM(top) AS tops, SUM(CASE WHEN zona = 1 AND top = 0 THEN 1 ELSE 0 END) AS bonus
+         FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d GROUP BY comp_block_id",
+        $comp['id']
+    ), ARRAY_A);
+    $totales = array();
+    foreach ($totales_filas as $f) {
+        $totales[intval($f['comp_block_id'])] = array('tops' => intval($f['tops']), 'bonus' => intval($f['bonus']));
+    }
+    // 29/11 (Ramiro): nº de estrellas de cada bloque, para el contador bajo la estrella de la
+    // tarjeta en Los Blokes (igual que en un bloke normal) — bloke_interactions vive en el
+    // bloke de verdad, blog 1, nunca en las tablas de equipación de este blog (3).
+    // 30/11: suma también los votos de tablet (comp_estrellas_tablet, este mismo blog) — "que el
+    // contador del bloque sume las dos cosas".
+    $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id",
+        $comp['id']
+    ), ARRAY_A);
+    $votos_tablet = array();
+    foreach ($votos_tablet_filas as $f) $votos_tablet[intval($f['comp_block_id'])] = intval($f['votos']);
+    $estrellas = array();
+    if (is_multisite()) switch_to_blog(1);
+    foreach ($blocks as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        $interactions = $post_id ? get_field('bloke_interactions', $post_id) : null;
+        $estrellas_usuarios = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        $estrellas[intval($b['id'])] = $estrellas_usuarios + ($votos_tablet[intval($b['id'])] ?? 0);
+    }
+    if (is_multisite()) restore_current_blog();
     return rest_ensure_response(array('success' => true, 'data' => array(
-        'activo' => true, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
+        'activo' => !$terminada, 'terminada' => $terminada, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
         'compDate' => $comp['comp_date'], 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date'],
-        'bloques' => array_map(function($b) use ($sala_de, $sala_label) {
+        'bloques' => array_map(function($b) use ($sala_de, $sala_label, $totales, $estrellas) {
             $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
             $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
+            $tot = $totales[intval($b['id'])] ?? array('tops' => 0, 'bonus' => 0);
             return array(
                 'compBlockId' => intval($b['id']), 'blokePostId' => intval($b['bloke_post_id']),
                 'numero' => intval($b['number']), 'color' => $b['grade_color'],
                 'subzona' => $subzona, 'sala' => $sala ? $sala_label[$sala] : null,
+                // 29/11 (Ramiro): el mapa de la cabecera de Blokes necesita la posición real en
+                // la pared durante la compe — mismo x_pct/y_pct que ya usan el mapa de
+                // Organización y la tele (antes no se exponían aquí, solo en /compe/proxima).
+                'xPct' => $b['x_pct'] !== null ? floatval($b['x_pct']) : null,
+                'yPct' => $b['y_pct'] !== null ? floatval($b['y_pct']) : null,
+                'tops' => $tot['tops'], 'bonus' => $tot['bonus'],
+                'starCount' => $estrellas[intval($b['id'])] ?? 0,
             );
         }, $blocks),
     )));
@@ -21995,16 +26982,28 @@ function progreso_compe_apuntar_resultado($request) {
         }
     }
 
+    // 30/11 20:25 (URGENTE, bug del bloque 17): "Historial de cada resultado — quién, cuándo, de
+    // qué a qué y desde dónde" — `origen` lo manda el frontend ('movil'|'tablet'|'recepcion'),
+    // nunca se adivina aquí (self vs target no basta: la tablet también apunta "por otro" igual
+    // que Recepción). $existente ahora trae top/zona, no solo id/created_at, para poder guardar
+    // el valor ANTERIOR en el historial.
+    $origen = sanitize_key((string) $request->get_param('origen'));
+    if (!in_array($origen, array('movil', 'tablet', 'recepcion'), true)) $origen = 'desconocido';
+
     $ahora = current_time('mysql');
     $existente = $wpdb->get_row($wpdb->prepare(
-        "SELECT id FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        "SELECT id, created_at, top, zona FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
         $block['competition_id'], $comp_block_id, $participante_tipo, $participante_id
     ), ARRAY_A);
+    $valor_anterior = $existente ? (intval($existente['top']) ? 'top' : (intval($existente['zona']) ? 'bonus' : '')) : '';
 
     // 23/11 06:51, punto 6: "ninguno" quita el resultado de verdad (se puede cambiar o quitar
     // lo que ya estaba apuntado) — nunca se queda una fila a medias con top=0 y zona=0.
     if ($resultado_in === 'ninguno') {
-        if ($existente) $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($existente['id'])), array('%d'));
+        if ($existente) {
+            $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($existente['id'])), array('%d'));
+            progreso_compe_log_resultado($block['competition_id'], $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, '', $origen);
+        }
         return rest_ensure_response(array('success' => true, 'data' => array('estado' => 'quitado', 'puntos' => 0, 'categoriaAsignada' => null)));
     }
 
@@ -22022,17 +27021,534 @@ function progreso_compe_apuntar_resultado($request) {
             'participante_tipo' => $participante_tipo, 'participante_id' => $participante_id, 'created_at' => $ahora,
         )));
     }
+    if ($valor_anterior !== $resultado_in) {
+        progreso_compe_log_resultado($block['competition_id'], $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, $resultado_in, $origen);
+    }
 
     // 23/11 06:50, punto 4: "+N pts · bloque X" en vez de "+1 TOP" — puntos de este resultado
     // concreto con la tabla configurable (nunca inventados para bloques fuera de ella).
     $puntos = blokes_compe_puntos_de_resultado($top, $zona, intval($block['number']), blokes_compe_puntos_tabla_get());
+
+    // 30/11 (Ramiro): ¿este resultado cuenta para la clasificación de la compe, o ha llegado
+    // fuera de la ventana de 2 h? El created_at de ESTA fila nunca cambia al actualizar (p.
+    // ej. de bonus a top), así que sirve igual si esto crea o actualiza; el primer created_at de
+    // todos sus resultados en esta compe (ya incluye el de ahora) marca el inicio de su ventana.
+    $este_created_at = $existente ? $existente['created_at'] : $ahora;
+    $primer_created_at = $wpdb->get_var($wpdb->prepare(
+        "SELECT MIN(created_at) FROM " . progreso_equip_table('comp_resultados') . "
+         WHERE competition_id = %d AND participante_tipo = %s AND participante_id = %d AND estado = 'validado'",
+        $block['competition_id'], $participante_tipo, $participante_id
+    ));
+    $fuera_de_ventana = !progreso_compe_en_ventana($este_created_at, progreso_compe_ventana_calcular($primer_created_at));
 
     return rest_ensure_response(array('success' => true, 'data' => array(
         'estado' => $datos['estado'],
         'resultado' => $resultado_in,
         'puntos' => $puntos,
         'categoriaAsignada' => $categoria_asignada,
+        'fueraDeVentana' => $fuera_de_ventana,
+        // 30/11 (Ramiro, punto 4): "corregir o quitar un resultado que YA existía siempre debe
+        // poderse... sin el aviso de fuera de tiempo — ese aviso es solo para resultados NUEVOS".
+        // El frontend usa esto (más fiable que fijarse en su propio estado antes de guardar) para
+        // no enseñar el diálogo cuando esto era solo un cambio top↔bonus de un resultado previo.
+        'eraNuevo' => !$existente,
     )));
+}
+
+// POST /progreso/v1/compe/resultado/forzar-dentro-tiempo (2/12, URGENTE, compe 7) — Ramiro
+// decide que un resultado apuntado fuera de la ventana de 2 h de verdad (olvido de recepción)
+// cuente igual para la clasificación. Solo cambia la marca forzado_dentro_tiempo del resultado
+// YA existente (reapuntarlo no serviría: la ventana se mide por created_at, y el UPDATE de
+// progreso_compe_apuntar_resultado nunca lo toca) — nunca inventa un resultado nuevo. body:
+// competitionId, compBlockId, participanteTipo ('user'|'rapido'|'placeholder'), participanteId,
+// forzado (true pone la marca, false la quita — por si se marcó alguien por error).
+function progreso_compe_forzar_dentro_tiempo($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo'));
+    $participante_id = intval($request->get_param('participanteId'));
+    $forzado = (bool) $request->get_param('forzado');
+    if (!$competition_id || !$comp_block_id || !$participante_tipo || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId, compBlockId, participanteTipo o participanteId.', array('status' => 400));
+    }
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    if (!$existente) return new WP_Error('not_found', 'No hay ningún resultado apuntado en ese bloque para esa persona.', array('status' => 404));
+    $wpdb->update(progreso_equip_table('comp_resultados'), array(
+        'forzado_dentro_tiempo' => $forzado ? 1 : 0,
+        'forzado_por'           => $forzado ? get_current_user_id() : null,
+        'forzado_at'            => $forzado ? current_time('mysql') : null,
+        'updated_at'            => current_time('mysql'),
+    ), array('id' => intval($existente['id'])), array('%d', '%d', '%s', '%s'), array('%d'));
+    progreso_compe_log_resultado(
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id,
+        $existente['forzado_dentro_tiempo'] ? 'forzado' : '', $forzado ? 'forzado' : '', 'socio_forzar'
+    );
+    return rest_ensure_response(array('success' => true, 'data' => array('forzado' => $forzado)));
+}
+
+// Historial de un resultado (Ramiro, 30/11 20:25, bug del bloque 17): quién, cuándo, de qué a
+// qué y desde dónde — se llama justo después de aplicar el cambio de verdad en comp_resultados,
+// nunca antes (si la escritura fallara, no queda un log de algo que no pasó). $valor_anterior/
+// $valor_nuevo son 'top'|'bonus'|'' ('' = no tenía, o se ha quitado). No registra un "cambio" que
+// no cambia nada (p. ej. volver a tocar Top ya estando en Top).
+function progreso_compe_log_resultado($competition_id, $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, $valor_nuevo, $origen) {
+    global $wpdb;
+    $actor_id = get_current_user_id();
+    $actor = $actor_id ? get_userdata($actor_id) : null;
+    $wpdb->insert(progreso_equip_table('comp_resultado_log'), array(
+        'competition_id' => $competition_id, 'comp_block_id' => $comp_block_id,
+        'participante_tipo' => $participante_tipo, 'participante_id' => $participante_id,
+        'valor_anterior' => $valor_anterior, 'valor_nuevo' => $valor_nuevo, 'origen' => $origen,
+        'actor_user_id' => $actor_id, 'actor_nombre' => $actor ? $actor->display_name : '',
+        'created_at' => current_time('mysql'),
+    ));
+}
+
+// Deshace la finalización de UN bloke para UNA sola persona (nunca blokes_quitar_completions_de_
+// bloke(), que lo quitaría a TODO el que lo tenga puesto, incluida la cuenta buena si esto es un
+// duplicado) — pensado para una cuenta duplicada a la que el apagado de una compe le pasó un top
+// que no era de verdad suyo (5/12, caso Martina Teixeira). Solo borra la fila de ligas
+// (blokes_user_leagues/blokes_league_events) de esa persona si, DESPUÉS de quitar este bloke, no
+// le queda ningún otro completado — su presencia en ligas era por entero de ese top falso, así
+// que se puede quitar sin arriesgar la clasificación de nadie más. Si le queda aunque sea uno, la
+// fila de ligas NO se toca (podría tener puntos de verdad mezclados) — se avisa en la respuesta
+// para revisarlo a mano, nunca se adivina. Llamar siempre ya dentro de switch_to_blog(1).
+function blokes_quitar_completion_de_usuario_si_solo_de_compe($user_id, $post_id) {
+    global $wpdb;
+    $user_id = intval($user_id); $post_id = intval($post_id);
+    $saved = get_user_meta($user_id, '_blokes_completed', true);
+    $completed_ids = is_array($saved) ? array_map('intval', $saved) : array();
+    $resultado = array('tocoLigas' => false, 'quitadoDeLigas' => false, 'quedanOtrosCompletados' => null);
+    if (!in_array($post_id, $completed_ids, true)) return $resultado;
+    $restantes = array_values(array_diff($completed_ids, array($post_id)));
+    update_user_meta($user_id, '_blokes_completed', $restantes);
+    $log = get_user_meta($user_id, '_blokes_completion_log', true);
+    if (is_array($log)) {
+        update_user_meta($user_id, '_blokes_completion_log', array_values(array_filter($log, function($e) use ($post_id) {
+            return intval($e['postId'] ?? 0) !== $post_id;
+        })));
+    }
+    $fa = get_user_meta($user_id, '_blokes_first_ascents', true);
+    if (is_array($fa) && in_array($post_id, array_map('intval', $fa), true)) {
+        update_user_meta($user_id, '_blokes_first_ascents', array_values(array_diff(array_map('intval', $fa), array($post_id))));
+    }
+    $count = max(0, (int) get_post_meta($post_id, '_bloke_completion_count', true) - 1);
+    update_post_meta($post_id, '_bloke_completion_count', $count);
+    $primer_ascenso = get_post_meta($post_id, '_bloke_first_ascent', true);
+    if (is_array($primer_ascenso) && intval($primer_ascenso['user_id'] ?? 0) === $user_id) {
+        delete_post_meta($post_id, '_bloke_first_ascent');
+    }
+    $resultado['tocoLigas'] = true;
+    $resultado['quedanOtrosCompletados'] = count($restantes);
+    if (count($restantes) === 0) {
+        $tenia_liga = $wpdb->get_row($wpdb->prepare("SELECT user_id FROM {$wpdb->prefix}blokes_user_leagues WHERE user_id = %d", $user_id));
+        if ($tenia_liga) {
+            $wpdb->delete($wpdb->prefix . 'blokes_user_leagues', array('user_id' => $user_id), array('%d'));
+            $wpdb->delete($wpdb->prefix . 'blokes_league_events', array('user_id' => $user_id), array('%d'));
+            $resultado['quitadoDeLigas'] = true;
+        }
+    }
+    return $resultado;
+}
+
+// POST /progreso/v1/compe/organizacion/quitar-resultado (5/12, compe 7 ya apagada) — quita el
+// resultado de UN bloque de UN participante, de cualquier compe, activa o no (/compe/resultado
+// exige modo_activo o is_test, este camino es solo para Organización → Compe → Participantes,
+// solo socio). Si era un TOP de un 'user' y la compe YA está apagada, el apagado ya pasó ese top
+// a zona personal/ligas (progreso_equip_set_modo_compe / apagar_compe_auto) — se deshace también,
+// pero SOLO para esta persona (ver blokes_quitar_completion_de_usuario_si_solo_de_compe). Nunca
+// reapunta ni crea nada, solo quita, y queda en comp_resultado_log como cualquier otro cambio.
+function progreso_compe_quitar_resultado_organizacion($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo'));
+    $participante_id = intval($request->get_param('participanteId'));
+    if (!$competition_id || !$comp_block_id || !$participante_tipo || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId, compBlockId, participanteTipo o participanteId.', array('status' => 400));
+    }
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    if (!$existente) return new WP_Error('not_found', 'No hay ningún resultado apuntado ahí para esa persona.', array('status' => 404));
+    $era_top = (bool) intval($existente['top']);
+    $valor_anterior = $era_top ? 'top' : (intval($existente['zona']) ? 'bonus' : '');
+    $wpdb->delete(progreso_equip_table('comp_resultados'), array('id' => intval($existente['id'])), array('%d'));
+    progreso_compe_log_resultado($competition_id, $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, '', 'org_quitar');
+
+    $liga = array('tocoLigas' => false, 'quitadoDeLigas' => false, 'quedanOtrosCompletados' => null);
+    if ($era_top && $participante_tipo === 'user') {
+        $comp_row = $wpdb->get_row($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id), ARRAY_A);
+        if ($comp_row && !intval($comp_row['modo_activo'])) {
+            $block = $wpdb->get_row($wpdb->prepare("SELECT bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", $comp_block_id), ARRAY_A);
+            $post_id = $block ? intval($block['bloke_post_id']) : 0;
+            if ($post_id) {
+                $es_multisite = is_multisite();
+                if ($es_multisite) switch_to_blog(1);
+                $liga = blokes_quitar_completion_de_usuario_si_solo_de_compe($participante_id, $post_id);
+                if ($es_multisite) restore_current_blog();
+            }
+        }
+    }
+    return rest_ensure_response(array('success' => true, 'data' => array('quitado' => $valor_anterior, 'liga' => $liga)));
+}
+
+// POST /progreso/v1/compe/organizacion/apuntar-resultado (10/12, compe 7 ya cerrada, caso Andrés
+// Chazarra #942) — apunta un resultado de alguien que no pudo venir, SIN encender el modo compe
+// (eso lo abriría para todos y cambiaría la clasificación en directo) — solo socio, igual que
+// quitar-resultado/forzar-dentro-tiempo: funciona esté la compe activa o no, nunca mira
+// modo_activo. Deja forzado_dentro_tiempo=1 de inicio (si no, la ventana de 2 h por created_at de
+// la propia persona lo dejaría fuera de la clasificación, igual que cualquier resultado tardío).
+// Si la persona no era participante todavía, entra con la categoría que le toque — mismo criterio
+// que /compe/resultado (infantil automático si tiene una sub de Menores en vigor; si no, hay que
+// mandar `categoria`). Log en comp_resultado_log con origen 'socio_tras_cierre'. 10/12: si es un
+// TOP de un 'user' y la compe YA está apagada, empuja también a zona personal/ligas/Colección
+// (blokes_marcar_completado_si_no_estaba — mismo criterio y misma función que usa el apagado de
+// la compe para todos de golpe), igual que /compe/organizacion/quitar-resultado deshace ese mismo
+// empuje cuando quita un top en esas condiciones. No duplica nada (la función ya es "si no
+// estaba"). Solo 'user' (no rapido/placeholder) para ser simétrico con quitar-resultado.
+function progreso_compe_apuntar_resultado_organizacion($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo')) ?: 'user';
+    $participante_id = intval($request->get_param('participanteId'));
+    $resultado_in = sanitize_key((string) $request->get_param('resultado'));
+    if (!in_array($resultado_in, array('top', 'bonus'), true)) {
+        return new WP_Error('bad_request', 'Falta decir si es top o bonus.', array('status' => 400));
+    }
+    if (!$competition_id || !$comp_block_id || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId, compBlockId o participanteId.', array('status' => 400));
+    }
+    if (!in_array($participante_tipo, array('user', 'rapido', 'placeholder'), true)) {
+        return new WP_Error('bad_request', 'participanteTipo debe ser user, rapido o placeholder.', array('status' => 400));
+    }
+    $top = $resultado_in === 'top' ? 1 : 0;
+    $zona = 1; // top siempre implica zona=1 (compatibilidad de datos), igual que /compe/resultado
+
+    $block = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d AND competition_id = %d", $comp_block_id, $competition_id
+    ), ARRAY_A);
+    if (!$block) return new WP_Error('not_found', 'Bloque no encontrado en esta compe.', array('status' => 404));
+
+    if ($participante_tipo === 'rapido') {
+        $existe_rapido = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id = %d AND competition_id = %d",
+            $participante_id, $competition_id
+        ));
+        if (!$existe_rapido) return new WP_Error('not_found', 'Participante rápido no encontrado en esta compe.', array('status' => 404));
+    }
+
+    // Categoría — mismo criterio que /compe/resultado: si no la tiene, infantil automático si
+    // tiene una sub de Menores en vigor; si no, hace falta mandar `categoria` (masculina/femenina
+    // normalmente, elegida por quien apunta — aquí, el socio).
+    $categoria_asignada = null;
+    $tiene_categoria = (bool) progreso_compe_categoria_get($competition_id, $participante_tipo, $participante_id);
+    if (!$tiene_categoria) {
+        if ($participante_tipo === 'user' && blokes_rm_tiene_sub_menores_en_vigor($participante_id)) {
+            $categoria_asignada = 'infantil';
+        } else {
+            $categoria_in = sanitize_key((string) $request->get_param('categoria'));
+            if (in_array($categoria_in, PROGRESO_COMPE_CATEGORIAS, true)) {
+                $categoria_asignada = $categoria_in;
+            } else {
+                return new WP_Error('falta_categoria', 'Esta persona no es participante todavía — elige su categoría antes de apuntar el primer resultado.', array('status' => 409));
+            }
+        }
+        $req_cat = new WP_REST_Request('POST', '/progreso/v1/compe/categoria');
+        $req_cat->set_param('competitionId', $competition_id);
+        $req_cat->set_param('participanteTipo', $participante_tipo);
+        $req_cat->set_param('participanteId', $participante_id);
+        $req_cat->set_param('categoria', $categoria_asignada);
+        $resultado_cat = progreso_compe_categoria_set($req_cat);
+        if (is_wp_error($resultado_cat)) return $resultado_cat;
+    }
+
+    $ahora = current_time('mysql');
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT id, top, zona FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND comp_block_id = %d AND participante_tipo = %s AND participante_id = %d",
+        $competition_id, $comp_block_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    $valor_anterior = $existente ? (intval($existente['top']) ? 'top' : (intval($existente['zona']) ? 'bonus' : '')) : '';
+
+    $datos = array(
+        'top' => $top, 'zona' => $zona, 'intentos' => 0, 'apuntado_por' => get_current_user_id(),
+        'estado' => 'validado', 'validado_por' => get_current_user_id(), 'validado_at' => $ahora, 'updated_at' => $ahora,
+        'forzado_dentro_tiempo' => 1, 'forzado_por' => get_current_user_id(), 'forzado_at' => $ahora,
+    );
+    if ($existente) {
+        $wpdb->update(progreso_equip_table('comp_resultados'), $datos, array('id' => intval($existente['id'])), null, array('%d'));
+    } else {
+        $wpdb->insert(progreso_equip_table('comp_resultados'), array_merge($datos, array(
+            'competition_id' => $competition_id, 'comp_block_id' => $comp_block_id,
+            'participante_tipo' => $participante_tipo, 'participante_id' => $participante_id, 'created_at' => $ahora,
+        )));
+    }
+    if ($valor_anterior !== $resultado_in) {
+        progreso_compe_log_resultado($competition_id, $comp_block_id, $participante_tipo, $participante_id, $valor_anterior, $resultado_in, 'socio_tras_cierre');
+    }
+
+    $puntos = blokes_compe_puntos_de_resultado($top, $zona, intval($block['number']), blokes_compe_puntos_tabla_get());
+
+    $liga = array('tocoLigas' => false, 'marcadoEnLigas' => false, 'yaEstabaEnLigas' => null);
+    if ($top === 1 && $participante_tipo === 'user') {
+        $comp_row = $wpdb->get_row($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id), ARRAY_A);
+        if ($comp_row && !intval($comp_row['modo_activo'])) {
+            $post_id = intval($block['bloke_post_id']);
+            if ($post_id) {
+                $liga['tocoLigas'] = true;
+                $es_multisite = is_multisite();
+                if ($es_multisite) switch_to_blog(1);
+                $saved = get_user_meta($participante_id, '_blokes_completed', true);
+                $ya_estaba = is_array($saved) && in_array($post_id, array_map('intval', $saved), true);
+                blokes_marcar_completado_si_no_estaba($participante_id, $post_id);
+                if ($es_multisite) restore_current_blog();
+                $liga['yaEstabaEnLigas'] = $ya_estaba;
+                $liga['marcadoEnLigas'] = !$ya_estaba;
+            }
+        }
+    }
+
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'estado' => 'validado', 'resultado' => $resultado_in, 'puntos' => $puntos,
+        'numero' => intval($block['number']), 'categoriaAsignada' => $categoria_asignada, 'liga' => $liga,
+    )));
+}
+
+// GET /progreso/v1/compe/organizacion/completados-hoy-no-compe?competitionId=X&participanteId=Y
+// [&rango=hoy|cualquier_dia] (10/12, caso Andrés García Seijas) — al revés que el caso Chazarra:
+// completó bloques de esta compe en su Colección normal (zona personal, fuera del flujo de
+// compe), pero eso no apunta ningún resultado en comp_resultados. Compara, para los bloques de
+// esta compe con bloke vinculado, su _blokes_completion_log contra lo que ya tiene en
+// comp_resultados, y devuelve solo los que le faltan — para apuntarlos después con
+// /compe/organizacion/apuntar-resultado sin tener que adivinar cuáles son. `rango` (10/12,
+// Ramiro: "puede que completara los bloques otro día, no ayer") por defecto 'hoy'; con
+// 'cualquier_dia' no filtra por fecha — puede devolver bloques completados hace tiempo que
+// nunca llegaron a apuntarse en la compe, con la fecha de cada uno para poder juzgarlo. Solo
+// 'user' (con cuenta) — un 'placeholder'/'rapido' no tiene Colección personal donde buscar.
+// Solo lectura.
+function progreso_compe_organizacion_completados_hoy_no_compe($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $participante_id = intval($request->get_param('participanteId'));
+    $rango = sanitize_key((string) $request->get_param('rango'));
+    if (!in_array($rango, array('hoy', 'cualquier_dia'), true)) $rango = 'hoy';
+    if (!$competition_id || !$participante_id) {
+        return new WP_Error('bad_request', 'Faltan competitionId o participanteId.', array('status' => 400));
+    }
+
+    $blocks = $wpdb->get_results($wpdb->prepare(
+        "SELECT id, number, bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d AND bloke_post_id IS NOT NULL",
+        $competition_id
+    ), ARRAY_A);
+    if (!$blocks) return rest_ensure_response(array('success' => true, 'data' => array()));
+
+    $ya_tiene = array_map('intval', $wpdb->get_col($wpdb->prepare(
+        "SELECT comp_block_id FROM " . progreso_equip_table('comp_resultados') . " WHERE competition_id = %d AND participante_tipo = 'user' AND participante_id = %d",
+        $competition_id, $participante_id
+    )));
+
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $log = get_user_meta($participante_id, '_blokes_completion_log', true);
+    if ($es_multisite) restore_current_blog();
+    if (!is_array($log)) $log = array();
+
+    $hoy = current_time('Y-m-d');
+    $completados = array(); // post_id => fecha (Y-m-d) de su completado más reciente
+    foreach ($log as $entrada) {
+        $post_id = intval($entrada['postId'] ?? 0);
+        $ts = (string) ($entrada['timestamp'] ?? '');
+        if (!$post_id || !$ts) continue;
+        $fecha = substr($ts, 0, 10);
+        if ($rango === 'hoy' && $fecha !== $hoy) continue;
+        if (!isset($completados[$post_id]) || $fecha > $completados[$post_id]) $completados[$post_id] = $fecha;
+    }
+
+    $data = array();
+    foreach ($blocks as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        $comp_block_id = intval($b['id']);
+        if (!isset($completados[$post_id])) continue;
+        if (in_array($comp_block_id, $ya_tiene, true)) continue;
+        $data[] = array('compBlockId' => $comp_block_id, 'number' => intval($b['number']), 'fecha' => $completados[$post_id]);
+    }
+    usort($data, function($a, $b) { return $a['number'] - $b['number']; });
+
+    return rest_ensure_response(array('success' => true, 'data' => $data));
+}
+
+// POST /progreso/v1/compe/participante-rapido/renombrar (5/12) — corregir el nombre de un
+// participante rápido ya creado (caso "hugo horn" → "Hugo Horn"), solo socio. Nunca cambia
+// competitionId ni nada más de la fila, solo el nombre.
+function progreso_compe_renombrar_participante_rapido($request) {
+    global $wpdb;
+    $id = intval($request->get_param('id'));
+    $nombre = sanitize_text_field((string) $request->get_param('nombre'));
+    if (!$id || $nombre === '') return new WP_Error('bad_request', 'Faltan id o nombre.', array('status' => 400));
+    $existente = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id = %d", $id
+    ), ARRAY_A);
+    if (!$existente) return new WP_Error('not_found', 'Participante rápido no encontrado.', array('status' => 404));
+    $wpdb->update(progreso_equip_table('comp_participantes_rapidos'), array('nombre' => $nombre), array('id' => $id), array('%s'), array('%d'));
+    $u = wp_get_current_user();
+    blokes_gestion_log(0, 'renombrar_rapido', array('nombreAntes' => $existente['nombre']), array('nombreDespues' => $nombre, 'por' => $u ? $u->display_name : ''));
+    return rest_ensure_response(array('success' => true, 'data' => array('id' => $id, 'nombre' => $nombre)));
+}
+
+// GET /progreso/v1/compe/participante-historial?competitionId=X&participanteTipo=Y&participanteId=Z
+// — Organización → Compe → Participantes, al abrir a alguien (Ramiro, 30/11 20:25). Mismo permiso
+// que la lista de participantes (profes/gestión/socio).
+function progreso_compe_participante_historial($request) {
+    global $wpdb;
+    $competition_id = intval($request->get_param('competitionId'));
+    $participante_tipo = sanitize_key((string) $request->get_param('participanteTipo'));
+    $participante_id = intval($request->get_param('participanteId'));
+    if (!$competition_id || !$participante_tipo || !$participante_id) {
+        return new WP_Error('bad_request', 'Falta competitionId, participanteTipo o participanteId.', array('status' => 400));
+    }
+    $filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT l.valor_anterior, l.valor_nuevo, l.origen, l.actor_nombre, l.created_at, b.number AS numero
+         FROM " . progreso_equip_table('comp_resultado_log') . " l
+         JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = l.comp_block_id
+         WHERE l.competition_id = %d AND l.participante_tipo = %s AND l.participante_id = %d
+         ORDER BY l.created_at DESC, l.id DESC",
+        $competition_id, $participante_tipo, $participante_id
+    ), ARRAY_A);
+    return rest_ensure_response(array('success' => true, 'data' => array_map(function($f) {
+        return array(
+            'numero' => intval($f['numero']), 'valorAnterior' => $f['valor_anterior'] ?: null, 'valorNuevo' => $f['valor_nuevo'] ?: null,
+            'origen' => $f['origen'], 'actorNombre' => $f['actor_nombre'], 'cuando' => $f['created_at'],
+        );
+    }, $filas)));
+}
+
+// Total de estrellas de un bloque de compe: valoraciones de cada usuario (bloke_interactions.
+// star_1 del bloke oculto, blog 1) + votos de tablet (comp_estrellas_tablet, este blog) — "que el
+// contador del bloque sume las dos cosas" (Ramiro, 30/11). Un solo sitio para este cálculo de UN
+// bloque; /compe/estado y /compe/clasificacion (varios bloques a la vez) hacen la suma ellos
+// mismos para no repetir switch_to_blog por bloque.
+function progreso_compe_estrellas_totales($comp_block_id, $bloke_post_id) {
+    global $wpdb;
+    $votos_tablet = intval($wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE comp_block_id = %d", $comp_block_id
+    )));
+    $estrellas_usuarios = 0;
+    if ($bloke_post_id) {
+        $es_multisite = is_multisite();
+        if ($es_multisite) switch_to_blog(1);
+        $interactions = get_field('bloke_interactions', $bloke_post_id);
+        $estrellas_usuarios = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        if ($es_multisite) restore_current_blog();
+    }
+    return $estrellas_usuarios + $votos_tablet;
+}
+
+// POST /progreso/v1/compe/estrella-tablet — modo tablet (Ramiro, 30/11): el profe/recepción da
+// estrellas AL BLOQUE, no a una persona ("la gente le dice al profe qué bloque le ha gustado").
+// Cada toque suma un voto nuevo — repetible, nunca un sí/no como la valoración de cada usuario.
+// Nunca pide "¿quién lo ha hecho?": no hace falta identidad del climber, solo quién vota (el
+// profe/tablet con sesión), para poder deshacer.
+function progreso_compe_estrella_tablet_votar($request) {
+    if (!blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    global $wpdb;
+    $comp_block_id = intval($request->get_param('compBlockId'));
+    if (!$comp_block_id) return new WP_Error('bad_request', 'Falta compBlockId.', array('status' => 400));
+    $block = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", $comp_block_id), ARRAY_A);
+    if (!$block) return new WP_Error('not_found', 'Bloque no encontrado.', array('status' => 404));
+    $comp = $wpdb->get_row($wpdb->prepare("SELECT modo_activo, is_test FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $block['competition_id']), ARRAY_A);
+    if (!$comp || (!$comp['modo_activo'] && !$comp['is_test'])) {
+        return new WP_Error('modo_inactivo', 'El modo compe no está activo para este bloque.', array('status' => 409));
+    }
+    $u = wp_get_current_user();
+    $wpdb->insert(progreso_equip_table('comp_estrellas_tablet'), array(
+        'competition_id' => $block['competition_id'], 'comp_block_id' => $comp_block_id,
+        'votado_por_user_id' => get_current_user_id(), 'votado_por_nombre' => $u ? $u->display_name : '',
+        'created_at' => current_time('mysql'),
+    ));
+    $vote_id = $wpdb->insert_id;
+    $total = progreso_compe_estrellas_totales($comp_block_id, intval($block['bloke_post_id']));
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'voteId' => $vote_id, 'total' => $total, 'numero' => intval($block['number']),
+    )));
+}
+
+// DELETE /progreso/v1/compe/estrella-tablet/{voteId} — deshace ESE voto concreto, nunca "el más
+// reciente de cualquiera": el aviso "Deshacer" del frontend llama con el id que le dio la
+// respuesta de arriba, así que no hay ambigüedad aunque varios profes voten a la vez.
+function progreso_compe_estrella_tablet_deshacer($request) {
+    if (!blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    global $wpdb;
+    $vote_id = intval($request['voteId']);
+    $voto = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE id = %d", $vote_id), ARRAY_A);
+    if (!$voto) return new WP_Error('not_found', 'Ese voto ya no existe (puede que ya se hubiera deshecho).', array('status' => 404));
+    $wpdb->delete(progreso_equip_table('comp_estrellas_tablet'), array('id' => $vote_id), array('%d'));
+    $block = $wpdb->get_row($wpdb->prepare("SELECT bloke_post_id FROM " . progreso_equip_table('comp_blocks') . " WHERE id = %d", intval($voto['comp_block_id'])), ARRAY_A);
+    $total = progreso_compe_estrellas_totales(intval($voto['comp_block_id']), intval($block['bloke_post_id'] ?? 0));
+    return rest_ensure_response(array('success' => true, 'data' => array('total' => $total)));
+}
+
+// 1/12 (Ramiro): quita tildes/mayúsculas para que el buscador de participantes no distinga
+// "Noemi" de "Noemí". remove_accents() es nativo de WordPress (wp-includes/formatting.php).
+function blokes_normalizar_busqueda($s) {
+    return mb_strtolower(remove_accents((string) $s), 'UTF-8');
+}
+
+// 02/12 (Ramiro, URGENTE en vivo): 5 cuentas de niño "JorgePri" creadas en 45 min desde
+// recepción/tablet aunque YA existía Jorge Prieto (alias/nick jorgePri) — el chequeo de
+// duplicados de antes (progreso_create_alumno_manual) solo miraba suscripciones de clase y
+// alumnos provisionales, nunca la base completa de usuarios de Blokes ni sus alias, así que a
+// alguien sin suscripción de clase (como un socio que solo viene a la compe) nunca lo
+// encontraba. Reutilizada también por "Crear participante rápido" de recepción, que antes no
+// comprobaba nada. Compara nombre/apellidos/display_name/alias normalizados (sin tildes ni
+// mayúsculas, blokes_normalizar_busqueda) contra TODOS los usuarios de Blokes, más — si se pasa
+// $competition_id — contra los "participantes rápidos" YA apuntados en esa misma compe (para
+// que no se pueda crear dos veces el mismo nombre en la misma compe sin confirmar).
+function blokes_buscar_personas_parecidas($nombre_completo, $competition_id = null) {
+    $nombre_norm = blokes_normalizar_busqueda($nombre_completo);
+    $palabras = array_values(array_filter(explode(' ', $nombre_norm)));
+    if (!$palabras) return array();
+    $candidatos = array();
+
+    $es_multisite = is_multisite();
+    if ($es_multisite) switch_to_blog(1);
+    $todos = get_users(array('fields' => array('ID', 'display_name'), 'number' => -1));
+    foreach ($todos as $u) {
+        $first = get_user_meta($u->ID, 'first_name', true);
+        $last = get_user_meta($u->ID, 'last_name', true);
+        $bfirst = get_user_meta($u->ID, 'billing_first_name', true);
+        $blast = get_user_meta($u->ID, 'billing_last_name', true);
+        $nombre_real = trim(($first ?: $bfirst) . ' ' . ($last ?: $blast));
+        if ($nombre_real === '') $nombre_real = $u->display_name;
+        $nick = blokes_get_user_nickname($u->ID);
+        $haystack = blokes_normalizar_busqueda($nombre_real . ' ' . $u->display_name . ' ' . $nick);
+        $coincide = true;
+        foreach ($palabras as $p) { if (mb_strpos($haystack, $p) === false) { $coincide = false; break; } }
+        if (!$coincide) continue;
+        $candidatos[] = array(
+            'tipo' => 'user', 'id' => intval($u->ID),
+            'nombre' => $nick ? "{$nombre_real} ({$nick})" : $nombre_real,
+        );
+        if (count($candidatos) >= 10) break;
+    }
+    if ($es_multisite) restore_current_blog();
+
+    if ($competition_id) {
+        global $wpdb;
+        $rapidos = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, nombre FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE competition_id = %d", $competition_id
+        ), ARRAY_A);
+        foreach ($rapidos as $r) {
+            if (blokes_normalizar_busqueda($r['nombre']) !== $nombre_norm) continue;
+            $candidatos[] = array('tipo' => 'rapido', 'id' => intval($r['id']), 'nombre' => $r['nombre'] . ' (sin cuenta, esta compe)');
+        }
+    }
+    return $candidatos;
 }
 
 // GET /progreso/v1/compe/buscar-participante?q=X&competitionId=Y — "¿quién eres?" de recepción
@@ -22061,19 +27577,85 @@ function progreso_compe_buscar_participante($request) {
         if ($clase) $clase_por_email[strtolower($sub['email'])] = $clase;
     }
 
+    // 30/11 20:25 (Ramiro, punto 5): antes solo buscaba en display_name/user_nicename — el
+    // "nicename" es un slug del user_login viejo, casi nunca el nombre real, y display_name
+    // tampoco siempre lo es. Ahora busca por nombre y apellidos de verdad (first_name/last_name,
+    // o los de facturación si esos están vacíos), aceptando las palabras en cualquier orden/campo
+    // ("Adrián Mendoza" encuentra a quien tenga Adrián en un campo y Mendoza en otro). get_users()
+    // no puede buscar por estos metadatos directamente con 'search' — se trae a todos los socios
+    // y se filtra aquí (WP precarga su meta en una sola consulta extra para todos a la vez, no
+    // una por persona).
+    // 1/12 (Ramiro): el buscador distinguía tildes ("Noemi" no encontraba a "Noemí") y
+    // mayúsculas, no miraba alias ni teléfono de facturación, y get_users() sin 'number' => -1
+    // podía devolver menos usuarios de los que hay (de ahí el corte en 16 en vez de 20).
+    // blokes_normalizar_busqueda() quita tildes (remove_accents(), nativo de WP) y pasa a
+    // minúsculas, así "Noemi"/"noemí"/"NOEMÍ" son la misma cadena a efectos de comparar.
     $es_multisite = is_multisite();
     if ($es_multisite) switch_to_blog(1);
-    $usuarios = get_users(array(
-        'number' => 20, 'search' => '*' . $q . '*', 'search_columns' => array('display_name', 'user_nicename'),
-    ));
-    foreach ($usuarios as $u) {
+    $todos = get_users(array('fields' => array('ID', 'display_name', 'user_email'), 'number' => -1));
+    $palabras = array_values(array_filter(explode(' ', blokes_normalizar_busqueda($q))));
+    $candidatos = array();
+    foreach ($todos as $u) {
+        $first = get_user_meta($u->ID, 'first_name', true);
+        $last = get_user_meta($u->ID, 'last_name', true);
+        $bfirst = get_user_meta($u->ID, 'billing_first_name', true);
+        $blast = get_user_meta($u->ID, 'billing_last_name', true);
+        $nombre_pila = $first ?: $bfirst;
+        $apellidos = $last ?: $blast;
+        $nombre_real = trim($nombre_pila . ' ' . $apellidos);
+        if ($nombre_real === '') $nombre_real = $u->display_name;
         $nick = blokes_get_user_nickname($u->ID);
-        $nombre_mostrar = $nick ? "{$u->display_name} ({$nick})" : $u->display_name;
+        $telefono = get_user_meta($u->ID, 'billing_phone', true);
+
+        // Primero se mira solo nombre/apellidos/display_name (prioridad 0: coincidencia "de
+        // verdad"); si no coincide ahí, se mira también alias y teléfono (prioridad 1), para
+        // que un acierto por nombre siempre salga antes que uno solo por alias/teléfono.
+        $haystack_nombre = blokes_normalizar_busqueda($nombre_real . ' ' . $u->display_name);
+        $haystack_extra = blokes_normalizar_busqueda($haystack_nombre . ' ' . $nick . ' ' . $telefono);
+        $prioridad = null;
+        foreach (array(0 => $haystack_nombre, 1 => $haystack_extra) as $pri => $haystack) {
+            $coincide = true;
+            foreach ($palabras as $palabra) {
+                if (mb_strpos($haystack, $palabra) === false) { $coincide = false; break; }
+            }
+            if ($coincide) { $prioridad = $pri; break; }
+        }
+        if ($prioridad === null) continue;
+
+        // 1/12 (Ramiro, prueba): "olga" sacaba antes a Jesus Casado FOLGAdo que a Olga Ortega —
+        // dentro de la misma prioridad, se ordena por DÓNDE cae cada palabra buscada: primero al
+        // inicio del nombre de pila (rango 0), luego al inicio de algún apellido (rango 1), y
+        // solo al final en medio de una palabra (rango 2, como "Folgado" con "olga"). El rango
+        // de cada candidato es el PEOR de sus palabras (si una sola cae en medio, no es tan buen
+        // resultado como uno con todas al principio).
+        $nombre_pila_norm = blokes_normalizar_busqueda($nombre_pila);
+        $apellido_palabras = array_values(array_filter(explode(' ', blokes_normalizar_busqueda($apellidos))));
+        $subrango = 0;
+        foreach ($palabras as $palabra) {
+            if ($nombre_pila_norm !== '' && mb_strpos($nombre_pila_norm, $palabra) === 0) {
+                $rango = 0;
+            } elseif (array_filter($apellido_palabras, function ($ap) use ($palabra) { return mb_strpos($ap, $palabra) === 0; })) {
+                $rango = 1;
+            } else {
+                $rango = 2;
+            }
+            $subrango = max($subrango, $rango);
+        }
+
+        $nombre_mostrar = $nick ? "{$nombre_real} ({$nick})" : $nombre_real;
         $clase = $clase_por_email[strtolower($u->user_email)] ?? '';
         if ($clase) $nombre_mostrar .= " · {$clase}";
-        $resultado[] = array('tipo' => 'user', 'id' => $u->ID, 'nombreMostrar' => $nombre_mostrar);
+        $candidatos[] = array('tipo' => 'user', 'id' => intval($u->ID), 'nombreMostrar' => $nombre_mostrar, 'prioridad' => $prioridad, 'subrango' => $subrango);
     }
     if ($es_multisite) restore_current_blog();
+
+    usort($candidatos, function ($a, $b) {
+        return $a['prioridad'] !== $b['prioridad'] ? $a['prioridad'] - $b['prioridad'] : $a['subrango'] - $b['subrango'];
+    });
+    foreach (array_slice($candidatos, 0, 20) as $c) {
+        unset($c['prioridad'], $c['subrango']);
+        $resultado[] = $c;
+    }
 
     if ($competition_id) {
         $rapidos = $wpdb->get_results($wpdb->prepare(
@@ -22111,6 +27693,17 @@ function progreso_compe_crear_participante_rapido($request) {
     $telefono = sanitize_text_field((string) $request->get_param('telefono'));
     $email = sanitize_email((string) $request->get_param('email'));
     if (!$competition_id || !$nombre) return new WP_Error('bad_request', 'Falta competitionId o nombre.', array('status' => 400));
+    // 02/12 URGENTE (caso "JorgePri"/Jorge Prieto): antes se creaba sin comprobar nada — mismo
+    // chequeo que progreso_create_alumno_manual(), aquí también cubre no poder crear dos veces
+    // el mismo nombre dentro de la misma compe. force la salta a propósito.
+    if (!filter_var($request->get_param('force'), FILTER_VALIDATE_BOOLEAN)) {
+        $parecidos = blokes_buscar_personas_parecidas($nombre, $competition_id);
+        if ($parecidos) {
+            return new WP_Error('duplicate_candidates', 'Ya hay alguien con un nombre parecido en esta compe.', array(
+                'status' => 409, 'candidatesDirectas' => $parecidos,
+            ));
+        }
+    }
     $u = wp_get_current_user();
     $wpdb->insert(progreso_equip_table('comp_participantes_rapidos'), array(
         'competition_id' => $competition_id, 'nombre' => $nombre, 'telefono' => $telefono, 'email' => $email,
@@ -22205,12 +27798,69 @@ function progreso_compe_simular_top($request) {
 // GET /progreso/v1/compe/mis-resultados?competitionId=X — lo que YA ha apuntado el usuario (o
 // subjectUserId, misma regla de supervisión) en esta compe, para que el móvil pinte cada bloque
 // con lo que ya tiene puesto en vez de partir siempre de cero.
-// Ventana de la compe de ESTE participante (Ramiro, 07/11 09:11): 1h30 desde su primer top
-// apuntado en esta compe — un solo intento de sentada, no se repite cada día. Lo de fuera de esa
-// ventana no cuenta para la clasificación de la compe (pero sí para ligas/estadísticas, eso ya
-// lo hace blokes_marcar_completado_si_no_estaba sin mirar la ventana). Se calcula al vuelo desde
-// el primer `created_at` con top=1 — no hace falta guardar la hora de inicio aparte.
-const PROGRESO_COMPE_VENTANA_MINUTOS = 90;
+// Ventana de la compe de ESTE participante (Ramiro, 07/11 09:11, formalizada 30/11, 2 h desde
+// las 09:10 — antes 1h30): desde su primer resultado validado en esta compe (top O bonus, lo que llegue antes — un solo intento
+// de sentada, no se repite cada día) y NUNCA cruza la medianoche del día en que se abrió: si
+// empieza a las 23:30, se corta a las 23:59:59 de ese mismo día, no sigue al siguiente. Lo de
+// fuera de esa ventana no cuenta para la CLASIFICACIÓN de la compe (provisional ni de temporada,
+// ni "Puntos" en Participantes) — pero sí se guarda igual en comp_resultados y sí cuenta entero
+// para ligas/zona personal al apagar la compe, eso nunca mira la ventana (ver
+// progreso_equip_aplicar_media_comp_block y los dos "apagar", más arriba en este fichero).
+const PROGRESO_COMPE_VENTANA_MINUTOS = 120; // 30/11 (Ramiro): cambio de norma, antes 90
+
+// Un solo cálculo de la ventana y una sola forma de aplicarlo — lo usan la clasificación de la
+// compe, la de temporada, "Puntos" en Participantes, mis-resultados y el aviso al apuntar fuera
+// de tiempo, para que nunca puedan desincronizarse entre sí. "Configurable" (Ramiro, 30/11): el
+// criterio vive aquí, en dos funciones pequeñas y aisladas — para cambiarlo (otra duración, quitar
+// el corte de medianoche...) solo hace falta tocar progreso_compe_ventana_calcular().
+function progreso_compe_ventana_calcular($primer_created_at) {
+    if (!$primer_created_at) return null;
+    $inicio_ts = strtotime($primer_created_at);
+    $fin_dia_ts = strtotime(date('Y-m-d', $inicio_ts) . ' 23:59:59');
+    $fin_ts = min($inicio_ts + PROGRESO_COMPE_VENTANA_MINUTOS * 60, $fin_dia_ts);
+    return array('inicio' => $primer_created_at, 'finTs' => $fin_ts);
+}
+function progreso_compe_en_ventana($created_at, $ventana) {
+    if (!$ventana) return false;
+    $ts = strtotime($created_at);
+    return $ts >= strtotime($ventana['inicio']) && $ts <= $ventana['finTs'];
+}
+// Dado un array de filas de comp_resultados de UNA sola compe (cada una con al menos
+// 'participante_tipo', 'participante_id' y 'created_at'), calcula la ventana de CADA participante
+// a partir de sus propias filas — todo en memoria, nunca una consulta aparte por participante — y
+// marca cada fila con 'enVentana' (bool). Devuelve clave ("tipo:id") => ventana, para poder
+// enseñar "te quedan X min" en la clasificación.
+function progreso_compe_marcar_ventanas(&$filas) {
+    $primeros = array();
+    foreach ($filas as $f) {
+        $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
+        if (!isset($primeros[$clave]) || $f['created_at'] < $primeros[$clave]) $primeros[$clave] = $f['created_at'];
+    }
+    $ventanas = array();
+    foreach ($primeros as $clave => $primero) $ventanas[$clave] = progreso_compe_ventana_calcular($primero);
+    foreach ($filas as &$f) {
+        $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
+        // 2/12 (Ramiro, URGENTE, compe 7): un socio puede forzar que un resultado cuente aunque
+        // su created_at caiga fuera de la ventana de 2 h de verdad (olvidos de recepción) — ver
+        // progreso_compe_forzar_dentro_tiempo(). Único punto donde se aplica, así nunca puede
+        // desincronizarse entre clasificación, temporada, Participantes y mis-resultados.
+        $f['enVentana'] = progreso_compe_en_ventana($f['created_at'], $ventanas[$clave]) || !empty($f['forzado_dentro_tiempo']);
+    }
+    unset($f);
+    return $ventanas;
+}
+// Minutos restantes de una ventana "ahora mismo", o null si ya se cerró O si la compe ya no está
+// activa — mismo cálculo en los 3 sitios que lo enseñan (mis-resultados, clasificación de la
+// compe, aviso al apuntar). 10/12 (caso Andrés García Seijas): un resultado apuntado con
+// /compe/organizacion/apuntar-resultado en una compe YA CERRADA abre su propia ventana de 2 h
+// "de verdad" a partir de su created_at (recién puesto = ahora), así que sin este segundo
+// parámetro saldría una cuenta atrás que no tiene ningún sentido con la compe parada — ninguna
+// ventana puede seguir "abierta" si la propia compe no lo está.
+function progreso_compe_ventana_minutos_restantes($ventana, $modo_activo = true) {
+    if (!$ventana || !$modo_activo) return null;
+    $restante = $ventana['finTs'] - current_time('timestamp');
+    return $restante > 0 ? max(1, (int) round($restante / 60)) : null;
+}
 
 const PROGRESO_COMPE_CATEGORIAS = array('masculina', 'femenina', 'infantil');
 
@@ -22376,17 +28026,22 @@ function progreso_compe_participantes_listar($request) {
     $puntos_tabla = blokes_compe_puntos_tabla_get();
 
     $filas = $wpdb->get_results($wpdb->prepare(
-        "SELECT r.participante_tipo, r.participante_id, r.top, r.zona, b.number AS numero
+        "SELECT r.participante_tipo, r.participante_id, r.top, r.zona, r.created_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id = %d AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
         $competition_id
     ), ARRAY_A);
+    // 30/11 (Ramiro): "Puntos" es la puntuación de la COMPE — solo cuenta lo de dentro de la
+    // ventana de 2 h de cada uno, igual que en la clasificación. "Bloques" se deja sin filtrar
+    // a propósito (cuántos ha tocado en total, dato de revisión para Organización, no la nota de
+    // la compe).
+    progreso_compe_marcar_ventanas($filas);
     $por = array();
     foreach ($filas as $f) {
         $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
         if (!isset($por[$clave])) $por[$clave] = array('tipo' => $f['participante_tipo'], 'id' => intval($f['participante_id']), 'puntos' => 0, 'nBloques' => 0);
-        $por[$clave]['puntos'] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if ($f['enVentana']) $por[$clave]['puntos'] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
         $por[$clave]['nBloques']++;
     }
     // También quien ya tiene categoría puesta aunque todavía no haya apuntado ningún bloque.
@@ -22474,12 +28129,17 @@ function progreso_compe_mis_resultados($request) {
     $competition_id = intval($request->get_param('competitionId'));
     $subject_user_id = intval($request->get_param('subjectUserId'));
     $subject_rapido_id = intval($request->get_param('subjectParticipanteRapidoId'));
-    if (($subject_user_id || $subject_rapido_id) && !blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
-    $participante_tipo = $subject_rapido_id ? 'rapido' : 'user';
-    $participante_id = $subject_rapido_id ?: ($subject_user_id ?: get_current_user_id());
+    // 30/11 (Ramiro, bug): faltaba subjectPlaceholderId — en modo tablet, el picker "¿quién lo ha
+    // hecho?" también puede devolver un alumno manual sin cuenta (kind 'ph'), y sin esto nunca se
+    // podía ver ni quitar su resultado (siempre volvía "Alguien", nunca el suyo).
+    $subject_placeholder_id = intval($request->get_param('subjectPlaceholderId'));
+    if (($subject_user_id || $subject_rapido_id || $subject_placeholder_id) && !blokes_can_supervise()) return new WP_Error('forbidden', 'No autorizado.', array('status' => 403));
+    $participante_tipo = $subject_rapido_id ? 'rapido' : ($subject_placeholder_id ? 'placeholder' : 'user');
+    $participante_id = $subject_rapido_id ?: ($subject_placeholder_id ?: ($subject_user_id ?: get_current_user_id()));
     if (!$competition_id) return new WP_Error('bad_request', 'Falta competitionId.', array('status' => 400));
+    $modo_activo = (bool) $wpdb->get_var($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id));
     $filas = $wpdb->get_results($wpdb->prepare(
-        "SELECT r.comp_block_id, r.top, r.zona, r.intentos, r.estado, r.created_at, b.number AS numero
+        "SELECT r.comp_block_id, r.top, r.zona, r.intentos, r.estado, r.created_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id = %d AND r.participante_tipo = %s AND r.participante_id = %d",
@@ -22491,27 +28151,50 @@ function progreso_compe_mis_resultados($request) {
     $puntos_tabla = blokes_compe_puntos_tabla_get();
     $data = array();
     $ventana_inicio = null;
+    // 30/11: el total SÍ se filtra por la ventana de 2 h (es "llevas X pts PARA LA COMPE"),
+    // pero $data (lo que ya tiene puesto cada bloque) no — eso es informativo, lo que de verdad
+    // hizo la persona en ese bloque, cuente o no para la compe.
     $total_puntos = 0;
     foreach ($filas as $f) {
         $puntos_bloque = blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
         $data[intval($f['comp_block_id'])] = array(
             'top' => (bool) $f['top'], 'zona' => (bool) $f['zona'], 'intentos' => intval($f['intentos']), 'estado' => $f['estado'],
             'puntos' => $puntos_bloque,
+            // 9/12 ("Ver bloques" en Organización → Compe → Participantes, para profes/gestión):
+            // aparte, nunca plegado en fueraDeVentana — un resultado forzado por un socio deja de
+            // contar como "fuera de tiempo" (abajo), pero eso no debe borrar que hizo falta forzarlo.
+            'forzado' => (bool) $f['forzado_dentro_tiempo'],
         );
-        $total_puntos += $puntos_bloque;
-        if ($f['top'] && ($ventana_inicio === null || $f['created_at'] < $ventana_inicio)) $ventana_inicio = $f['created_at'];
+        // Antes solo miraba top=1 para el inicio de la ventana — un primer resultado que fuera
+        // bonus (sin top) nunca la abría, y se quedaba sin cerrar nunca de verdad. Ahora
+        // cualquiera de los dos abre la ventana, como pidió Ramiro.
+        if ($ventana_inicio === null || $f['created_at'] < $ventana_inicio) $ventana_inicio = $f['created_at'];
+    }
+    $ventana_calc = progreso_compe_ventana_calcular($ventana_inicio);
+    foreach ($filas as $f) {
+        // 2/12 (Ramiro, URGENTE, compe 7): forzado por un socio (progreso_compe_forzar_dentro_
+        // tiempo) — mismo criterio que progreso_compe_marcar_ventanas(), para que Recepción deje
+        // de enseñar "fuera de tiempo" en cuanto un socio lo fuerza.
+        $en_ventana = progreso_compe_en_ventana($f['created_at'], $ventana_calc) || !empty($f['forzado_dentro_tiempo']);
+        // 30/11 (Ramiro, bug): el frontend sumaba los puntos de cada resultado al total sin mirar
+        // si contaba para la compe — ahora cada bloque lleva su propio 'fueraDeVentana', para que
+        // la tarjeta pueda enseñar "Top · fuera de tiempo (0 pts para la compe)" en vez de sumar
+        // puntos que el total real (de aquí mismo) no cuenta.
+        $data[intval($f['comp_block_id'])]['fueraDeVentana'] = !$en_ventana;
+        if (!$en_ventana) continue;
+        $total_puntos += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
     }
     $ventana = null;
-    if ($ventana_inicio) {
-        // $ventana_inicio viene de current_time('mysql') (hora LOCAL de Madrid) — hay que
-        // compararlo con current_time('timestamp') (el mismo desplazamiento), nunca con time()
-        // a secas (UTC real): si no, sale desplazado por el offset horario de Madrid — cowork,
-        // 07/11 11:00, "sale 149 min en vez de 90".
-        $ahora_ts = current_time('timestamp');
-        $fin_ts = strtotime($ventana_inicio) + PROGRESO_COMPE_VENTANA_MINUTOS * 60;
+    if ($ventana_calc) {
+        $minutos_restantes = progreso_compe_ventana_minutos_restantes($ventana_calc, $modo_activo);
         $ventana = array(
-            'inicio' => $ventana_inicio, 'minutosRestantes' => max(0, (int) round(($fin_ts - $ahora_ts) / 60)),
-            'cerrada' => $ahora_ts >= $fin_ts,
+            'inicio' => $ventana_calc['inicio'], 'minutosRestantes' => $minutos_restantes ?? 0,
+            'cerrada' => $minutos_restantes === null,
+            // 30/11 (Ramiro): cuenta atrás con segundos de verdad en el móvil, en vez de solo
+            // minutos — finTs es el instante exacto (epoch, segundos) en que se cierra la
+            // ventana, para que el frontend la calcule al segundo y la resincronice con esto.
+            'finTs' => $ventana_calc['finTs'],
+            'ahoraTs' => current_time('timestamp'),
         );
     }
     $categoria_actual = progreso_compe_categoria_get($competition_id, $participante_tipo, $participante_id);
@@ -22532,6 +28215,7 @@ function progreso_compe_clasificacion($request) {
     global $wpdb;
     $competition_id = intval($request->get_param('competitionId'));
     if (!$competition_id) return new WP_Error('bad_request', 'Falta competitionId.', array('status' => 400));
+    $modo_activo = (bool) $wpdb->get_var($wpdb->prepare("SELECT modo_activo FROM " . progreso_equip_table('competitions') . " WHERE id = %d", $competition_id));
 
     // 23/11 06:50: todo resultado validado (top O bonus) cuenta para los puntos — ya no solo
     // "top = 1". Una fila de verdad siempre tiene zona=1 (top la pone igual, bonus también);
@@ -22544,6 +28228,39 @@ function progreso_compe_clasificacion($request) {
          ORDER BY r.validado_at ASC", $competition_id
     ), ARRAY_A);
     $puntos_tabla = blokes_compe_puntos_tabla_get();
+    // 30/11 (Ramiro): ventana de 2 h por participante — marca cada fila con 'enVentana' (solo
+    // esas cuentan para la clasificación) y da la ventana de cada clave, para enseñar "te quedan
+    // X min" junto a su nombre. "Últimos tops" y "Bloques más valorados" (más abajo) NO miran
+    // esto — la ventana solo filtra la clasificación/puntuación, nunca la actividad ni las
+    // estrellas.
+    $ventanas_por_clave = progreso_compe_marcar_ventanas($filas);
+
+    // Para "⭐ Bloques más valorados" (29/11 20:5x) — todos los bloques de esta compe y sus tops,
+    // calculados aquí (blog de equipación, antes de switch_to_blog(1) más abajo para $nombre_de);
+    // las estrellas se leen después, ya en blog 1, sin volver a cambiar de blog.
+    $sala_de = array(1 => 'entrada', 2 => 'entrada', 3 => 'sala_grande', 4 => 'sala_grande', 5 => 'sala_grande', 6 => 'sala_grande', 7 => 'sala_grande', 8 => 'cueva');
+    $sala_label = array('entrada' => 'Entrada', 'sala_grande' => 'Sala Grande', 'cueva' => 'Cueva');
+    $bloques_raw = $wpdb->get_results($wpdb->prepare(
+        "SELECT id, number, grade_color, bloke_post_id, subzone, x_pct, y_pct FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $competition_id
+    ), ARRAY_A);
+    $tops_por_bloque = array();
+    // 5/12 (Ramiro): también bonus por bloque — hace falta para la pestaña Mapa del bloque
+    // "Resultados" de la tele (carrusel sin compe activa), mismo criterio que /compe/estado
+    // (zona=1 y top=0 — un top ya implica zona=1, nunca se cuenta dos veces).
+    $bonus_por_bloque = array();
+    foreach ($filas as $f) {
+        $bid = intval($f['comp_block_id']);
+        if (intval($f['top'])) $tops_por_bloque[$bid] = ($tops_por_bloque[$bid] ?? 0) + 1;
+        elseif (intval($f['zona'])) $bonus_por_bloque[$bid] = ($bonus_por_bloque[$bid] ?? 0) + 1;
+    }
+    // 30/11 (Ramiro): votos de tablet (comp_estrellas_tablet, este blog) — se suman a las
+    // estrellas de cada usuario más abajo, antes del switch_to_blog(1) como el resto de aquí.
+    $votos_tablet_filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT comp_block_id, COUNT(*) AS votos FROM " . progreso_equip_table('comp_estrellas_tablet') . " WHERE competition_id = %d GROUP BY comp_block_id",
+        $competition_id
+    ), ARRAY_A);
+    $votos_tablet_por_bloque = array();
+    foreach ($votos_tablet_filas as $f) $votos_tablet_por_bloque[intval($f['comp_block_id'])] = intval($f['votos']);
 
     // Participantes rápidos (sin cuenta): su nombre ya está guardado tal cual, no hace falta
     // mirar usuarios de WordPress — una sola consulta para todos los que aparezcan.
@@ -22577,15 +28294,28 @@ function progreso_compe_clasificacion($request) {
         foreach ($filas_placeholder as $fp) $nombres_placeholder[intval($fp['id'])] = $fp['nombre'];
     }
 
+    // 30/11 (Ramiro): desempate en este orden — (a) más tops, (b) bloque más difícil encadenado
+    // (nº de bloque más alto con top), (c) quien llegó antes a esa puntuación (el resultado que
+    // le dio sus puntos finales, por updated_at — created_at no cambia si una fila se actualiza,
+    // p. ej. de bonus a top, y lo que importa aquí es CUÁNDO llegó a ese total). Solo comparten
+    // puesto si empatan en los 4 (puntos incluidos). "Configurable": todo el criterio vive en
+    // $con_puesto, más abajo — un solo sitio para cambiar el orden o añadir/quitar un criterio.
     $por_participante = array();
     foreach ($filas as $f) {
+        if (empty($f['enVentana'])) continue; // fuera de su ventana de 2 h: no cuenta para la clasificación
         $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
         if (!isset($por_participante[$clave])) {
             $por_participante[$clave] = array(
-                'tipo' => $f['participante_tipo'], 'id' => intval($f['participante_id']), 'puntos' => 0,
+                'tipo' => $f['participante_tipo'], 'id' => intval($f['participante_id']),
+                'puntos' => 0, 'tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0,
             );
         }
         $por_participante[$clave]['puntos'] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if (intval($f['top'])) {
+            $por_participante[$clave]['tops']++;
+            $por_participante[$clave]['bloqueMasAlto'] = max($por_participante[$clave]['bloqueMasAlto'], intval($f['numero']));
+        }
+        $por_participante[$clave]['ultimoTs'] = max($por_participante[$clave]['ultimoTs'], strtotime($f['updated_at']));
     }
 
     // 20/11 06:30 (punto 2): categoría de cada participante que aparece aquí, de la tabla nueva
@@ -22643,18 +28373,32 @@ function progreso_compe_clasificacion($request) {
             'clave' => $clave,
             'nombreMostrar' => $nombre_de($info['tipo'], $info['id']),
             'puntos' => $info['puntos'],
+            // Para el desempate (nunca se manda al frontend más que 'puesto' ya resuelto).
+            '_tops' => $info['tops'], '_bloqueMasAlto' => $info['bloqueMasAlto'], '_ultimoTs' => $info['ultimoTs'],
+            // 30/11: "⏱ te quedan X min" junto al nombre mientras su ventana siga abierta — null
+            // en cuanto se cierra, no se enseña nada (igual que en mis-resultados).
+            'minutosRestantes' => progreso_compe_ventana_minutos_restantes($ventanas_por_clave[$clave] ?? null, $modo_activo),
         );
     }
-    // 23/11 06:50, punto 3: "los empates comparten puesto" — nunca se desempata por quién llegó
-    // antes. Puesto tipo competición (1,1,1,4,5…): el hueco que deja un empate se nota en el
-    // SIGUIENTE puesto distinto, no se rellena.
+    // 23/11 06:50, punto 3 + 30/11 (Ramiro, orden de desempate): más puntos; si empatan, más
+    // tops; si siguen empatados, el bloque más alto en el que hizo top ("más difícil encadenado");
+    // si siguen empatados, quien llegó antes a esa puntuación (antes en el tiempo gana). Solo
+    // comparten puesto si empatan en TODO. Puesto tipo competición (1,1,1,4,5…): el hueco que
+    // deja un empate se nota en el SIGUIENTE puesto distinto, no se rellena.
     $con_puesto = function($lista) {
-        usort($lista, function($a, $b) { return $b['puntos'] <=> $a['puntos']; });
-        $puesto_actual = 0; $puntos_anterior = null; $vistos = 0;
+        usort($lista, function($a, $b) {
+            if ($a['puntos'] !== $b['puntos']) return $b['puntos'] <=> $a['puntos'];
+            if ($a['_tops'] !== $b['_tops']) return $b['_tops'] <=> $a['_tops'];
+            if ($a['_bloqueMasAlto'] !== $b['_bloqueMasAlto']) return $b['_bloqueMasAlto'] <=> $a['_bloqueMasAlto'];
+            return $a['_ultimoTs'] <=> $b['_ultimoTs'];
+        });
+        $puesto_actual = 0; $clave_anterior = null; $vistos = 0;
         foreach ($lista as &$fila) {
             $vistos++;
-            if ($puntos_anterior === null || $fila['puntos'] !== $puntos_anterior) { $puesto_actual = $vistos; $puntos_anterior = $fila['puntos']; }
+            $clave_empate = $fila['puntos'] . '|' . $fila['_tops'] . '|' . $fila['_bloqueMasAlto'] . '|' . $fila['_ultimoTs'];
+            if ($clave_anterior === null || $clave_empate !== $clave_anterior) { $puesto_actual = $vistos; $clave_anterior = $clave_empate; }
             $fila['puesto'] = $puesto_actual;
+            unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
         return $lista;
     };
@@ -22686,11 +28430,60 @@ function progreso_compe_clasificacion($request) {
             'puntos' => blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla),
         );
     }
+    // 29/11 20:5x (Ramiro): "⭐ Bloques más valorados" debajo de "Últimos tops" en la tele y en
+    // la clasificación de la app — todos los bloques de esta compe, ordenados por nº de
+    // estrellas (empate: el que más tops tenga). bloke_interactions se lee más abajo, ya en
+    // blog 1 (ver $es_multisite/switch_to_blog arriba, para $nombre_de) — sin volver a cambiar
+    // de blog. Se manda la lista COMPLETA — el frontend recorta cuántas caben, igual que ya
+    // hace con "Últimos tops" (nunca un número fijo).
+    $estrellas_bloque = array();
+    foreach ($bloques_raw as $b) {
+        $post_id = intval($b['bloke_post_id']);
+        $interactions = $post_id ? get_field('bloke_interactions', $post_id) : null;
+        $estrellas_usuarios = is_array($interactions) ? intval($interactions['star_1'] ?? 0) : 0;
+        $estrellas_bloque[intval($b['id'])] = $estrellas_usuarios + ($votos_tablet_por_bloque[intval($b['id'])] ?? 0);
+    }
+    $bloques_valorados = array_map(function($b) use ($sala_de, $sala_label, $tops_por_bloque, $estrellas_bloque) {
+        $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
+        $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
+        return array(
+            'numero' => intval($b['number']), 'color' => $b['grade_color'],
+            'sala' => $sala ? $sala_label[$sala] : null,
+            'tops' => $tops_por_bloque[intval($b['id'])] ?? 0,
+            'estrellas' => $estrellas_bloque[intval($b['id'])] ?? 0,
+        );
+    }, $bloques_raw);
+    usort($bloques_valorados, function($a, $b) {
+        if ($a['estrellas'] !== $b['estrellas']) return $b['estrellas'] <=> $a['estrellas'];
+        return $b['tops'] <=> $a['tops'];
+    });
+
     if ($es_multisite) restore_current_blog();
+
+    // 5/12 (Ramiro): "Resultados <compe>" en el carrusel de la tele sin compe activa — mismo
+    // formato que ya usa /compe/estado (compBlockId/numero/color/subzona/xPct/yPct/tops/bonus/
+    // starCount) para que CompeClasificacionLive pinte la pestaña Mapa igual que en directo,
+    // pero self-contained por competitionId (no solo la última compe, como /compe/estado).
+    $bloques_out = array_map(function($b) use ($sala_de, $sala_label, $tops_por_bloque, $bonus_por_bloque, $estrellas_bloque) {
+        $subzona = $b['subzone'] !== null ? intval($b['subzone']) : null;
+        $sala = $subzona && isset($sala_de[$subzona]) ? $sala_de[$subzona] : null;
+        return array(
+            'compBlockId' => intval($b['id']), 'blokePostId' => intval($b['bloke_post_id']),
+            'numero' => intval($b['number']), 'color' => $b['grade_color'],
+            'subzona' => $subzona, 'sala' => $sala ? $sala_label[$sala] : null,
+            'xPct' => $b['x_pct'] !== null ? floatval($b['x_pct']) : null,
+            'yPct' => $b['y_pct'] !== null ? floatval($b['y_pct']) : null,
+            'tops' => $tops_por_bloque[intval($b['id'])] ?? 0,
+            'bonus' => $bonus_por_bloque[intval($b['id'])] ?? 0,
+            'starCount' => $estrellas_bloque[intval($b['id'])] ?? 0,
+        );
+    }, $bloques_raw);
 
     return rest_ensure_response(array('success' => true, 'data' => array(
         'categorias' => $categorias_out,
         'ultimosValidados' => $ultimos_validados,
+        'bloquesValorados' => $bloques_valorados,
+        'bloques' => $bloques_out,
     )));
 }
 
@@ -22723,21 +28516,47 @@ function progreso_compe_clasificacion_temporada($request) {
     $ids_sql = implode(',', array_map('intval', array_column($competiciones, 'id')));
 
     $filas = $wpdb->get_results(
-        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, b.number AS numero
+        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, r.created_at, r.updated_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
          WHERE r.competition_id IN ($ids_sql) AND r.participante_tipo = 'user'
            AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
         ARRAY_A
     );
+    // 30/11 (Ramiro): la ventana de 2 h también filtra la clasificación de TEMPORADA — cada
+    // persona tiene una ventana PROPIA por cada compe (su primer resultado de esa compe, mismo
+    // día), nunca una ventana compartida entre pruebas distintas. Se agrupa aquí a mano (en vez
+    // de progreso_compe_marcar_ventanas, pensada para una sola compe) porque $filas junta varias
+    // competiciones a la vez.
+    $primeros_por_grupo = array();
+    foreach ($filas as $f) {
+        $grupo = intval($f['competition_id']) . ':' . intval($f['user_id']);
+        if (!isset($primeros_por_grupo[$grupo]) || $f['created_at'] < $primeros_por_grupo[$grupo]) $primeros_por_grupo[$grupo] = $f['created_at'];
+    }
+    $ventanas_por_grupo = array();
+    foreach ($primeros_por_grupo as $grupo => $primero) $ventanas_por_grupo[$grupo] = progreso_compe_ventana_calcular($primero);
+
     $por_usuario = array(); // user_id => [ numeroPrueba => puntos ]
+    // Para el desempate de temporada (30/11, mismo criterio que una sola compe, sumado a lo
+    // largo de TODAS las pruebas): tops, bloque más difícil encadenado y cuándo llegó a su total.
+    $agregados_por_usuario = array();
     foreach ($filas as $f) {
         $uid = intval($f['user_id']);
         $num = $competicion_a_prueba[intval($f['competition_id'])] ?? null;
         if (!$num) continue;
+        $grupo = intval($f['competition_id']) . ':' . $uid;
+        // 2/12 (Ramiro, compe 7): mismo forzado que progreso_compe_marcar_ventanas() — un
+        // resultado forzado por un socio cuenta también en la clasificación de TEMPORADA.
+        if (!progreso_compe_en_ventana($f['created_at'], $ventanas_por_grupo[$grupo] ?? null) && empty($f['forzado_dentro_tiempo'])) continue;
         if (!isset($por_usuario[$uid])) $por_usuario[$uid] = array();
         if (!isset($por_usuario[$uid][$num])) $por_usuario[$uid][$num] = 0;
         $por_usuario[$uid][$num] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if (!isset($agregados_por_usuario[$uid])) $agregados_por_usuario[$uid] = array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
+        if (intval($f['top'])) {
+            $agregados_por_usuario[$uid]['tops']++;
+            $agregados_por_usuario[$uid]['bloqueMasAlto'] = max($agregados_por_usuario[$uid]['bloqueMasAlto'], intval($f['numero']));
+        }
+        $agregados_por_usuario[$uid]['ultimoTs'] = max($agregados_por_usuario[$uid]['ultimoTs'], strtotime($f['updated_at']));
     }
 
     // Categoría de cada usuario: se agrupa con la más reciente que tenga puesta (si cambia de
@@ -22782,19 +28601,30 @@ function progreso_compe_clasificacion_temporada($request) {
             $serie[] = $pts;
             $total += $pts;
         }
+        $ag = $agregados_por_usuario[$uid] ?? array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
         $por_categoria[$cat][] = array(
             'clave' => 'user:' . $uid, 'nombreMostrar' => $nombre_usuario($uid),
             'puntosPorPrueba' => $serie, 'total' => $total,
+            '_tops' => $ag['tops'], '_bloqueMasAlto' => $ag['bloqueMasAlto'], '_ultimoTs' => $ag['ultimoTs'],
         );
     }
-    // Mismo "empates comparten puesto" que en la clasificación de una sola compe.
+    // 30/11 (Ramiro): mismo desempate que la clasificación de una sola compe (más tops, bloque
+    // más difícil encadenado, quien llegó antes), sumado a lo largo de TODAS las pruebas — solo
+    // comparten puesto si empatan en todo.
     $con_puesto = function($lista) {
-        usort($lista, function($a, $b) { return $b['total'] <=> $a['total']; });
-        $puesto_actual = 0; $anterior = null; $vistos = 0;
+        usort($lista, function($a, $b) {
+            if ($a['total'] !== $b['total']) return $b['total'] <=> $a['total'];
+            if ($a['_tops'] !== $b['_tops']) return $b['_tops'] <=> $a['_tops'];
+            if ($a['_bloqueMasAlto'] !== $b['_bloqueMasAlto']) return $b['_bloqueMasAlto'] <=> $a['_bloqueMasAlto'];
+            return $a['_ultimoTs'] <=> $b['_ultimoTs'];
+        });
+        $puesto_actual = 0; $clave_anterior = null; $vistos = 0;
         foreach ($lista as &$fila) {
             $vistos++;
-            if ($anterior === null || $fila['total'] !== $anterior) { $puesto_actual = $vistos; $anterior = $fila['total']; }
+            $clave_empate = $fila['total'] . '|' . $fila['_tops'] . '|' . $fila['_bloqueMasAlto'] . '|' . $fila['_ultimoTs'];
+            if ($clave_anterior === null || $clave_empate !== $clave_anterior) { $puesto_actual = $vistos; $clave_anterior = $clave_empate; }
             $fila['puesto'] = $puesto_actual;
+            unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
         return $lista;
     };
@@ -23192,15 +29022,26 @@ function progreso_equip_get_competition_plan($request) {
          WHERE t.competition_id = %d ORDER BY t.task_date ASC, t.id ASC", $id
     ), ARRAY_A);
     $today = current_time('Y-m-d');
-    $hechas = 0; $retrasadas = 0;
+    $hechas = 0; $retrasadas = 0; $descartadas = 0;
     $out = array();
     foreach ($tasks as $t) {
-        if ($t['done']) $hechas++;
-        elseif (strtotime($t['task_date']) < strtotime($today)) $retrasadas++;
+        if ($t['done']) {
+            $hechas++;
+        } elseif ($t['status'] === 'descartada') {
+            // 26/11 (Ramiro, "que la semana que viene a Álvaro le salga todo limpio"): este
+            // contador solo miraba la fecha, nunca el status — "Cerrar arrastradas" (ya
+            // existente) marca una tarea vieja sin hacer como "descartada" para que deje de
+            // arrastrarse semana tras semana, pero aquí seguía contando en rojo igual. Ahora una
+            // descartada no cuenta como retrasada (se queda en su propio contador, visible pero
+            // aparte — nunca se borra).
+            $descartadas++;
+        } elseif (strtotime($t['task_date']) < strtotime($today)) {
+            $retrasadas++;
+        }
         $out[] = array(
             'id' => intval($t['id']), 'taskTypeId' => $t['task_type_id'], 'date' => $t['task_date'],
             'weekStart' => $t['week_start'], 'workerId' => intval($t['worker_id']), 'workerName' => $t['worker_name'],
-            'done' => (bool) $t['done'], 'assignmentId' => intval($t['assignment_id']),
+            'done' => (bool) $t['done'], 'status' => $t['status'] ?: 'pendiente', 'assignmentId' => intval($t['assignment_id']),
             'manual' => (bool) $t['manual'], 'params' => $t['params'] ? (json_decode($t['params'], true) ?: array()) : array(),
         );
     }
@@ -23222,7 +29063,7 @@ function progreso_equip_get_competition_plan($request) {
     }, $blocks);
 
     return rest_ensure_response(array('success' => true, 'data' => array(
-        'tasks' => $out, 'total' => $total, 'hechas' => $hechas, 'retrasadas' => $retrasadas,
+        'tasks' => $out, 'total' => $total, 'hechas' => $hechas, 'retrasadas' => $retrasadas, 'descartadas' => $descartadas,
         'pctHecho' => $total ? round($hechas / $total * 100) : 0,
         'blocks' => $out_blocks,
     )));
@@ -25314,7 +31155,8 @@ function diario_save_access($request) {
 function activities_table() { global $wpdb; return $wpdb->prefix . 'blokes_activities'; }
 
 function activities_ensure_table() {
-    if (get_option('blokes_activities_db_v') === '1') return;
+    // v2 (25/11): prioridad (Alta/Media/Baja) para las Tareas de Cherifs
+    if (get_option('blokes_activities_db_v') === '2') return;
     global $wpdb;
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
     dbDelta("CREATE TABLE " . activities_table() . " (
@@ -25324,6 +31166,7 @@ function activities_ensure_table() {
         end_at      varchar(16)  NOT NULL DEFAULT '',
         category    varchar(60)  NOT NULL DEFAULT '',
         status      varchar(60)  NOT NULL DEFAULT '',
+        priority    varchar(10)  NOT NULL DEFAULT '',
         owners      text         NOT NULL,
         concept     text         NOT NULL,
         comment     text         NOT NULL,
@@ -25338,7 +31181,7 @@ function activities_ensure_table() {
         KEY start_at (start_at),
         KEY notion_id (notion_id)
     ) " . $wpdb->get_charset_collate() . ";");
-    update_option('blokes_activities_db_v', '1', false);
+    update_option('blokes_activities_db_v', '2', false);
 }
 
 function activities_can_edit() {
@@ -25366,6 +31209,8 @@ function activities_to_item($r) {
         'end'      => $r['end_at'] !== '' ? $r['end_at'] : null,
         'category' => $r['category'] !== '' ? array('name' => $r['category'], 'color' => '') : null,
         'status'   => $r['status'] !== '' ? array('name' => $r['status'], 'color' => '') : null,
+        'priority' => (string) ($r['priority'] ?? ''),
+        'notion'   => ($r['notion_id'] ?? '') !== '',
         'owners'   => is_array($owners) ? $owners : array(),
         'concept'  => $r['concept'],
         'comment'  => $r['comment'],
@@ -25406,6 +31251,10 @@ function activities_fields_from_request($body, $partial = false) {
     if (!$partial || array_key_exists('end', $body))      $f['end_at']   = activities_clean_when($body['end'] ?? '');
     if (!$partial || array_key_exists('category', $body)) $f['category'] = mb_substr(sanitize_text_field($body['category'] ?? ''), 0, 60);
     if (!$partial || array_key_exists('status', $body))   $f['status']   = mb_substr(sanitize_text_field($body['status'] ?? ''), 0, 60);
+    if (!$partial || array_key_exists('priority', $body)) {
+        $pr = (string) ($body['priority'] ?? '');
+        $f['priority'] = in_array($pr, array('Alta', 'Media', 'Baja'), true) ? $pr : '';
+    }
     if (!$partial || array_key_exists('owners', $body)) {
         $owners = array();
         foreach ((is_array($body['owners'] ?? null) ? $body['owners'] : array()) as $o) {
@@ -25458,7 +31307,8 @@ function activities_create($request) {
     global $wpdb;
     activities_ensure_table();
     $f = activities_fields_from_request((array) $request->get_json_params());
-    if ($f['title'] === '' || $f['start_at'] === '') {
+    // 25/11: las tareas pueden ir sin fecha; las actividades del calendario no
+    if ($f['title'] === '' || ($f['start_at'] === '' && activities_is_calendar($f['category']))) {
         return new WP_Error('bad_activity', 'Falta el título o la fecha', array('status' => 400));
     }
     $now = current_time('mysql');
@@ -25475,9 +31325,11 @@ function activities_update($request) {
     global $wpdb;
     activities_ensure_table();
     $id = (int) $request['id'];
-    if (!activities_get_row($id)) return new WP_Error('not_found', 'Esa actividad ya no existe', array('status' => 404));
+    $row = activities_get_row($id);
+    if (!$row) return new WP_Error('not_found', 'Esa actividad ya no existe', array('status' => 404));
     $f = activities_fields_from_request((array) $request->get_json_params(), true);
-    if ((isset($f['title']) && $f['title'] === '') || (isset($f['start_at']) && $f['start_at'] === '')) {
+    $cat = $f['category'] ?? $row['category'];
+    if ((isset($f['title']) && $f['title'] === '') || (isset($f['start_at']) && $f['start_at'] === '' && activities_is_calendar($cat))) {
         return new WP_Error('bad_activity', 'Falta el título o la fecha', array('status' => 400));
     }
     $f['updated_by'] = activities_who();
@@ -25491,6 +31343,247 @@ function activities_delete($request) {
     activities_ensure_table();
     $wpdb->delete(activities_table(), array('id' => (int) $request['id']));
     return rest_ensure_response(array('success' => true));
+}
+
+// ============================================================
+//  25/11/2026 — Tareas de Cherifs y paso 2 del traslado de Notion
+//  - Las tareas son las actividades cuya categoría NO es del calendario
+//    (Tareas, Mantenimiento, Mejoras, ideas, marketing, Contabilidad…).
+//  - Copiar de Notion: recorre toda «Funciones Rocomadrid» (también lo hecho
+//    y archivado) y guarda en Blokes lo que aún no estaba (notion_id). Lo
+//    copiado deja de leerse de Notion (calendar_get_items ya lo quita).
+//  - Solo socios (Cherifs).
+// ============================================================
+
+function activities_is_calendar($category) {
+    return in_array((string) $category, array('Competicion', 'Cumpleaños', 'Evento', 'Sustitucion', 'Vacaciones'), true);
+}
+
+function cherifs_tasks_can() { return blokes_get_app_role() === 'socio'; }
+
+add_action('rest_api_init', function() {
+    register_rest_route('superadmin/v1', '/cherifs/tasks', array(
+        'methods' => 'GET', 'callback' => 'cherifs_tasks_list', 'permission_callback' => 'cherifs_tasks_can',
+    ));
+    register_rest_route('superadmin/v1', '/cherifs/tasks/import-notion', array(
+        'methods' => 'POST', 'callback' => 'cherifs_tasks_import_notion', 'permission_callback' => 'cherifs_tasks_can',
+    ));
+});
+
+function cherifs_tasks_list() {
+    global $wpdb;
+    activities_ensure_table();
+    $rows  = (array) $wpdb->get_results("SELECT * FROM " . activities_table() . " ORDER BY start_at = '', start_at, id", ARRAY_A);
+    $items = array();
+    $owners = array();
+    $cats = array('Tareas', 'Mantenimiento', 'Mejoras', 'ideas', 'marketing', 'Contabilidad', 'Becarios', 'Reunion', 'Acciones diarias');
+    foreach ($rows as $r) {
+        if (activities_is_calendar($r['category'])) continue;
+        $it = activities_to_item($r);
+        $items[] = $it;
+        foreach ($it['owners'] as $o) $owners[$o] = true;
+        if ($r['category'] !== '' && !in_array($r['category'], $cats, true)) $cats[] = $r['category'];
+    }
+    // Encargados: las personas de Nóminas y los que ya salen en alguna tarea
+    foreach (overtime_visible_people() as $p) if (!isset($p['active']) || $p['active']) $owners[$p['name']] = true;
+    $owners = array_keys($owners);
+    sort($owners, SORT_NATURAL | SORT_FLAG_CASE);
+    return rest_ensure_response(array(
+        'items'           => $items,
+        'owners'          => $owners,
+        'categories'      => $cats,
+        'notion_token'    => get_option('blokes_notion_token', '') !== '',
+        'notion_imported' => count(activities_imported_notion_ids()),
+    ));
+}
+
+// Fecha de Notion → "AAAA-MM-DD" o "AAAA-MM-DDTHH:MM" en hora de Madrid
+function activities_notion_when($v) {
+    $v = (string) $v;
+    if ($v === '') return '';
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)) return $v;
+    try { $d = new DateTime($v); $d->setTimezone(wp_timezone()); return $d->format('Y-m-d\TH:i'); }
+    catch (Exception $e) { return ''; }
+}
+
+function cherifs_tasks_import_notion() {
+    global $wpdb;
+    activities_ensure_table();
+    $token = get_option('blokes_notion_token', '');
+    if (!$token) return new WP_Error('notion_token', 'No hay token de Notion guardado (Calendario → conectar Notion)', array('status' => 400));
+    @set_time_limit(120);
+
+    $ya    = array_flip(activities_imported_notion_ids());
+    $body  = array('page_size' => 100);
+    $nuevas = 0; $repetidas = 0; $vistas = 0;
+    $now   = current_time('mysql');
+    for ($i = 0; $i < 30; $i++) {
+        $json = calendar_notion_query($token, $body);
+        if (is_wp_error($json)) return $json;
+        foreach ((array) ($json['results'] ?? array()) as $p) {
+            $vistas++;
+            if (!empty($p['in_trash']) || !empty($p['archived'])) continue;
+            if (isset($ya[$p['id']])) { $repetidas++; continue; }
+            $by = array();
+            foreach ((array) ($p['properties'] ?? array()) as $name => $v) $by[trim($name)] = $v;
+            $title = '';
+            foreach ($by as $v) if (($v['type'] ?? '') === 'title') $title = calendar_plain($v['title']);
+            $sel = function($k) use ($by) {
+                if (!isset($by[$k]['type'])) return '';
+                $v = $by[$k][$by[$k]['type']] ?? null;
+                return is_array($v) ? (string) ($v['name'] ?? '') : '';
+            };
+            $txt = function($k) use ($by) { return isset($by[$k]['rich_text']) ? calendar_plain($by[$k]['rich_text']) : ''; };
+            $owners = array();
+            foreach ((array) ($by['Encargado']['multi_select'] ?? array()) as $o) $owners[] = $o['name'];
+            $date = $by['Fecha']['date'] ?? null;
+            $comment = $txt('Comentario');
+            if ($txt('Respuesta') !== '') $comment .= ($comment !== '' ? "\n" : '') . 'Respuesta: ' . $txt('Respuesta');
+            if ($sel('Adelanto') !== '') $comment .= ($comment !== '' ? "\n" : '') . 'Adelanto: ' . $sel('Adelanto');
+            $creado = $now;
+            if (!empty($p['created_time'])) { try { $d = new DateTime($p['created_time']); $d->setTimezone(wp_timezone()); $creado = $d->format('Y-m-d H:i:s'); } catch (Exception $e) {} }
+            $ok = $wpdb->insert(activities_table(), array(
+                'title'      => mb_substr($title !== '' ? $title : 'Sin título', 0, 190),
+                'start_at'   => activities_notion_when($date['start'] ?? ''),
+                'end_at'     => activities_notion_when($date['end'] ?? ''),
+                'category'   => mb_substr($sel('Categoría'), 0, 60),
+                'status'     => mb_substr($sel('Estado'), 0, 60),
+                'priority'   => '',
+                'owners'     => wp_json_encode($owners),
+                'concept'    => $txt('Concepto'),
+                'comment'    => $comment,
+                'contact'    => $txt('Contacto'),
+                'price'      => isset($by['Precio']['number']) ? round((float) $by['Precio']['number'], 2) : null,
+                'notion_id'  => $p['id'],
+                'created_by' => 'Notion',
+                'updated_by' => 'Notion',
+                'created_at' => $creado,
+                'updated_at' => $now,
+            ));
+            if ($ok) { $ya[$p['id']] = true; $nuevas++; }
+        }
+        if (empty($json['has_more']) || empty($json['next_cursor'])) break;
+        $body['start_cursor'] = $json['next_cursor'];
+    }
+    update_option('blokes_notion_cache_v', time(), false);   // el calendario vuelve a leer sin lo copiado
+    return rest_ensure_response(array('success' => true, 'nuevas' => $nuevas, 'ya_estaban' => $repetidas, 'vistas' => $vistas));
+}
+
+// ============================================================
+//  25/11/2026 — Reuniones de socios (orden del día), en Cherifs › Tareas
+//  Opción blokes_cherifs_meetings = [ {id, date, time, title, closed,
+//    points: [{id, task (bid de una tarea o 0), text, done, note}], created_by, updated_at} ]
+//  Solo socios. Salen en el calendario del Dashboard (cherifs_calendar).
+//  Se guarda la reunión entera cada vez (somos dos: Ramiro y Álvaro).
+// ============================================================
+
+function cherifs_meetings_get() {
+    $m = get_option('blokes_cherifs_meetings', array());
+    return is_array($m) ? $m : array();
+}
+
+function cherifs_meeting_clean($body, $old = null) {
+    $date = (string) ($body['date'] ?? ($old['date'] ?? ''));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) return new WP_Error('bad_date', 'Falta la fecha de la reunión', array('status' => 400));
+    $time = (string) ($body['time'] ?? ($old['time'] ?? ''));
+    if ($time !== '' && !preg_match('/^\d{2}:\d{2}$/', $time)) $time = '';
+    $title = mb_substr(sanitize_text_field((string) ($body['title'] ?? ($old['title'] ?? ''))), 0, 120);
+    $points = array();
+    $src = array_key_exists('points', $body) ? $body['points'] : ($old['points'] ?? array());
+    foreach (array_slice(is_array($src) ? $src : array(), 0, 80) as $p) {
+        if (!is_array($p)) continue;
+        $task = max(0, (int) ($p['task'] ?? 0));
+        $text = mb_substr(sanitize_text_field((string) ($p['text'] ?? '')), 0, 300);
+        if (!$task && $text === '') continue;
+        $id = preg_replace('/[^a-z0-9]/', '', (string) ($p['id'] ?? ''));
+        $points[] = array(
+            'id'   => $id !== '' ? substr($id, 0, 16) : substr(md5(uniqid('', true)), 0, 10),
+            'task' => $task,
+            'text' => $text,
+            'done' => !empty($p['done']),
+            'note' => mb_substr(sanitize_textarea_field((string) ($p['note'] ?? '')), 0, 3000),
+        );
+    }
+    return array(
+        'id'         => $old['id'] ?? ('m' . substr(md5(uniqid('', true)), 0, 10)),
+        'date'       => $date,
+        'time'       => $time,
+        'title'      => $title !== '' ? $title : 'Reunión de socios',
+        'closed'     => array_key_exists('closed', $body) ? !empty($body['closed']) : !empty($old['closed']),
+        'points'     => $points,
+        'created_by' => $old['created_by'] ?? activities_who(),
+        'updated_by' => activities_who(),
+        'updated_at' => current_time('mysql'),
+    );
+}
+
+function cherifs_meetings_sorted($all) {
+    usort($all, function ($a, $b) { return strcmp($b['date'] . $b['time'], $a['date'] . $a['time']); });
+    return array_values($all);
+}
+
+add_action('rest_api_init', function() {
+    register_rest_route('superadmin/v1', '/cherifs/meetings', array(
+        array('methods' => 'GET',  'callback' => 'cherifs_meetings_list',   'permission_callback' => 'cherifs_tasks_can'),
+        array('methods' => 'POST', 'callback' => 'cherifs_meetings_create', 'permission_callback' => 'cherifs_tasks_can'),
+    ));
+    register_rest_route('superadmin/v1', '/cherifs/meetings/(?P<id>m[a-z0-9]+)', array(
+        array('methods' => 'PUT',    'callback' => 'cherifs_meetings_update', 'permission_callback' => 'cherifs_tasks_can'),
+        array('methods' => 'DELETE', 'callback' => 'cherifs_meetings_delete', 'permission_callback' => 'cherifs_tasks_can'),
+    ));
+});
+
+function cherifs_meetings_list() {
+    return rest_ensure_response(array('meetings' => cherifs_meetings_sorted(cherifs_meetings_get())));
+}
+
+function cherifs_meetings_create($request) {
+    $m = cherifs_meeting_clean((array) $request->get_json_params());
+    if (is_wp_error($m)) return $m;
+    $all = cherifs_meetings_get();
+    $all[] = $m;
+    update_option('blokes_cherifs_meetings', cherifs_meetings_sorted($all), false);
+    return rest_ensure_response(array('success' => true, 'meeting' => $m));
+}
+
+function cherifs_meetings_update($request) {
+    $id  = (string) $request['id'];
+    $all = cherifs_meetings_get();
+    foreach ($all as $i => $old) {
+        if ($old['id'] !== $id) continue;
+        $m = cherifs_meeting_clean((array) $request->get_json_params(), $old);
+        if (is_wp_error($m)) return $m;
+        $all[$i] = $m;
+        update_option('blokes_cherifs_meetings', cherifs_meetings_sorted($all), false);
+        return rest_ensure_response(array('success' => true, 'meeting' => $m));
+    }
+    return new WP_Error('not_found', 'Esa reunión ya no existe', array('status' => 404));
+}
+
+function cherifs_meetings_delete($request) {
+    $id  = (string) $request['id'];
+    $all = array_values(array_filter(cherifs_meetings_get(), function ($m) use ($id) { return $m['id'] !== $id; }));
+    update_option('blokes_cherifs_meetings', $all, false);
+    return rest_ensure_response(array('success' => true));
+}
+
+// Para el calendario del Dashboard
+function cherifs_meeting_events($from, $to) {
+    $out = array();
+    foreach (cherifs_meetings_get() as $m) {
+        if ($m['date'] < $from->format('Y-m-d') || $m['date'] > $to->format('Y-m-d')) continue;
+        $n = count($m['points']);
+        $out[] = array(
+            'title'    => '🤝 ' . $m['title'] . ($n ? ' · ' . $n . ' puntos' : ''),
+            'start'    => $m['date'] . 'T' . ($m['time'] !== '' ? $m['time'] : '00:00'),
+            'end'      => '',
+            'allday'   => $m['time'] === '',
+            'location' => '',
+            'cal'      => 'Reuniones',
+            'reunion'  => $m['id'],
+        );
+    }
+    return $out;
 }
 
 // ============================================================
@@ -26050,10 +32143,13 @@ function horarios_import($request) {
 
 function cherifs_get() {
     $c = get_option('blokes_cherifs', array());
+    // 25/11: varios calendarios ('icals' = [{id, name, url}]); la dirección suelta de antes pasa a la lista
+    $icals = is_array($c['icals'] ?? null) ? $c['icals'] : array();
+    if (!$icals && !empty($c['ical'])) $icals[] = array('id' => 'c1', 'name' => 'Calendario', 'url' => (string) $c['ical']);
     return array(
         'messages' => is_array($c['messages'] ?? null) ? $c['messages'] : array(),
         'songs'    => is_array($c['songs'] ?? null) ? $c['songs'] : array(),
-        'ical'     => (string) ($c['ical'] ?? ''),
+        'icals'    => $icals,
     );
 }
 function cherifs_put($c) { update_option('blokes_cherifs', $c, false); }
@@ -26081,6 +32177,9 @@ add_action('rest_api_init', function() {
     ));
     register_rest_route('superadmin/v1', '/cherifs/ical', array(
         'methods' => 'PUT', 'callback' => 'cherifs_save_ical', 'permission_callback' => $socio,
+    ));
+    register_rest_route('superadmin/v1', '/cherifs/ical/(?P<id>c[a-z0-9]+)', array(
+        'methods' => 'DELETE', 'callback' => 'cherifs_delete_ical', 'permission_callback' => $socio,
     ));
     register_rest_route('superadmin/v1', '/cherifs/calendar', array(
         'methods' => 'GET', 'callback' => 'cherifs_calendar', 'permission_callback' => $socio,
@@ -26125,7 +32224,7 @@ function cherifs_board() {
     return rest_ensure_response(array(
         'messages'        => array_slice(array_reverse($c['messages']), 0, 20),
         'songs'           => array_slice(array_reverse($c['songs']), 0, 30),
-        'ical_configured' => $c['ical'] !== '',
+        'ical_configured' => count($c['icals']) > 0,
     ));
 }
 
@@ -26170,14 +32269,35 @@ function cherifs_save_ical($request) {
     // 25/11: se aceptan también la forma webcal:// y espacios o saltos de línea al pegar
     $url = preg_replace('/\s+/', '', (string) ($request->get_json_params()['url'] ?? ''));
     $url = preg_replace('#^webcals?://#i', 'https://', $url);
-    if ($url !== '' && !preg_match('#^https://calendar\.google\.com/calendar/ical/.+\.ics(\?.*)?$#i', $url)) {
+    if (!preg_match('#^https://calendar\.google\.com/calendar/ical/.+\.ics(\?.*)?$#i', $url)) {
         return new WP_Error('bad_ical', 'Tiene que ser la «Dirección secreta en formato iCal» de Google Calendar (acaba en .ics)', array('status' => 400));
     }
+    // 25/11: se añade a la lista (si ya estaba, solo se cambia el nombre)
+    $name = sanitize_text_field((string) ($request->get_json_params()['name'] ?? ''));
     $c = cherifs_get();
-    $c['ical'] = $url;
+    $hecho = false;
+    foreach ($c['icals'] as &$cal) {
+        if ($cal['url'] === $url) { if ($name !== '') $cal['name'] = $name; $hecho = true; }
+    }
+    unset($cal);
+    if (!$hecho) {
+        if (count($c['icals']) >= 6) return new WP_Error('too_many', 'Como mucho 6 calendarios', array('status' => 400));
+        $c['icals'][] = array('id' => 'c' . substr(md5($url . microtime()), 0, 8), 'name' => $name !== '' ? mb_substr($name, 0, 40) : 'Calendario ' . (count($c['icals']) + 1), 'url' => $url);
+    }
+    unset($c['ical']);
     cherifs_put($c);
-    delete_transient('blokes_cherifs_ical');
-    return rest_ensure_response(array('success' => true, 'ical_configured' => $url !== ''));
+    delete_transient('blokes_cherifs_ical_v2');
+    return rest_ensure_response(array('success' => true, 'ical_configured' => true));
+}
+
+function cherifs_delete_ical($request) {
+    $id = (string) $request['id'];
+    $c = cherifs_get();
+    $c['icals'] = array_values(array_filter($c['icals'], function ($cal) use ($id) { return $cal['id'] !== $id; }));
+    unset($c['ical']);
+    cherifs_put($c);
+    delete_transient('blokes_cherifs_ical_v2');
+    return rest_ensure_response(array('success' => true));
 }
 
 // ── Lectura mínima de iCal (VEVENT con fecha/hora, zona, repeticiones sencillas) ──
@@ -26228,6 +32348,14 @@ function cherifs_ical_events($ics, $from, $to) {
         elseif ($name === 'DTEND') { list($ev['end']) = cherifs_ical_date($value, $params); }
         elseif ($name === 'SUMMARY') { $ev['title'] = $value; }
         elseif ($name === 'LOCATION') { $ev['location'] = $value; }
+        // 25/11 (tarde): descripción y enlace, para verlos al pulsar el día en el Dashboard.
+        // Google a veces manda la descripción en HTML: los enlaces quedan como «texto url».
+        elseif ($name === 'DESCRIPTION') {
+            $d = preg_replace('/<a\s[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/i', '$2 $1', $value);
+            $d = preg_replace('/<br\s*\/?>/i', ' ', $d);
+            $ev['description'] = mb_substr(trim(wp_strip_all_tags(html_entity_decode($d, ENT_QUOTES, 'UTF-8'))), 0, 600);
+        }
+        elseif ($name === 'URL') { $ev['url'] = esc_url_raw($value); }
         elseif ($name === 'RRULE') { $ev['rrule'] = $value; }
         elseif ($name === 'STATUS') { $ev['status'] = strtoupper($value); }
         elseif ($name === 'EXDATE') {
@@ -26249,6 +32377,8 @@ function cherifs_ical_expand($ev, $from, $to) {
         return array(
             'title'    => $ev['title'] ?? '(sin título)',
             'location' => $ev['location'] ?? '',
+            'description' => $ev['description'] ?? '',
+            'url'      => $ev['url'] ?? '',
             'allday'   => !empty($ev['allday']),
             'start'    => $d->format('Y-m-d\TH:i'),
             'end'      => $e->format('Y-m-d\TH:i'),
@@ -26305,17 +32435,54 @@ function cherifs_ical_expand($ev, $from, $to) {
 // Próximos 14 días del calendario de Google (guardado 15 minutos)
 function cherifs_calendar() {
     $c = cherifs_get();
-    if ($c['ical'] === '') return rest_ensure_response(array('configured' => false, 'events' => array()));
-    $cached = get_transient('blokes_cherifs_ical');
-    if (is_array($cached)) return rest_ensure_response(array('configured' => true, 'events' => $cached));
-    $res = wp_remote_get($c['ical'], array('timeout' => 12));
-    if (is_wp_error($res) || wp_remote_retrieve_response_code($res) !== 200) {
-        return new WP_Error('ical_error', 'No se pudo leer el calendario de Google', array('status' => 502));
-    }
+    // Al navegador solo van el id y el nombre de cada calendario, nunca la dirección
+    $cals = array_map(function ($cal) { return array('id' => $cal['id'], 'name' => $cal['name']); }, $c['icals']);
+    // 25/11: desde el lunes de esta semana hasta dentro de ~2 meses (la semana arriba, lo demás por meses)
     $tz   = wp_timezone();
     $from = new DateTime('today', $tz);
-    $to   = (clone $from)->modify('+14 days')->setTime(23, 59);
-    $events = array_slice(cherifs_ical_events(wp_remote_retrieve_body($res), $from, $to), 0, 60);
-    set_transient('blokes_cherifs_ical', $events, 15 * MINUTE_IN_SECONDS);
-    return rest_ensure_response(array('configured' => true, 'events' => $events));
+    $from->modify('-' . ((int) $from->format('N') - 1) . ' days');
+    $to   = (new DateTime('today', $tz))->modify('+62 days')->setTime(23, 59);
+    $cumples = cherifs_birthdays($from, $to);
+    $events = array();
+    $failed = array();
+    $cached = $cals ? get_transient('blokes_cherifs_ical_v2') : array('events' => array(), 'failed' => array());
+    if (is_array($cached) && isset($cached['events'])) {
+        $events = $cached['events']; $failed = $cached['failed'];
+    } else {
+        foreach ($c['icals'] as $cal) {
+            $res = wp_remote_get($cal['url'], array('timeout' => 12));
+            if (is_wp_error($res) || wp_remote_retrieve_response_code($res) !== 200) { $failed[] = $cal['name']; continue; }
+            foreach (cherifs_ical_events(wp_remote_retrieve_body($res), $from, $to) as $ev) { $ev['cal'] = $cal['name']; $events[] = $ev; }
+        }
+        if (!$cumples && !cherifs_meetings_get() && count($failed) === count($c['icals'])) {
+            return new WP_Error('ical_error', 'No se pudo leer el calendario de Google', array('status' => 502));
+        }
+        set_transient('blokes_cherifs_ical_v2', array('events' => $events, 'failed' => $failed), 15 * MINUTE_IN_SECONDS);
+    }
+    $events = array_merge($cumples, cherifs_meeting_events($from, $to), $events);
+    usort($events, function ($a, $b) { return strcmp($a['start'], $b['start']); });
+    $events = array_slice($events, 0, 200);
+    return rest_ensure_response(array(
+        'configured' => count($cals) > 0, 'calendars' => $cals, 'events' => $events, 'failed' => $failed,
+        'from' => $from->format('Y-m-d'),
+    ));
+}
+
+// Cumpleaños de las personas activas de Nóminas con fecha de nacimiento en su ficha.
+// Solo sale el nombre y el día (sin año ni edad).
+function cherifs_birthdays($from, $to) {
+    $personal = payroll_get_personal();
+    $out = array();
+    foreach (overtime_visible_people() as $p) {
+        if (isset($p['active']) && !$p['active']) continue;
+        $bd = $personal[$p['id']]['birth_date'] ?? '';
+        if (!preg_match('/^\d{4}-(\d{2})-(\d{2})$/', $bd, $m)) continue;
+        for ($y = (int) $from->format('Y'); $y <= (int) $to->format('Y'); $y++) {
+            $md = ($m[1] === '02' && $m[2] === '29' && !checkdate(2, 29, $y)) ? '02-28' : $m[1] . '-' . $m[2];
+            $dia = $y . '-' . $md;
+            if ($dia < $from->format('Y-m-d') || $dia > $to->format('Y-m-d')) continue;
+            $out[] = array('title' => '🎂 Cumpleaños de ' . $p['name'], 'start' => $dia . 'T00:00', 'end' => '', 'allday' => true, 'location' => '', 'cal' => 'Cumpleaños', 'cumple' => true);
+        }
+    }
+    return $out;
 }

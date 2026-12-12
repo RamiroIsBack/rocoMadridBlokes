@@ -24,13 +24,13 @@ function kpiColorTema(hex, oscuro) {
 }
 import {
   useClasses, usePeopleSummary, useGestionGrupos,
-  gestionMarcarCobrado, gestionVuelveTrasLesion, gestionPausar, gestionReanudar, gestionCongelarMes, gestionNota, gestionDarDeBaja, gestionFusionar, gestionAvisarDuplicado, gestionExento, gestionCambiarGrupo, gestionOptinWhatsapp, gestionEditarAlumno, gestionBuscarAlumno, gestionAltaCliente, gestionNombresPorRevisarGet, gestionNombreOmitir, gestionNinosAsociar, gestionNinosListadoGet, gestionVincularActividadGet, gestionVincularActividad,
+  gestionMarcarCobrado, gestionVuelveTrasLesion, gestionPausar, gestionReanudar, gestionCongelarMes, gestionNota, gestionDarDeBaja, gestionFusionar, gestionPagaClasesSueltas, gestionAvisarDuplicado, gestionExento, gestionCambiarGrupo, gestionOptinWhatsapp, gestionEditarAlumno, gestionBuscarAlumno, gestionAltaCliente, gestionNombresPorRevisarGet, gestionNombreOmitir, gestionCuentasRepetidasGoogleGet, gestionCuentasRepetidasGoogleFusionar, gestionNinosAsociar, gestionNinosListadoGet, gestionVincularActividadGet, gestionVincularActividad,
   gestionGrupoWellhubSet, gestionGrupoWellhubChecks, gestionGrupoBajoTarifaSet,
   gestionListaEsperaGet, gestionListaEsperaCrear, gestionListaEsperaActualizar, gestionListaEsperaBorrar,
   gestionExternoCrear, gestionExternoActualizar, gestionExternoBorrar, gestionExternoPago,
   histPagosImportar, histPagosEstadisticas,
   syncGruposSincronizar, syncGruposCambiosGet, syncGruposCambioAplicar, syncGruposCambioDescartar, syncGruposReintentarCobro,
-  syncGruposLimpiarPendientesViejos, syncGruposReevaluarSinFila, syncGruposReevaluarMetodoPago, syncGruposDiagnosticoPagoViejo, syncGruposLimpiarPagoNuevoMismoImporte, syncGruposDeshacerLimpiezaMismoImporte, syncGruposInformeAutoaplicados, syncGruposInformeCeldasEscritas, syncGruposLimpiarCeldasEscritas, syncGruposLimpiarPagoNuevoDuplicados,
+  syncGruposLimpiarPendientesViejos, syncGruposReevaluarSinFila, syncGruposReevaluarMetodoPago, syncGruposDiagnosticoPagoViejo, syncGruposLimpiarPagoNuevoMismoImporte, syncGruposDeshacerLimpiezaMismoImporte, syncGruposInformeAutoaplicados, syncGruposInformeCeldasEscritas, syncGruposLimpiarCeldasEscritas, syncGruposLimpiarPagoNuevoDuplicados, syncGruposAuditoriaWeb, syncGruposCorregirWeb,
   gestionFacturasPendientesGet,
   usePendientesCobro, gestionPendienteCobroViene, gestionPendienteCobroRecordado,
   gestionProfesTelefonosGet, gestionProfesTelefonoSet,
@@ -1051,6 +1051,12 @@ const METODO_OPCIONES = [
   ['transferencia', 'Transferencia'], ['tarjeta', 'Tarjeta (TPV roco)'],
   ['bizum', 'Bizum'], ['efectivo', 'Efectivo'], ['wellhub', 'Wellhub'],
 ]
+// 9/12 (Ramiro, "tiene que haber un método para cobrar a 0€ o invitado"): solo en "Marcar
+// cobrado" — excepción puntual de un mes (el resto sigue pidiendo pago normal), a diferencia de
+// "Marcar exento/socio" que es permanente. No se ofrece en "Vuelve tras lesión" ni en el alta
+// (ahí ya existe su propio checkbox "Invitado/a — exento/a"), donde el backend no lo trata
+// como 0€ sin factura.
+const METODO_OPCIONES_MARCAR_COBRADO = [...METODO_OPCIONES, ['invitado', 'Invitado/a (0€, solo este mes)']]
 // Motivo de baja (Ramiro, 15/11 08:45 punto B.2: ampliado más fino que antes) — compartido entre
 // "Dar de baja" y el editor de motivo de la pestaña Bajas (mismo BLOKES_BAJA_MOTIVOS del backend).
 const BAJA_MOTIVO_OPCIONES = [
@@ -1067,6 +1073,7 @@ const METODO_CONSECUENCIA = {
   tarjeta: 'Se completará el pedido y se emitirá factura real (Verifactu/AEAT), con la fecha de hoy.',
   bizum: 'Se completará el pedido y se emitirá factura real (Verifactu/AEAT), con la fecha de hoy.',
   wellhub: 'Se completará el pedido y se emitirá factura real (Verifactu/AEAT), con la fecha de hoy.',
+  invitado: 'Invitado/a: este mes queda sin cobro ni factura. No toca WooCommerce, solo queda apuntado en Grupos. Pon el motivo en la nota de abajo.',
 }
 // 25/11 (Ramiro, caso Sergio Díaz): "hoy" según el reloj del SERVIDOR (corregido con la
 // diferencia de la cabecera Date de cualquier respuesta — ver horaServidorAhora), no el del
@@ -1080,20 +1087,29 @@ const hoyISO = () => {
 
 function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
   const [importe, setImporte] = useState(alumno.importeCatalogo ? String(alumno.importeCatalogo) : '')
-  const [metodo, setMetodo]   = useState('transferencia')
+  // 9/12 (Ramiro): la mayoría de pagos ahora son con tarjeta (TPV roco) — por defecto esa, en
+  // vez de transferencia, para no tener que cambiarla cada vez.
+  const [metodo, setMetodo]   = useState('tarjeta')
   const [fecha, setFecha]     = useState(hoyISO())
   const [parcial, setParcial] = useState(false)
   const [motivo, setMotivo]   = useState('')
   const [fechaVuelta, setFechaVuelta] = useState('')
   // "Congelar mes(es)" (19/11 21:30, punto 2) y "cancelar pedido pendiente" al pausar (punto 3).
+  // Eva/cowork, 25/11 17:00: por defecto a true — pausar sin cancelar el pendiente lo deja
+  // colgado en "Pendientes de cobro" como si hubiera que cobrarlo, aunque esté en pausa.
   const [mesesCongelar, setMesesCongelar] = useState(1)
-  const [cancelarPedidoPendiente, setCancelarPedidoPendiente] = useState(false)
+  const [cancelarPedidoPendiente, setCancelarPedidoPendiente] = useState(true)
   const [nota, setNota]       = useState(alumno.notas || '')
   // Excepción de precio en Marcar cobrado (NOTAS_PARA_CODE_pestanas_grupos.md, Ramiro 06/11
   // 16:00): cuando el importe no coincide con el total, hay que elegir una de las dos antes de
   // poder confirmar de verdad.
   const [ajustarPrecio, setAjustarPrecio] = useState('')
   const [motivoExcepcionPrecio, setMotivoExcepcionPrecio] = useState('')
+  // 10/12 (Ramiro, caso Beatriz Gómez Vidal #7013): "Paga: Mensual/Trimestral/Anual" en Marcar
+  // cobrado — '' = sin cambios (comportamiento de siempre). No se precarga con el plan actual de
+  // la suscripción (evita tocar la consulta grande de Grupos); Eva ve el importe calculado en
+  // cuanto simula y puede corregir el selector si no es el que esperaba.
+  const [plan, setPlan] = useState('')
   const [mantenerPausa, setMantenerPausa] = useState(true)
   const [modoBaja, setModoBaja] = useState('fin_mes')
   const [motivoBajaCategoria, setMotivoBajaCategoria] = useState('')
@@ -1148,13 +1164,13 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
   const titulos = {
     marcar_cobrado: 'Marcar cobrado', pausar: 'Pausar', reanudar: 'Reanudar', congelar_mes: 'Congelar mes(es)', nota: 'Nota',
     vuelve_tras_lesion: 'Vuelve tras lesión/ausencia',
-    dar_de_baja: 'Dar de baja', fusionar: 'Fusionar duplicado',
+    dar_de_baja: 'Dar de baja', fusionar: 'Fusionar duplicado', paga_clases_sueltas: 'Paga clases sueltas',
     exento: alumno.exento ? 'Quitar exento/socio' : 'Marcar exento/socio',
     cambiar_grupo: 'Cambiar de grupo/horario',
     ext_cobrar: 'Marcar cobrado (fuera de la web)', ext_editar: alumno.externoId ? 'Editar datos' : 'Alta de alumno externo', ext_borrar: 'Eliminar alumno externo',
     optin_whatsapp: 'Consentimiento WhatsApp', editar_alumno: 'Editar nombre/teléfono',
   }
-  const puedeSimular = ['marcar_cobrado', 'pausar', 'reanudar', 'congelar_mes', 'dar_de_baja', 'fusionar', 'cambiar_grupo', 'vuelve_tras_lesion'].includes(tipo)
+  const puedeSimular = ['marcar_cobrado', 'pausar', 'reanudar', 'congelar_mes', 'dar_de_baja', 'fusionar', 'cambiar_grupo', 'vuelve_tras_lesion', 'paga_clases_sueltas'].includes(tipo)
   // Cowork, 14/11 18:40 punto 6: "Cambiar de grupo" ofrecía las 163 variaciones de WooCommerce
   // (mañanas L/X/V, Martes 07:00, Sábado, "Menores"/"Children" repetidos…) en vez de las clases
   // que existen de verdad. Ahora sale de la MISMA lista de grupos de Supervisión → Grupos (ya
@@ -1173,12 +1189,15 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
     try {
       let res
       if (tipo === 'marcar_cobrado') {
-        if (!importe || Number(importe) <= 0) throw new Error('Pon un importe mayor que 0.')
+        const esInvitado = metodo === 'invitado'
+        if (!esInvitado && (!importe || Number(importe) <= 0)) throw new Error('Pon un importe mayor que 0.')
+        if (esInvitado && !nota.trim()) throw new Error('Pon el motivo de la invitación.')
         if (!sim && preview?.importeDistinto && !ajustarPrecio) throw new Error('Elige si el precio distinto es solo este mes o también desde ahora.')
         if (!sim && preview?.importeDistinto && !motivoExcepcionPrecio.trim()) throw new Error('Pon el motivo de la excepción de precio.')
         if (!sim && preview?.posibleDuplicadoSub && !confirmarDuplicado) throw new Error('Confirma qué pasa con la otra suscripción de la misma clase.')
         res = await gestionMarcarCobrado({
-          sub_id: alumno.subId, importe: Number(importe), metodo, fecha, parcial, nota, mantener_pausa: mantenerPausa, simular: sim,
+          sub_id: alumno.subId, importe: esInvitado ? 0 : Number(importe), metodo, fecha, parcial: esInvitado ? false : parcial, nota, mantener_pausa: mantenerPausa, simular: sim,
+          ...(!esInvitado && plan ? { plan } : {}),
           ...(preview?.importeDistinto ? { ajustarPrecio, motivoExcepcion: motivoExcepcionPrecio } : {}),
           ...(preview?.posibleDuplicadoSub ? { confirmarDuplicado } : {}),
           ...(preview?.bloqueadoBug1711 && puedeRevisarBug1711 ? { confirmarRevisionBug1711 } : {}),
@@ -1206,6 +1225,8 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
         res = await gestionDarDeBaja({ sub_id: alumno.subId, modo: modoBaja, motivoCategoria: motivoBajaCategoria, motivo, simular: sim })
       } else if (tipo === 'fusionar') {
         res = await gestionFusionar({ sub_id_viejo: targetId, simular: sim })
+      } else if (tipo === 'paga_clases_sueltas') {
+        res = await gestionPagaClasesSueltas({ sub_id: alumno.subId, simular: sim })
       } else if (tipo === 'exento') {
         res = alumno.esExterno
           ? await gestionExternoActualizar(alumno.externoId, { dia: alumno.externoDia, horario: alumno.externoHorario, edad: alumno.externoEdad, nombre: alumno.alumno, telefono: alumno.telefono, notas: alumno.notas, exento: !alumno.exento })
@@ -1257,7 +1278,7 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
             <p className="sv-to-warn-txt">Simulación: no se ha escrito nada todavía.</p>
             <ul className="sv-grp-preview">
               {Object.entries(preview)
-                .filter(([k, v]) => !['aviso', 'importeDistinto', 'totalActual', 'ajustarPrecio', 'opciones', 'posibleDuplicadoSub', 'bloqueadoBug1711', 'pedidosPendientes', 'pedidosCancelados'].includes(k) && v !== null)
+                .filter(([k, v]) => !['aviso', 'importeDistinto', 'totalActual', 'ajustarPrecio', 'opciones', 'posibleDuplicadoSub', 'bloqueadoBug1711', 'pedidosPendientes', 'pedidosCancelados', 'cambioPlan'].includes(k) && v !== null)
                 .map(([k, v]) => (
                   <li key={k}><span>{previewLabel(k)}</span><span>{previewValor(v)}</span></li>
                 ))}
@@ -1297,6 +1318,15 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                 </label>
               </div>
             )}
+            {tipo === 'marcar_cobrado' && preview.cambioPlan && !preview.cambioPlan.sinCambio && (
+              <div className="sv-grp-field sv-to-warn-txt sv-dup-aviso">
+                <p>
+                  Cambia de <strong>{PLAN_LABEL[preview.cambioPlan.planActual]}</strong> a <strong>{PLAN_LABEL[preview.cambioPlan.planNuevo]}</strong> —
+                  importe {fmtEur(preview.cambioPlan.precioNuevo)}
+                  {preview.cambioPlan.proximoPagoDespues ? `, próximo pago ${preview.cambioPlan.proximoPagoDespues}` : ''}.
+                </p>
+              </div>
+            )}
             {tipo === 'marcar_cobrado' && preview.importeDistinto && (
               <div className="sv-grp-field sv-to-warn-txt">
                 <p>
@@ -1325,8 +1355,8 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
           <>
             {tipo === 'marcar_cobrado' && (
               <>
-                {alumno.manual === false && metodo !== 'efectivo' && (
-                  <p className="sv-to-warn-txt">Esta suscripción cobra sola por tarjeta/Redsys: el servidor rechazará la acción (para evitar cobro doble). El efectivo sí se puede apuntar.</p>
+                {alumno.manual === false && metodo !== 'efectivo' && metodo !== 'invitado' && (
+                  <p className="sv-to-warn-txt">Esta suscripción cobra sola por tarjeta/Redsys: el servidor rechazará la acción (para evitar cobro doble). El efectivo y el invitado/a sí se pueden apuntar.</p>
                 )}
                 {alumno.estado === 'pausado' && (
                   <label className="sv-grp-field sv-grp-field--check">
@@ -1334,24 +1364,54 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                     Mantener la pausa ({alumno.pausaMotivo}) aunque se marque cobrado
                   </label>
                 )}
+                {metodo !== 'invitado' && (
+                  <label className="sv-grp-field">Paga
+                    <select className="sv-tests-select" value={plan} onChange={e => setPlan(e.target.value)}>
+                      <option value="">Sin cambio (como está ahora)</option>
+                      <option value="monthly">Mensual</option>
+                      <option value="quarterly">Trimestral</option>
+                      <option value="annual">Anual</option>
+                    </select>
+                  </label>
+                )}
+                {plan && (
+                  <p className="sv-ot-muted">Al simular, el importe sugerido pasará a ser el de ese plan (tabla de tarifas) — compáralo contra ESE importe, no contra el mensual.</p>
+                )}
                 <label className="sv-grp-field">Importe (€)
-                  <input className="sv-tests-input" type="number" step="0.01" min="0" value={importe} onChange={e => setImporte(e.target.value)} />
+                  <input className="sv-tests-input" type="number" step="0.01" min="0" value={metodo === 'invitado' ? '0' : importe} disabled={metodo === 'invitado'} onChange={e => setImporte(e.target.value)} />
                 </label>
                 <label className="sv-grp-field">Método
                   <select className="sv-tests-select" value={metodo} onChange={e => setMetodo(e.target.value)}>
-                    {METODO_OPCIONES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+                    {METODO_OPCIONES_MARCAR_COBRADO.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
                   </select>
                 </label>
-                <p className={metodo === 'efectivo' ? 'sv-ot-muted' : 'sv-to-warn-txt'}>{METODO_CONSECUENCIA[metodo]}</p>
+                <p className={(metodo === 'efectivo' || metodo === 'invitado') ? 'sv-ot-muted' : 'sv-to-warn-txt'}>{METODO_CONSECUENCIA[metodo]}</p>
                 <label className="sv-grp-field">Fecha
                   <input className="sv-tests-input" type="date" value={fecha} onChange={e => setFecha(e.target.value)} />
                 </label>
-                <label className="sv-grp-field sv-grp-field--check">
-                  <input type="checkbox" checked={parcial} onChange={e => setParcial(e.target.checked)} />
-                  Pago parcial / medio mes
-                </label>
-                <label className="sv-grp-field">Nota
-                  <input className="sv-tests-input" type="text" value={nota} onChange={e => setNota(e.target.value)} placeholder="Opcional" />
+                {metodo !== 'invitado' && (
+                  <label className="sv-grp-field sv-grp-field--check">
+                    <input type="checkbox" checked={parcial} onChange={e => setParcial(e.target.checked)} />
+                    Pago parcial / medio mes
+                  </label>
+                )}
+                {/* 26/11 (Ramiro, caso Paco Canillas): un "parcial" ya NO completa ni factura el
+                    pedido — pensado para quien de verdad debe el resto. Una vuelta de lesión a
+                    mitad de mes no debe nada, es mejor "Vuelve tras lesión" (cobra ese importe
+                    como el definitivo del mes, sin dejarlo como pendiente). */}
+                {parcial && alumno.estado === 'pausado'
+                  && /lesi[oó]n/i.test(alumno.pausaMotivo || '')
+                  && Number(importe) > 0 && alumno.importeCatalogo
+                  && Number(importe) < alumno.importeCatalogo * 0.75 && (
+                  <p className="sv-to-warn-txt">
+                    ⚠️ Esta persona está en pausa por "{alumno.pausaMotivo}" y el importe es poco más de la mitad del
+                    catálogo ({alumno.importeCatalogo} €) — si es la vuelta a mitad de mes, usa mejor <strong>"Vuelve tras
+                    lesión/ausencia"</strong> en vez de parcial: ahí {fmtEur(Number(importe))} es el cobro definitivo del
+                    mes, no queda nada pendiente.
+                  </p>
+                )}
+                <label className="sv-grp-field">{metodo === 'invitado' ? 'Motivo de la invitación' : 'Nota'}
+                  <input className="sv-tests-input" type="text" value={nota} onChange={e => setNota(e.target.value)} placeholder={metodo === 'invitado' ? 'Clase de prueba, compensación…' : 'Opcional'} />
                 </label>
               </>
             )}
@@ -1382,6 +1442,16 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
 
             {tipo === 'reanudar' && (
               <p>¿Reanudar esta suscripción (vuelve a «Activo»)?</p>
+            )}
+
+            {tipo === 'paga_clases_sueltas' && (
+              <p>
+                Pausa esta suscripción con motivo "Paga clases sueltas", cancela sus pedidos pendientes
+                sin cobrar (nunca factura algo que no va a venir) y, si hay una suscripción vieja
+                duplicada de esta misma persona sin cancelar, la cancela también. Si la vieja no se puede
+                cancelar sola (p. ej. hace falta un socio), la pausa y la cancelación de pendientes se
+                hacen igual — solo esa parte se queda avisada.
+              </p>
             )}
 
             {tipo === 'congelar_mes' && (
@@ -1788,6 +1858,10 @@ function AccionMenu({ alumno, onPick, onClose }) {
             suscripción, sin duplicar ni tener que arreglarlo a mano. */}
         <button onClick={() => onPick('vuelve_tras_lesion')}>Vuelve tras lesión/ausencia</button>
         {puedeBaja     && <button onClick={() => onPick('dar_de_baja')}>Dar de baja</button>}
+        {/* 26/11 (Ramiro, caso Fabiana/Lucía Lobato): deja de venir a clase semanal y pasa a
+            pagar por sesión suelta — pausa + motivo + cancela pendientes + cancela la vieja
+            duplicada si la hay, todo en un botón. */}
+        {puedePausar   && <button onClick={() => onPick('paga_clases_sueltas')}>Paga clases sueltas</button>}
         <button onClick={() => onPick('nota')}>Nota</button>
         <button onClick={() => onPick('exento')}>{alumno.exento ? 'Quitar exento/socio' : 'Marcar exento/socio'}</button>
         <button onClick={() => onPick('cambiar_grupo')}>Cambiar de grupo/horario</button>
@@ -1825,11 +1899,13 @@ const PREVIEW_LABEL = {
   subId: 'Nº suscripción', estadoAntes: 'Estado ahora', pedidoExistente: 'Pedido ya creado',
   proximoPago: 'Próximo pago', mesQueCubre: 'Mes que paga',
   completaraPedidoExistente: 'Completa el pedido ya creado', seGuardaraComoAdelantado: 'Se guarda como pago adelantado (sin factura)',
+  creaPedidoDeEsteMes: 'Crea y cobra el pedido de este mes ahora (factura real)',
   adelantadoYaGuardado: 'Ya hay un adelantado guardado', pasaAActiva: 'Queda activa', mantienePausa: 'Sigue en pausa',
   importe: 'Importe', metodo: 'Método', fecha: 'Fecha', parcial: 'Pago parcial',
   reactivaLaSuscripcion: 'Reactiva la suscripción', pedidosACancelar: 'Pedidos sin pagar que se cancelan',
   estadoDespues: 'Estado después', fechaFin: 'Fecha fin', fechaVuelta: 'Fecha de vuelta',
 }
+const PLAN_LABEL = { monthly: 'Mensual', quarterly: 'Trimestral', annual: 'Anual' }
 const previewLabel = k => PREVIEW_LABEL[k] || k
 const previewValor = v => {
   if (v === null || v === undefined) return '—'
@@ -1910,10 +1986,15 @@ function TablaAlumnos({ alumnos, meses, onWa, onMenu }) {
                       {' '}{a.bajoTarifaRevisado ? '✓' : '⚠'} bajo tarifa (−{a.diferenciaMensual != null ? fmtEur(Math.abs(a.diferenciaMensual)) : '?'}/mes)
                     </span>
                   )}
-                  {(a.edad || '').includes('Menores') && (
-                    a.tutorNombre || a.tutorTelefono
-                      ? <div className="sv-ot-muted sv-grp-tutor">👪 {a.tutorNombre || '—'}{a.tutorTelefono ? ` · ${a.tutorTelefono}` : ''}</div>
-                      : <div className="sv-to-warn-txt sv-grp-tutor">👪 falta el tutor</div>
+                  {/* 27/11: un Adolescente también puede tener tutor (p. ej. un hijo/a de socio
+                      dado de alta con "alumnoEsHijo") — se enseña igual que en Menores, pero sin
+                      el aviso "falta el tutor": en Adolescentes NO es obligatorio tener uno (la
+                      mayoría paga su propia cuenta), así que no se avisa de que "falta". */}
+                  {(a.tutorNombre || a.tutorTelefono) && ((a.edad || '').includes('Menores') || (a.edad || '').includes('Adolescentes')) && (
+                    <div className="sv-ot-muted sv-grp-tutor">👪 {a.tutorNombre || '—'}{a.tutorTelefono ? ` · ${a.tutorTelefono}` : ''}</div>
+                  )}
+                  {!(a.tutorNombre || a.tutorTelefono) && (a.edad || '').includes('Menores') && (
+                    <div className="sv-to-warn-txt sv-grp-tutor">👪 falta el tutor</div>
                   )}
                 </td>
                 <td className="sv-ot-muted">{a.telefono || '—'}</td>
@@ -2126,7 +2207,7 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
   const [abonoId, setAbonoId]     = useState(ABONOS_OPCIONES[0].id)
   const [fechaInicio, setFechaInicio] = useState(hoyISO())
   const [primerPago, setPrimerPago]   = useState('ya_pagado')
-  const [metodo, setMetodo]       = useState('transferencia')
+  const [metodo, setMetodo]       = useState('tarjeta')
   const [importe, setImporte]     = useState('')
   const [fechaPago, setFechaPago] = useState(hoyISO())
   const [ajustarPrecio, setAjustarPrecio] = useState('')
@@ -2143,6 +2224,14 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
   // esta misma clase, reactivarla en vez de crear otra — se elige entre los candidatos que
   // devuelve la simulación (subsEnEsperaMismaClase), nunca un id libre.
   const [reactivarSubId, setReactivarSubId] = useState(null)
+  // 27/11 (Ramiro, caso Martina de Vicente Lucas): "Es hijo/a de este cliente" — la suscripción
+  // va en la cuenta ya elegida (usarClienteId, el tutor), el nombre/apellidos de arriba son los
+  // del alumno (nunca se tocan los datos del tutor). "Invitado/a - exento" reutiliza el mismo
+  // exento que ya existe en Grupos, pero desde el alta: sin cobro, sin pedido completado, sin
+  // factura.
+  const [alumnoEsHijo, setAlumnoEsHijo] = useState(false)
+  const [exento, setExento]       = useState(false)
+  const [exentoMotivo, setExentoMotivo] = useState('')
   const [preview, setPreview]     = useState(null)
   const [busy, setBusy]           = useState(false)
   const [err, setErr]             = useState(null)
@@ -2156,20 +2245,24 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
     setBusy(true); setErr(null)
     try {
       if (!nombre.trim()) throw new Error('Pon el nombre.')
-      if (!email.trim() && !telefono.trim()) throw new Error('Pon email o teléfono (al menos uno).')
+      if (!email.trim() && !telefono.trim()) throw new Error('Pon email o teléfono (al menos uno) — sin email, se genera uno interno a partir del teléfono.')
       if (tipo === 'clase' && !grupoNuevo) throw new Error('Elige el grupo.')
-      if (primerPago === 'ya_pagado' && (!importe || Number(importe) <= 0)) throw new Error('Pon el importe del primer pago.')
+      if (alumnoEsHijo && !usarClienteId) throw new Error('"Es hijo/a de este cliente" necesita elegir antes la cuenta del tutor (busca a la persona y pulsa "Usar este cliente").')
+      if (tipo !== 'sin_clases' && exento && !exentoMotivo.trim()) throw new Error('Pon el motivo de la exención (p. ej. "Invitada – hija de socio").')
+      if (tipo !== 'sin_clases' && !exento && primerPago === 'ya_pagado' && (!importe || Number(importe) <= 0)) throw new Error('Pon el importe del primer pago.')
       if (forzarReal && preview?.posibleDuplicadoSub && !confirmarDuplicado && !reactivarSubId) throw new Error('Confirma si es un duplicado, quieres crear otra suscripción, o reactiva la que ya está en espera.')
       const body = {
         nombre: nombre.trim(), apellidos: apellidos.trim(), email: email.trim(), telefono: telefono.trim(),
-        tipo, fechaInicio, primerPago, enviarAcceso, simular: !forzarReal,
+        tipo, simular: !forzarReal,
+        ...(tipo !== 'sin_clases' ? { fechaInicio, primerPago, enviarAcceso } : {}),
         ...(usarClienteId ? { usarClienteId } : {}),
         ...(confirmarNuevo ? { confirmarNuevo: true } : {}),
         ...(preview?.posibleDuplicadoSub && !reactivarSubId ? { confirmarDuplicado } : {}),
         ...(reactivarSubId ? { reactivarSubId } : {}),
-        ...(tipo === 'clase' ? { dia, horario, edad, plan } : { productoAbonoId: abonoId }),
-        ...(primerPago === 'ya_pagado' ? { metodo, importe: Number(importe), fechaPago } : {}),
-        ...(preview?.precioCatalogo != null && Number(importe) !== preview.precioCatalogo && ajustarPrecio ? { ajustarPrecio, motivoExcepcion } : {}),
+        ...(tipo === 'clase' ? { dia, horario, edad, plan } : tipo === 'abono' ? { productoAbonoId: abonoId } : {}),
+        ...(alumnoEsHijo ? { alumnoEsHijo: true } : {}),
+        ...(tipo === 'sin_clases' ? {} : (exento ? { exento: true, exentoMotivo: exentoMotivo.trim() } : (primerPago === 'ya_pagado' ? { metodo, importe: Number(importe), fechaPago } : {}))),
+        ...(preview?.precioCatalogo != null && !exento && Number(importe) !== preview.precioCatalogo && ajustarPrecio ? { ajustarPrecio, motivoExcepcion } : {}),
       }
       const res = await gestionAltaCliente(body)
       if (!forzarReal) setPreview(res)
@@ -2198,7 +2291,12 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
               <li><span>Cliente</span><span>{preview.nombre} · {preview.email || preview.telefono}</span></li>
               <li><span>Grupo/producto</span><span>{preview.producto || '—'} {preview.dia ? `· ${preview.dia} · ${preview.horario} · ${preview.edad}` : ''}</span></li>
               <li><span>Precio catálogo</span><span>{fmtEurCent(preview.precioCatalogo)}</span></li>
-              <li><span>Primer pago</span><span>{preview.primerPago === 'ya_pagado' ? `${fmtEurCent(preview.importeFinal)} ya cobrado` : 'Enlace de pago con tarjeta'}</span></li>
+              <li><span>Primer pago</span><span>
+                {preview.exento ? `Sin cobro (exento/a: ${preview.exentoMotivo || '—'})` : (preview.primerPago === 'ya_pagado' ? `${fmtEurCent(preview.importeFinal)} ya cobrado` : 'Enlace de pago con tarjeta')}
+              </span></li>
+              {preview.alumnoEsHijo && (
+                <li><span>Tutor</span><span>👪 {preview.tutor?.nombre || '—'}{preview.tutor?.telefono ? ` · ${preview.tutor.telefono}` : ''}</span></li>
+              )}
               {preview.aviso && <li><span>Aviso</span><span>{preview.aviso}</span></li>}
             </ul>
             {preview.posibleDuplicado && (
@@ -2280,9 +2378,13 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
               <select className="sv-tests-select" value={tipo} onChange={e => setTipo(e.target.value)}>
                 <option value="clase">Clase semanal</option>
                 <option value="abono">Abono (escalada libre)</option>
+                <option value="sin_clases">Sin clases (solo la cuenta)</option>
               </select>
             </label>
-            {tipo === 'clase' ? (
+            {tipo === 'sin_clases' && (
+              <p className="sv-ot-muted">Crea (o reutiliza) la cuenta de WordPress/WooCommerce, sin ningún producto ni suscripción asociada. No se cobra nada.</p>
+            )}
+            {tipo === 'clase' && (
               <>
                 <label className="sv-grp-field">Grupo
                   <select className="sv-tests-select" value={grupoNuevo} onChange={e => setGrupoNuevo(e.target.value)}>
@@ -2302,35 +2404,58 @@ function CrearClienteForm({ onClose, onVolver, qInicial, grupos = [], clientePre
                   </select>
                 </label>
               </>
-            ) : (
+            )}
+            {tipo === 'abono' && (
               <label className="sv-grp-field">Abono
                 <select className="sv-tests-select" value={abonoId} onChange={e => setAbonoId(Number(e.target.value))}>
                   {ABONOS_OPCIONES.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
                 </select>
               </label>
             )}
-            <label className="sv-grp-field">Fecha de inicio
-              <input className="sv-tests-input" type="date" value={fechaInicio} onChange={e => setFechaInicio(e.target.value)} />
-            </label>
-            <label className="sv-grp-field">Primer pago
-              <select className="sv-tests-select" value={primerPago} onChange={e => setPrimerPago(e.target.value)}>
-                <option value="ya_pagado">Ya ha pagado</option>
-                <option value="enlace_pago">Mandarle enlace de pago con tarjeta</option>
-              </select>
-            </label>
-            {primerPago === 'ya_pagado' && (
+            {usarClienteId && tipo === 'clase' && (edad || '').match(/Menores|Adolescentes/) && (
+              <label className="sv-grp-field sv-grp-field--check">
+                <input type="checkbox" checked={alumnoEsHijo} onChange={e => setAlumnoEsHijo(e.target.checked)} />
+                Es hijo/a de este cliente — el nombre de arriba es el del alumno; la suscripción y el cobro siguen en la cuenta ya elegida (el tutor)
+              </label>
+            )}
+            {tipo !== 'sin_clases' && (
               <>
-                <label className="sv-grp-field">Método
-                  <select className="sv-tests-select" value={metodo} onChange={e => setMetodo(e.target.value)}>
-                    {METODO_OPCIONES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
-                  </select>
+                <label className="sv-grp-field">Fecha de inicio
+                  <input className="sv-tests-input" type="date" value={fechaInicio} onChange={e => setFechaInicio(e.target.value)} />
                 </label>
-                <label className="sv-grp-field">Importe (€)
-                  <input className="sv-tests-input" type="number" step="0.01" min="0" value={importe} onChange={e => setImporte(e.target.value)} />
+                <label className="sv-grp-field sv-grp-field--check">
+                  <input type="checkbox" checked={exento} onChange={e => setExento(e.target.checked)} />
+                  Invitado/a — exento/a (sin cobro, sin factura)
                 </label>
-                <label className="sv-grp-field">Fecha del pago
-                  <input className="sv-tests-input" type="date" value={fechaPago} onChange={e => setFechaPago(e.target.value)} />
-                </label>
+                {exento ? (
+                  <label className="sv-grp-field">Motivo de la exención
+                    <input className="sv-tests-input" type="text" value={exentoMotivo} onChange={e => setExentoMotivo(e.target.value)} placeholder="Invitada – hija de socio…" />
+                  </label>
+                ) : (
+                  <>
+                    <label className="sv-grp-field">Primer pago
+                      <select className="sv-tests-select" value={primerPago} onChange={e => setPrimerPago(e.target.value)}>
+                        <option value="ya_pagado">Ya ha pagado</option>
+                        <option value="enlace_pago">Mandarle enlace de pago con tarjeta</option>
+                      </select>
+                    </label>
+                    {primerPago === 'ya_pagado' && (
+                      <>
+                        <label className="sv-grp-field">Método
+                          <select className="sv-tests-select" value={metodo} onChange={e => setMetodo(e.target.value)}>
+                            {METODO_OPCIONES.map(([id, lbl]) => <option key={id} value={id}>{lbl}</option>)}
+                          </select>
+                        </label>
+                        <label className="sv-grp-field">Importe (€)
+                          <input className="sv-tests-input" type="number" step="0.01" min="0" value={importe} onChange={e => setImporte(e.target.value)} />
+                        </label>
+                        <label className="sv-grp-field">Fecha del pago
+                          <input className="sv-tests-input" type="date" value={fechaPago} onChange={e => setFechaPago(e.target.value)} />
+                        </label>
+                      </>
+                    )}
+                  </>
+                )}
               </>
             )}
             <label className="sv-grp-field sv-grp-field--check">
@@ -2675,6 +2800,45 @@ function SyncGruposCambiosPanel() {
     } catch (e) { setErr(e.message) } finally { setLimpiandoCeldas(false) }
   }
 
+  // 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): cobros manuales de Grupos desde el 9/12 que
+  // el gancho automático dejó mal escritos como "WEB" en vez del método real — informe (solo
+  // lee, cruza el log con lo que de verdad hay ahora en el Excel) y corrección (solo la celda de
+  // método, nunca importe/fecha, que ya son los reales). Mismo patrón de selección fila a fila +
+  // simulación primero que "Informe celdas escritas por error".
+  const [cargandoWeb, setCargandoWeb] = useState(false)
+  const [informeWeb, setInformeWeb] = useState(null)
+  const [corrigiendoWeb, setCorrigiendoWeb] = useState(false)
+  const [webSeleccionadas, setWebSeleccionadas] = useState(() => new Set())
+  async function cargarInformeWeb() {
+    setCargandoWeb(true); setErr(null)
+    try {
+      const r = await syncGruposAuditoriaWeb()
+      setInformeWeb(r)
+      setWebSeleccionadas(new Set())
+    } catch (e) { setErr(e.message) } finally { setCargandoWeb(false) }
+  }
+  function alternarWeb(f) {
+    setWebSeleccionadas(prev => {
+      const next = new Set(prev)
+      const k = claveCelda(f)
+      if (next.has(k)) next.delete(k); else next.add(k)
+      return next
+    })
+  }
+  async function corregirWeb() {
+    const celdas = (informeWeb?.filas || []).filter(f => webSeleccionadas.has(claveCelda(f))).map(f => ({ pestana: f.pestana, fila: f.fila, mes: f.mes }))
+    if (!celdas.length) { window.alert('Marca al menos una fila.'); return }
+    setCorrigiendoWeb(true); setErr(null)
+    try {
+      const sim = await syncGruposCorregirWeb(celdas, true)
+      const texto = sim.detalle.map(d => `· ${d.pestana} fila ${d.fila} ${d.mes}: ${d.seCorregiria ? `SE CAMBIARÍA a "${d.correcto}"` : 'NO (ya no coincide)'}`).join('\n')
+      if (!window.confirm(`Simulación (nada escrito todavía):\n${texto}\n\n¿Confirmas corregir las ${sim.seCorregirian} que sí coinciden? Solo se toca la celda de método (importe y fecha se dejan igual).`)) return
+      const r = await syncGruposCorregirWeb(celdas)
+      await cargarInformeWeb()
+      window.alert(`${r.corregidas} celda(s) corregida(s). ${r.saltadas} no coincidían o no estaban en la lista (no se han tocado).`)
+    } catch (e) { setErr(e.message) } finally { setCorrigiendoWeb(false) }
+  }
+
   return (
     <div>
       <p className="sv-note">
@@ -2717,6 +2881,14 @@ function SyncGruposCambiosPanel() {
           {informeCeldas && (
             <button className="sv-tests-remove" onClick={limpiarCeldas} disabled={limpiandoCeldas} title="Deja vacías SOLO las celdas marcadas con la casilla de la tabla de abajo">
               {limpiandoCeldas ? 'Limpiando…' : `Limpiar seleccionadas (${celdasSeleccionadas.size})`}
+            </button>
+          )}
+          <button className="sv-tests-select" onClick={cargarInformeWeb} disabled={cargandoWeb} title="Cobros manuales de Grupos desde el 9/12 que el gancho automático dejó escritos como «WEB» en vez de TA/TR/Bizum/Wellhub">
+            {cargandoWeb ? 'Cargando…' : 'Auditoría WEB → método real'}
+          </button>
+          {informeWeb && (
+            <button className="sv-tests-remove" onClick={corregirWeb} disabled={corrigiendoWeb} title="Corrige SOLO la celda de método de las filas marcadas (importe y fecha no se tocan)">
+              {corrigiendoWeb ? 'Corrigiendo…' : `Corregir seleccionadas (${webSeleccionadas.size})`}
             </button>
           )}
           <span className="sv-ot-muted">
@@ -2774,6 +2946,39 @@ function SyncGruposCambiosPanel() {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {informeWeb && (
+        <div className="sv-note" style={{ marginBottom: 14 }}>
+          <strong>{informeWeb.total}</strong> cobro(s) manual(es) de Grupos desde el 9/12 que siguen escritos como «WEB» en el Excel — método real en la columna «Correcto», tal y como quedó en el log de gestión. Marca las filas que revises y pulsa «Corregir seleccionadas»: solo se cambia la celda de método (importe y fecha se quedan igual).
+          <div style={{ margin: '8px 0' }}>
+            <button className="sv-tab-mini" onClick={() => setWebSeleccionadas(new Set((informeWeb.filas || []).map(claveCelda)))}>Marcar todas</button>{' '}
+            <button className="sv-tab-mini" onClick={() => setWebSeleccionadas(new Set())}>Marcar ninguna</button>
+          </div>
+          <div className="sv-tests-scroll" style={{ marginTop: 8 }}>
+            <table className="sv-tests-table">
+              <thead>
+                <tr><th>Corregir</th><th>Pestaña</th><th>Alumno</th><th>Mes</th><th>Actual</th><th>Correcto</th><th>Cuándo se cobró</th></tr>
+              </thead>
+              <tbody>
+                {informeWeb.filas?.map(f => (
+                  <tr key={claveCelda(f)}>
+                    <td><input type="checkbox" checked={webSeleccionadas.has(claveCelda(f))} onChange={() => alternarWeb(f)} /></td>
+                    <td className="sv-ot-muted">{f.pestana}</td>
+                    <td>{f.nombre || '—'} <span className="sv-ot-muted">(#{f.subId})</span></td>
+                    <td>{f.mes}</td>
+                    <td className="sv-ot-muted">{f.actual}</td>
+                    <td><strong>{f.correcto}</strong></td>
+                    <td className="sv-ot-muted">{f.cuando}</td>
+                  </tr>
+                ))}
+                {informeWeb.filas?.length === 0 && (
+                  <tr><td colSpan={7} className="sv-ot-muted">Nada pendiente de corregir.</td></tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -2927,7 +3132,7 @@ function SyncGruposCambiosPanel() {
 // nunca pasaron por este camino (completado por un adelantado antes de que existiera Web→Excel).
 // No toca WooCommerce — solo repite la escritura en la Hoja.
 function ReintentarCobroExcel() {
-  const [form, setForm] = useState({ subId: '', ym: '', importe: '', metodo: 'transferencia', fecha: '' })
+  const [form, setForm] = useState({ subId: '', ym: '', importe: '', metodo: 'tarjeta', fecha: '' })
   const [busy, setBusy] = useState(false)
   const [resultado, setResultado] = useState(null)
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
@@ -3391,6 +3596,9 @@ function GruposTab() {
           <button className={`sv-tab-mini ${vista === 'nombres' ? 'is-active' : ''}`} onClick={() => setVista('nombres')}>
             Nombres por revisar
           </button>
+          <button className={`sv-tab-mini ${vista === 'cuentas-google' ? 'is-active' : ''}`} onClick={() => setVista('cuentas-google')}>
+            Cuentas repetidas (Google)
+          </button>
           <button className={`sv-tab-mini ${vista === 'ninos' ? 'is-active' : ''}`} onClick={() => setVista('ninos')}>
             Niños {ninosSinRevisar > 0 ? <span className="sv-tab-mini__count">({ninosSinRevisar})</span> : ''}
           </button>
@@ -3534,6 +3742,8 @@ function GruposTab() {
       {vista === 'pendientes-cobro' && <PendientesCobroTab busquedaExterna={busqueda} />}
 
       {vista === 'nombres' && <NombresPorRevisarTab />}
+
+      {vista === 'cuentas-google' && <CuentasRepetidasGoogleTab />}
 
       {vista === 'ninos' && <NinosTab grupos={grupos} refetch={refetch} />}
 
@@ -4010,6 +4220,84 @@ function NombresPorRevisarTab() {
                         <button className="sv-tests-select" disabled={busy === f.uid} onClick={() => omitir(f)}>Omitir</button>
                       </td>
                     )}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
+// 1/12 (Ramiro, punto 2): cuentas nuevas creadas al entrar con Google sin tener cuenta todavía,
+// que coinciden por nombre y apellidos con otra YA existente — nunca se fusionan solas. "Fusionar"
+// aquí mueve el enlace de Google a la cuenta de verdad (la próxima vez entra ahí directo); la
+// cuenta nueva no se borra, por si ya tiene algo propio.
+function CuentasRepetidasGoogleTab() {
+  const [filas, setFilas] = useState(null)
+  const [error, setError] = useState(null)
+  const [preview, setPreview] = useState({}) // nuevoUid -> resultado de simular
+  const [busy, setBusy] = useState(null)
+
+  const cargar = useCallback(() => {
+    setFilas(null); setError(null)
+    gestionCuentasRepetidasGoogleGet().then(d => setFilas(Array.isArray(d) ? d : [])).catch(e => setError(e.message))
+  }, [])
+  useEffect(() => { cargar() }, [cargar])
+
+  async function simular(f) {
+    setBusy(f.nuevoUid)
+    try {
+      const res = await gestionCuentasRepetidasGoogleFusionar({ nuevoUid: f.nuevoUid, existenteUid: f.existenteUid, simular: true })
+      setPreview(cur => ({ ...cur, [f.nuevoUid]: res }))
+    } catch (e) { setError(e.message) } finally { setBusy(null) }
+  }
+  async function confirmar(f) {
+    setBusy(f.nuevoUid)
+    try {
+      await gestionCuentasRepetidasGoogleFusionar({ nuevoUid: f.nuevoUid, existenteUid: f.existenteUid, simular: false })
+      setFilas(cur => cur.filter(x => x.nuevoUid !== f.nuevoUid))
+      setPreview(cur => { const { [f.nuevoUid]: _omit, ...rest } = cur; return rest })
+    } catch (e) { setError(e.message) } finally { setBusy(null) }
+  }
+
+  if (filas === null) return <p className="sv-loading">Cargando…</p>
+  return (
+    <>
+      <p className="sv-note">
+        Cuentas nuevas creadas al entrar con Google (sin tener cuenta todavía) que coinciden en nombre y
+        apellidos con otra ya existente. «Fusionar» mueve el enlace de Google a la cuenta de verdad —
+        la próxima vez que entre con Google, entra ahí directo. La cuenta nueva no se borra.
+      </p>
+      {error && <p className="sv-to-warn-txt">{error}</p>}
+      {filas.length === 0 ? <p className="sv-empty">Nada pendiente de revisar.</p> : (
+        <div className="sv-tests-scroll">
+          <table className="sv-tests-table">
+            <thead>
+              <tr><th>Posible cuenta repetida</th><th>Teléfono de la cuenta de verdad</th><th></th></tr>
+            </thead>
+            <tbody>
+              {filas.map(f => {
+                const p = preview[f.nuevoUid]
+                return (
+                  <tr key={f.nuevoUid}>
+                    <td>
+                      Posible cuenta repetida: <strong>{f.nuevoNombre}</strong> ({f.nuevoEmail}, nueva, entró con Google) ↔{' '}
+                      <strong>{f.existenteNombre}</strong> ({f.existenteEmail})
+                    </td>
+                    <td className="sv-ot-muted">{f.existenteTelefono || '—'}</td>
+                    <td>
+                      {p ? (
+                        <>
+                          <span className="sv-ot-muted">{p.data?.aviso}</span>{' '}
+                          <button className="sv-tests-save" disabled={busy === f.nuevoUid} onClick={() => confirmar(f)}>{busy === f.nuevoUid ? 'Fusionando…' : 'Confirmar fusión'}</button>
+                        </>
+                      ) : (
+                        <button className="sv-tests-select" disabled={busy === f.nuevoUid} onClick={() => simular(f)}>Fusionar</button>
+                      )}
+                    </td>
                   </tr>
                 )
               })}
@@ -4601,18 +4889,29 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                     )}
                   </td>
                   <td>
-                    <div className="sv-pc-viene">
-                      {PC_VIENE.map(([id, ic]) => (
-                        <button
-                          key={id} title={id}
-                          className={`sv-pc-viene__btn${(f.vieneEstado || 'sin_confirmar') === id ? ' sv-pc-viene__btn--on' : ''}`}
-                          onClick={() => id === 'no_viene' ? setConfirmBaja(f) : marcarViene(f.subId, id)}
-                        >{ic}</button>
-                      ))}
-                    </div>
-                    {f.vienePor && <div className="sv-ot-muted">{f.vienePor} · {(f.vieneFecha || '').slice(0, 16).replace('T', ' ')}</div>}
+                    {f.enPausa ? (
+                      <span className="sv-ot-muted" title={f.pausaMotivo || 'En pausa'}>
+                        ⏸ En pausa{f.pausaHasta ? ` hasta ${f.pausaHasta.split('-').reverse().join('/')}` : ''}
+                      </span>
+                    ) : (
+                      <>
+                        <div className="sv-pc-viene">
+                          {PC_VIENE.map(([id, ic]) => (
+                            <button
+                              key={id} title={id}
+                              className={`sv-pc-viene__btn${(f.vieneEstado || 'sin_confirmar') === id ? ' sv-pc-viene__btn--on' : ''}`}
+                              onClick={() => id === 'no_viene' ? setConfirmBaja(f) : marcarViene(f.subId, id)}
+                            >{ic}</button>
+                          ))}
+                        </div>
+                        {f.vienePor && <div className="sv-ot-muted">{f.vienePor} · {(f.vieneFecha || '').slice(0, 16).replace('T', ' ')}</div>}
+                      </>
+                    )}
                   </td>
                   <td className="sv-pc-acciones">
+                    {f.enPausa ? (
+                      <span className="sv-ot-muted">Sin acciones mientras esté en pausa.</span>
+                    ) : (<>
                     {f.etiqueta === 'duplicado' && (
                       <button className="sv-tests-select" onClick={() => setAccion({
                         tipo: 'fusionar', targetId: f.subId,
@@ -4654,6 +4953,7 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                         tipo: 'dar_de_baja', targetId: f.subId,
                         alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
                       })}>Dar de baja{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
+                    </>)}
                     </>)}
                   </td>
                 </tr>

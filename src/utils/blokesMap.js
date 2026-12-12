@@ -59,7 +59,7 @@ export const BLOKES_MAP = [
       { id: 'entrena-defs',   title: 'Definiciones y elección de tests', desc: 'Qué tests hay y cuáles se usan.' },
     ]},
     { id: 'tareas', title: 'Tareas y setter', children: [
-      { id: 'tareas-crear', title: 'Crear bloke', desc: 'Ficha para subir un bloke nuevo: fotos (con «Quitar foto»), equipador, presas y subzona.' },
+      { id: 'tareas-crear', title: 'Crear/Editar Bloke', desc: 'Ficha para subir un bloke nuevo o editar uno existente (pestaña Editar, con los mismos filtros que Colección): fotos/vídeos (con portada ⭐), equipador, presas y subzona.' },
       { id: 'tareas-organizacion', title: 'Organización', desc: 'Tablero de tareas de los equipadores.', children: [
         { id: 'org-semana', title: 'Semana', desc: 'Tareas por persona y día, «Duplicar a…» varias personas, subzonas; en el móvil «Mis tareas» con barra fija abajo.' },
         { id: 'org-normas', title: 'Normas', desc: 'Catálogo de tareas, equipadores, bloques objetivo por semana, calendario de semanas y rotación de zonas.' },

@@ -247,7 +247,7 @@ export default function InstalarPage() {
         <ul>
           <li>30 de noviembre – 4 de diciembre, en el horario normal del Roco.</li>
           <li>16 bloques numerados.</li>
-          <li>1 h 30 desde tu primer top, en tu clase o, si vas por libre, cuando empieces.</li>
+          <li>2 h desde tu primer top, en tu clase o, si vas por libre, cuando empieces.</li>
           <li>Apuntas tus tops desde el móvil (o te ayudan los profes y Eva en recepción); de buena fe, lo ven tus compañeros.</li>
           <li>Clasificación en directo en la tele.</li>
           <li>Cuenta para la Liga de 3 compes al año, con premios en la fiesta de junio.</li>

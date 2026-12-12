@@ -393,9 +393,9 @@
 
 /* Indicadores */
 .chf-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-.chf-tiles .dash-tile { text-decoration: none; }
-.chf-tiles .dash-tile strong { font-size: 1.6rem; }
-.chf-tiles .dash-tile span { text-transform: none; letter-spacing: 0; font-size: 0.85rem; }
+.chf-tiles .dash-tile { text-decoration: none; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; }
+.chf-tiles .dash-tile strong { font-size: 1.8rem; white-space: nowrap; }
+.chf-tiles .dash-tile span { text-transform: none; letter-spacing: 0; font-size: 0.85rem; line-height: 1.35; }
 
 /* Dinero */
 .chf-dinero { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
@@ -405,6 +405,10 @@
 .chf-dinero em { font-style: normal; font-size: 0.72rem; color: var(--color-text-secondary); }
 .chf-aviso { margin: 10px 0 0; padding: 8px 12px; border-radius: 8px; color: var(--state-good); border: 1px solid currentColor; font-weight: 700; font-size: 0.9rem; }
 .chf-aviso--mal { color: var(--state-bad); background: rgba(185, 28, 28, 0.06); }
+/* 12/12: aviso de propuestas de equipación pendientes, fuera del tablero de cajas (siempre
+   arriba, no se puede arrastrar ni perder entre las demás) — solo margen para separarlo. */
+.chf-aviso-propuestas { margin-bottom: 18px; }
+.chf-aviso-propuestas .chf-aviso { margin-top: 0; }
 
 /* Tareas y profes */
 .chf-mini-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -520,3 +524,195 @@
 /* Pegar la dirección iCal */
 .chf-ical__fila { display: flex; gap: 6px; }
 .chf-ical__fila .dash-input { flex: 1; }
+.chf-ical__cals { margin: 4px 0 10px; }
+.chf-ical__cals li { align-items: center; }
+.chf-ical__tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-text-secondary); font-size: 0.72rem; font-weight: 700; white-space: nowrap; }
+.chf-ical > .dash-input { margin: 4px 0 6px; width: 100%; }
+/* Calendario: la semana arriba y lo demás por meses (25/11) */
+.chf-semana { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 14px; }
+.chf-semana__dia { display: grid; grid-template-columns: 92px 1fr; gap: 10px; align-items: baseline; padding: 5px 8px; border-radius: 8px; }
+.chf-semana__dia .chf-lista { margin: 0; }
+.chf-semana__dia--hoy { background: var(--color-accent-soft); }
+.chf-semana__dia--hoy .chf-gcal__dia { color: var(--color-text-primary); font-weight: 800; }
+.chf-semana__dia--pasado { opacity: 0.5; }
+.chf-semana__nada { color: var(--color-text-secondary); font-size: 0.85rem; }
+.chf-gcal__mes { margin-top: 10px; }
+.chf-gcal__cumple span { font-weight: 700; }
+/* ─── Cherifs › Tareas (25/11) ─── */
+.dash-mini--on { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-text-primary); font-weight: 700; }
+.dash-btn--danger { color: var(--state-bad); border-color: currentColor; }
+.chf-tareas { display: flex; flex-direction: column; gap: 14px; max-width: 1000px; margin: 0 auto; }
+.chf-tareas__cab { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.chf-tareas__tit { margin: 0; font-family: var(--font-heading); font-size: 1.6rem; }
+.chf-tareas__paso { margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; background: var(--color-accent-soft); border: 1px solid var(--color-accent); font-size: 0.9rem; line-height: 1.5; }
+.chf-tareas__paso .dash-btn { margin-top: 8px; }
+.chf-filtros { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.chf-filtros .dash-input { flex: 1 1 150px; width: auto; min-width: 0; }
+.chf-agrupar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 0.85rem; color: var(--color-text-secondary); }
+.chf-tareas__seccion { padding-top: 12px; padding-bottom: 8px; }
+.chf-tareas__gtit { margin: 0 0 6px; font-size: 1rem; display: flex; align-items: baseline; gap: 8px; }
+.chf-tareas__gtit small { color: var(--color-text-secondary); font-weight: 600; }
+.chf-tareas__gtit--mal { color: var(--state-bad); }
+.chf-tareas__lista { list-style: none; margin: 0; padding: 0; }
+.chf-tareas__lista > li { border-top: 1px solid var(--color-border); }
+.chf-tareas__lista > li:first-child { border-top: none; }
+.chf-t { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.chf-t__check { flex: none; width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--color-border); background: transparent; color: var(--state-good); font-weight: 900; cursor: pointer; display: grid; place-items: center; padding: 0; line-height: 1; }
+.chf-t__check:hover { border-color: var(--state-good); }
+.chf-t--hecha .chf-t__check { border-color: var(--state-good); }
+.chf-t--hecha .chf-t__titulo { text-decoration: line-through; color: var(--color-text-secondary); }
+.chf-t__main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.chf-t__titulo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chf-t__meta { flex: none; display: flex; align-items: center; gap: 10px; font-size: 0.8rem; color: var(--color-text-secondary); }
+.chf-t__meta em { font-style: normal; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--color-border); }
+.chf-t__tarde { color: var(--state-bad); }
+.chf-prio { flex: none; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px; }
+.chf-prio--alta { background: var(--state-bad); color: #fff; }
+.chf-prio--media { background: var(--color-accent); color: #1d1d1b; }
+.chf-prio--baja { background: var(--color-border); color: var(--color-text-secondary); }
+.chf-tform { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 14px 32px; }
+.chf-tareas > .dash-card > .chf-tform { padding-left: 0; margin-top: 12px; }
+.chf-tform__fila { display: flex; flex-wrap: wrap; gap: 8px; }
+.chf-tform__fila label { display: flex; flex-direction: column; gap: 3px; font-size: 0.75rem; font-weight: 700; color: var(--color-text-secondary); flex: 1 1 120px; }
+.chf-tform__ancho { flex: 1 1 240px !important; }
+.chf-tform__quien { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 0.75rem; font-weight: 700; color: var(--color-text-secondary); }
+.chf-tform__quien > span { margin-right: 4px; }
+@media (max-width: 640px) {
+  .chf-t { flex-wrap: wrap; }
+  .chf-t__meta { width: 100%; padding-left: 32px; }
+  .chf-tform { padding-left: 0; }
+}
+
+/* ── 25/11 (tarde, Álvaro): Dashboard sobre fondo mostaza y calendario en horizontal ── */
+.chf {
+  --chf-mostaza: #d4a21a;
+  background: var(--chf-mostaza);
+  padding: 22px 24px 28px;
+  border-radius: 20px;
+}
+.chf .dash__date, .chf .dash__claim, .chf-head__hint { color: #2b2100; }
+.chf-head__hint .dash-link { color: #2b2100; text-decoration: underline; }
+.chf .chf-caja .dash-card, .chf .dash-tile { box-shadow: 0 2px 10px rgba(60, 40, 0, 0.12); }
+:root[data-theme="dark"] .chf { --chf-mostaza: #5f4a10; }
+:root[data-theme="dark"] .chf .dash__date,
+:root[data-theme="dark"] .chf .dash__claim,
+:root[data-theme="dark"] .chf-head__hint,
+:root[data-theme="dark"] .chf-head__hint .dash-link { color: #f6e6b4; }
+@media (max-width: 640px) { .chf { padding: 14px 12px 18px; border-radius: 14px; } }
+
+/* Calendario a todo el ancho: los días en columnas, uno al lado de otro */
+.chf-semana { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.chf-semana__dia { display: block; border: 1px solid var(--color-border); padding: 8px 10px; }
+.chf-semana__dia .chf-gcal__dia { display: block; margin-bottom: 4px; }
+.chf-semana__nada { grid-column: 1 / -1; }
+.chf-gcal__mes { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; align-items: start; }
+.chf-gcal__mes > .chf-tablon__lbl { grid-column: 1 / -1; }
+.chf-gcal__mes .chf-gcal { margin: 0; border: 1px solid var(--color-border); border-radius: 8px; padding: 8px 10px; }
+.chf-semana .chf-lista li, .chf-gcal__mes .chf-lista li { flex-wrap: wrap; gap: 2px 8px; font-size: 0.85rem; }
+/* Tareas: selección múltiple (25/11) */
+.chf-agrupar__sel { margin-left: auto; }
+.chf-bloque { position: sticky; bottom: 10px; z-index: 5; order: 99; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--color-surface); border: 2px solid var(--color-accent); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15); }
+.chf-bloque__fila { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chf-bloque__fila .dash-input { width: auto; flex: 0 1 150px; }
+.chf-bloque__grupo { display: inline-flex; gap: 4px; }
+.chf-t__check--sel { border-radius: 50%; }
+.chf-t__check--on { background: var(--color-accent); border-color: var(--color-accent); color: #1d1d1b; }
+.chf-t--sel { background: var(--color-accent-soft); }
+.chf-tareas__gtit .dash-mini { margin-left: auto; }
+
+/* Calendario sintético (25/11 tarde): una fila de tarjetas pequeñas, un evento por línea */
+.chf-cal { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 2px; }
+.chf-cal__dia { border: 1px solid var(--color-border); border-radius: 8px; padding: 6px 8px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.chf-cal__dia--hoy { background: var(--color-accent-soft); border-color: var(--color-accent); }
+.chf-cal__fecha { font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-accent-text); }
+.chf-cal__dia--hoy .chf-cal__fecha { color: var(--color-text-primary); }
+.chf-cal__ev { font-size: 0.8rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chf-cal__ev b { font-weight: 700; margin-right: 2px; }
+.chf-cal__ev--cumple { font-weight: 700; }
+.chf-cal__pie { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+/* 7 días en una sola fila en pantallas anchas; en móvil, los que quepan */
+.chf-cal { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+@media (max-width: 900px) { .chf-cal { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); } }
+/* Tareas › Reuniones de socios (25/11) */
+.chf-vistas { display: inline-flex; align-self: flex-start; gap: 4px; padding: 4px; border-radius: 999px; background: var(--color-surface); border: 1px solid var(--color-border); }
+.chf-vistas__b { border: none; background: none; padding: 7px 16px; border-radius: 999px; font: inherit; font-weight: 700; color: var(--color-text-secondary); cursor: pointer; }
+.chf-vistas__b--on { background: var(--color-accent); color: #1d1d1b; }
+.chf-reus { display: flex; flex-direction: column; gap: 12px; }
+.chf-reus__cab { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.chf-reus__form { padding: 16px; }
+.chf-reu__cab { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chf-reu__tit { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: none; border: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.chf-reu__tit b { font-size: 1.15rem; }
+.chf-reu__tit small { color: var(--color-text-secondary); font-size: 0.8rem; }
+.chf-reu__fecha { font-size: 0.78rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-accent-text); }
+.chf-reu__acc { display: flex; gap: 4px; flex-wrap: wrap; }
+.chf-reu--cerrada { opacity: 0.85; }
+.chf-reu--cerrada .chf-reu__fecha { color: var(--color-text-secondary); }
+.chf-reu__puntos { margin: 12px 0 0; padding: 0 0 0 22px; display: flex; flex-direction: column; }
+.chf-punto { padding: 6px 0; border-top: 1px solid var(--color-border); }
+.chf-punto:first-child { border-top: none; }
+.chf-punto::marker { color: var(--color-text-secondary); font-weight: 700; }
+.chf-punto__fila { display: flex; align-items: center; gap: 10px; }
+.chf-punto__txt { flex: 1; min-width: 0; }
+.chf-punto__meta { display: block; color: var(--color-text-secondary); font-size: 0.78rem; }
+.chf-punto--hecho .chf-punto__txt { color: var(--color-text-secondary); }
+.chf-punto--hecho .chf-t__check { border-color: var(--state-good); }
+.chf-punto__acc { flex: none; display: flex; gap: 3px; }
+.chf-punto__nota { margin: 6px 0 0 32px; width: calc(100% - 32px); }
+.chf-punto__tarea { padding: 8px 0 4px 32px; }
+.chf-reu__add { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.chf-reu__addfila { display: flex; gap: 6px; }
+.chf-reu__addfila .dash-input { flex: 1; }
+@media (max-width: 640px) {
+  .chf-punto__fila { flex-wrap: wrap; }
+  .chf-punto__acc { width: 100%; padding-left: 32px; }
+  .chf-punto__nota, .chf-punto__tarea { margin-left: 0; width: 100%; padding-left: 0; }
+}
+
+/* Calendario: fecha como hoja (mes · día · semana) y separador de meses (25/11 tarde) */
+.chf-cal { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.chf-cal__dia { flex: 1 1 0; min-width: 120px; flex-direction: row; align-items: flex-start; gap: 8px; }
+.chf-cal__hoja { display: flex; flex-direction: column; align-items: center; flex: 0 0 34px; line-height: 1.05; padding-right: 8px; border-right: 1px solid var(--color-border); }
+.chf-cal__mes, .chf-cal__sem { font-size: 0.64rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-accent-text); }
+.chf-cal__num { font-family: var(--font-heading); font-size: 1.35rem; font-weight: 800; color: var(--color-text-primary); }
+.chf-cal__dia--hoy .chf-cal__mes { color: var(--color-text-primary); }
+.chf-cal__evs { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; padding-top: 1px; }
+.chf-cal__sep {
+  flex: 0 0 22px; display: flex; align-items: center; justify-content: center;
+  writing-mode: vertical-rl; transform: rotate(180deg);
+  background: var(--chf-mostaza, #d4a21a); color: #2b2100; border-radius: 6px;
+  font-size: 0.66rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; padding: 6px 0;
+}
+@media (max-width: 900px) { .chf-cal__dia { flex: 1 1 140px; } }
+
+/* ── 25/11 (tarde): ajustes del Dashboard ── */
+/* Frase más pequeña */
+.chf-tablon__frase { font-size: 1.2rem; line-height: 1.35; }
+@media (max-width: 900px) { .chf-tablon__frase { font-size: 1.05rem; } }
+
+/* Los 5 indicadores en una sola fila (en móvil, los que quepan) */
+.chf-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1000px) { .chf-tiles { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); } }
+
+/* «Ahora en el Roco»: bombilla encendida si hay alguien, apagada si no */
+.chf-roco__bombilla { font-size: 1.3rem; margin-right: 6px; filter: grayscale(1) brightness(0.8); opacity: 0.45; transition: filter 0.3s, opacity 0.3s; }
+.chf-roco--on { background: radial-gradient(circle at 22% 30%, #fff3b0 0%, #ffe680 35%, var(--color-surface) 80%); box-shadow: 0 0 0 1px #f5d046, 0 0 22px rgba(255, 210, 60, 0.75); }
+.chf-roco--on .chf-roco__bombilla { filter: drop-shadow(0 0 6px rgba(255, 200, 0, 0.95)); opacity: 1; }
+:root[data-theme="dark"] .chf-roco--on { background: radial-gradient(circle at 22% 30%, #6b5a1a 0%, #4a3f14 40%, var(--color-surface) 85%); }
+
+/* Calendario: días pulsables y ventana con el día en grande */
+.chf-cal__dia { cursor: pointer; transition: box-shadow 0.15s, transform 0.15s; }
+.chf-cal__dia:hover, .chf-cal__dia:focus-visible { box-shadow: 0 0 0 2px var(--color-accent); outline: none; }
+.chf-modal { position: fixed; inset: 0; z-index: 1000; background: rgba(20, 16, 4, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.chf-modal__caja { background: var(--color-surface); color: var(--color-text-primary); border-radius: 16px; width: min(560px, 100%); max-height: 85vh; overflow: auto; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3); border-top: 6px solid var(--chf-mostaza, #d4a21a); }
+.chf-modal__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.chf-modal__head h3 { margin: 0; font-family: var(--font-heading); font-size: 1.3rem; text-transform: capitalize; }
+.chf-modal__lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.chf-modal__lista li { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--color-border); }
+.chf-modal__lista li:last-child { border-bottom: none; padding-bottom: 0; }
+.chf-modal__hora { font-weight: 800; color: var(--color-accent-text); font-size: 0.9rem; }
+.chf-modal__ev { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.chf-modal__ev strong { font-size: 1.02rem; }
+.chf-modal__lugar, .chf-modal__desc { font-size: 0.88rem; color: var(--color-text-secondary); margin: 0; overflow-wrap: anywhere; }
+.chf-modal__ev a { color: var(--color-text-primary); text-decoration: underline; }
+.chf-modal__url { font-size: 0.88rem; }

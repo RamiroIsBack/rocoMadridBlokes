@@ -42,10 +42,28 @@
 }
 
 .arm-paso { display: flex; flex-direction: column; gap: 14px; align-items: stretch; }
+
+/* Valorar con estrella desde la ficha del bloque de compe (29/11) — mismo tono que el resto
+   de botones de "Apuntar", el emoji se apaga como en la tarjeta normal hasta que se vota. */
+.arm-star {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: none; border: 1.5px solid var(--color-border); color: var(--color-text-primary);
+  padding: 10px 14px; font-size: 0.92rem; font-weight: 600; cursor: pointer; align-self: center;
+}
+.arm-star:disabled { cursor: default; }
+.arm-star--activo { border-color: #d4a017; color: #a3790a; }
+.arm-star__emoji { font-size: 1.1rem; }
+.arm-star__emoji--inactive { filter: grayscale(1); opacity: 0.6; }
+.arm-star__count {
+  background: var(--color-border); color: var(--color-text-secondary);
+  border-radius: 999px; padding: 1px 7px; font-size: 0.78rem; font-weight: 700;
+}
 .arm-pregunta { margin: 0; font-size: 1rem; color: var(--color-text-primary); text-align: center; }
 .arm-ya-apuntado { margin: 0; font-size: 0.88rem; color: var(--color-text-secondary); text-align: center; }
 
-.arm-botones-grandes { display: flex; flex-direction: column; gap: 10px; }
+/* 30/11 20:25 (Ramiro, punto 3, tras el bug del bloque 17): más separación entre Top y Bonus —
+   antes 10px, demasiado juntos en una tablet para no confundirlos con prisa. */
+.arm-botones-grandes { display: flex; flex-direction: column; gap: 28px; }
 .arm-btn-grande {
   background: #2a2015;
   color: #fdf7e6;

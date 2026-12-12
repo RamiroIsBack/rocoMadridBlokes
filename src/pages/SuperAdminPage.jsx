@@ -14,9 +14,11 @@ import PresupuestosSection from '../components/PresupuestosSection'
 import BudgetSection from '../components/BudgetSection'
 import ProjectsSection from '../components/ProjectsSection'
 import BlokesMapSection from '../components/BlokesMapSection'
+import BlokesEspacioSection from '../components/BlokesEspacioSection'
 import CompePuntosTablaSection from '../components/CompePuntosTablaSection'
 import PlaygroundPage from './PlaygroundPage'
 import CherifsDashboard from './CherifsPage'
+import CherifsTareas from './CherifsTareas'
 import { getEventsAccess, saveEventsAccess } from '../hooks/useEvents'
 import { getDiarioAccess, saveDiarioAccess } from '../hooks/useDiario'
 import './SuperAdminPage.css'
@@ -1185,6 +1187,18 @@ function PLTab() {
                 {Math.abs(c.diferencia ?? 0) > 50 ? ` · diferencia ${fmtPLVal(c.diferencia)} sin explicar` : ' · cuadra ✓'}
               </>
             )}
+            {c.excluidosNoRocodromo?.length > 0 && (
+              <details style={{ marginTop: 2 }}>
+                <summary className="sa-link" style={{ cursor: 'pointer', display: 'inline' }}>
+                  {c.excluidosNoRocodromo.length} movimiento{c.excluidosNoRocodromo.length === 1 ? '' : 's'} marcado{c.excluidosNoRocodromo.length === 1 ? '' : 's'} "excluido"/"transferencia entre cuentas" (ya cuentan en el resultado, igual que en la línea)
+                </summary>
+                <ul style={{ margin: '4px 0', paddingLeft: 18, fontSize: '0.85em' }}>
+                  {c.excluidosNoRocodromo.map((it, i) => (
+                    <li key={i}>{it.fecha} · {it.concepto} · {fmtPLVal(it.importe)}{it.n > 1 ? ` ×${it.n}` : ''}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </p>
         )
       ))}
@@ -1375,6 +1389,7 @@ function PLAccordion({ live2026, lastMonth }) {
 // (antes /playground) como una pestaña más.
 const SA_GROUPS = [
   { key: 'dashboard', label: 'Dashboard' },
+  { key: 'tareas', label: 'Tareas' },   // 25/11: las tareas que venían de Notion
   { key: 'tesoreria', label: 'Tesorería', tabs: [
     { key: 'ingresos',          label: 'Ingresos' },
     { key: 'clases',            label: 'Clases' },
@@ -1390,6 +1405,9 @@ const SA_GROUPS = [
   ] },
   { key: 'acceso', label: 'Acceso' },
   { key: 'mapa',   label: 'Mapa de Blokes' },
+  // 6/12 (Ramiro, "Vídeos y espacio en servidor"): toda la página de Cherifs ya exige
+  // role === 'socio' (más abajo), así que "botón para socios" ya está cumplido sin nada más.
+  { key: 'espacio', label: 'Espacio (Blokes)' },
   { key: 'horarios', label: 'Horarios Profes' },
 ]
 const SA_ALL_TABS = SA_GROUPS.flatMap(g => g.tabs ? g.tabs.map(t => t.key) : [g.key])
@@ -1466,7 +1484,9 @@ export default function SuperAdminPage() {
       {saTab === 'proyectos' && <ProjectsSection />}
       {saTab === 'compe-puntos' && <CompePuntosTablaSection />}
       {saTab === 'mapa'      && <BlokesMapSection />}
+      {saTab === 'espacio'   && <BlokesEspacioSection />}
       {saTab === 'dashboard' && <CherifsDashboard />}
+      {saTab === 'tareas'    && <CherifsTareas />}
       {saTab === 'horarios'  && <PlaygroundPage />}
     </div>
   )

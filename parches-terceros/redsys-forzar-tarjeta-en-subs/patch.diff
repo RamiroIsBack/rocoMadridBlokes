@@ -1,0 +1,68 @@
+--- Patrón a buscar y sustituir en classes/class-wc-gateway-redsys.php ---
+--- (woocommerce-gateway-redsys v32.0.0, José Conti) ---
+--- Confirmado contra media_para_code/redsys_ipn_y_firma_extracto.php.txt (líneas 57-67, 88-90) ---
+--- y media_para_code/redsys_plugin_v32_extracto.php.txt (líneas 2013-2023, 2342-2344) ---
+
+Los 3 sitios reales (get_redsys_args_add_method ~2596 NO tiene nada que parchear, solo
+hace un WCRed()->log() con el valor ya calculado):
+
+=== SITIO 1 — get_redsys_args(), rama "elseif ('TD' === $this->redsysdirectdeb)" ===
+
+ANTES:
+		} elseif ( 'TD' === $this->redsysdirectdeb ) {
+			if ( 'T' === $this->check_payment_method() ) {
+				$mi_obj->set_parameter( 'DS_MERCHANT_PAYMETHODS', 'T' );
+			}
+			$mi_obj->set_parameter( 'Ds_Merchant_EMV3DS', $psd2 );
+
+DESPUÉS (solo cambia la línea interior del if):
+		} elseif ( 'TD' === $this->redsysdirectdeb ) {
+			if ( 'T' === $this->check_payment_method() ) {
+				// PARCHE BLOKES 27/11 — ver parches-terceros/redsys-forzar-tarjeta-en-subs/
+				$mi_obj->set_parameter( 'DS_MERCHANT_PAYMETHODS', ( function_exists( 'wcs_order_contains_subscription' ) && wcs_order_contains_subscription( $order_id, array( 'parent', 'renewal' ) ) ) ? 'C' : 'T' );
+			}
+			$mi_obj->set_parameter( 'Ds_Merchant_EMV3DS', $psd2 );
+
+=== SITIO 2 — get_redsys_args(), rama "else" (la que se usa normalmente, sin domiciliación) ===
+
+ANTES:
+		} else {
+			if ( 'T' === $this->check_payment_method() ) {
+				$mi_obj->set_parameter( 'DS_MERCHANT_PAYMETHODS', 'T' );
+			}
+			$mi_obj->set_parameter( 'Ds_Merchant_EMV3DS', $psd2 );
+		}
+
+DESPUÉS:
+		} else {
+			if ( 'T' === $this->check_payment_method() ) {
+				// PARCHE BLOKES 27/11 — ver parches-terceros/redsys-forzar-tarjeta-en-subs/
+				$mi_obj->set_parameter( 'DS_MERCHANT_PAYMETHODS', ( function_exists( 'wcs_order_contains_subscription' ) && wcs_order_contains_subscription( $order_id, array( 'parent', 'renewal' ) ) ) ? 'C' : 'T' );
+			}
+			$mi_obj->set_parameter( 'Ds_Merchant_EMV3DS', $psd2 );
+		}
+
+=== SITIO 3 — get_redsys_args_p() (PSD2/suscripciones — el que importa de verdad para Bizum en subs) ===
+
+ANTES:
+		$mi_obj->set_parameter( 'DS_MERCHANT_MERCHANTNAME', $redsys_data_send['merchant_name'] );
+		if ( 'T' === $redsys->check_payment_method() ) {
+			$mi_obj->set_parameter( 'DS_MERCHANT_PAYMETHODS', 'T' );
+		}
+		$order_id = WCRed()->clean_order_number( $redsys_data_send['transaction_id2'] );
+
+DESPUÉS (OJO: usar el $order_id que ya existe desde la línea 2090 — $order_id = $order->get_id() —
+NO el que se reasigna justo después en la línea siguiente, que es otra cosa; en esta rama
+$redsys es el objeto gateway, no $this):
+		$mi_obj->set_parameter( 'DS_MERCHANT_MERCHANTNAME', $redsys_data_send['merchant_name'] );
+		if ( 'T' === $redsys->check_payment_method() ) {
+			// PARCHE BLOKES 27/11 — ver parches-terceros/redsys-forzar-tarjeta-en-subs/
+			$mi_obj->set_parameter( 'DS_MERCHANT_PAYMETHODS', ( function_exists( 'wcs_order_contains_subscription' ) && wcs_order_contains_subscription( $order_id, array( 'parent', 'renewal' ) ) ) ? 'C' : 'T' );
+		}
+		$order_id = WCRed()->clean_order_number( $redsys_data_send['transaction_id2'] );
+
+NOTA: en SITIO 3 la línea "$order_id = WCRed()->clean_order_number(...)" que viene justo
+DESPUÉS reasigna $order_id a otra cosa (un número de pedido "limpio" para otros usos más
+abajo en la función) — por eso es importante parchear ANTES de esa reasignación, usando el
+$order_id "bueno" (el id real del pedido, puesto en la línea 2090: $order_id = $order->get_id();),
+tal y como queda arriba.

@@ -1,0 +1,39 @@
+.be {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 20px 20px 24px;
+  color: var(--color-text-primary);
+  max-width: 760px;
+}
+.be__title { font-size: 1.3rem; margin: 0 0 6px; }
+.be__hint { font-size: 0.88rem; color: var(--color-text-secondary); margin: 0 0 18px; }
+.be__block { margin-bottom: 22px; }
+.be__block-title { font-size: 1rem; margin: 0 0 10px; }
+.be__muted { color: var(--color-text-secondary); font-size: 0.9rem; }
+.be__error { color: #ef4444; font-size: 0.9rem; }
+
+.be__stats { display: flex; flex-wrap: wrap; gap: 10px; }
+.be__stat {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 10px 14px; border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+  border: 1px solid var(--color-border);
+  min-width: 120px;
+}
+.be__stat strong { font-size: 1.1rem; }
+.be__stat span { font-size: 0.78rem; color: var(--color-text-secondary); }
+
+.be__btn {
+  padding: 8px 16px; border-radius: 8px; border: none; background: #2a2015; color: #f5c842;
+  font-weight: 600; font-size: 0.9rem; cursor: pointer;
+}
+.be__btn:disabled { opacity: 0.6; cursor: default; }
+.be__btn--peligro { background: #7f1d1d; color: #fff; }
+.be__btn--secundario { background: var(--color-surface); color: var(--color-text-primary); border: 1px solid var(--color-border); }
+
+.be__simulacion, .be__resultado {
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+  border: 1px solid var(--color-border); border-radius: 8px; padding: 12px 14px;
+}
+.be__acciones { display: flex; gap: 8px; margin-top: 10px; }

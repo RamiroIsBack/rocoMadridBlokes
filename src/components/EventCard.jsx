@@ -6,6 +6,11 @@ import './EventCard.css'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
+// 6/12: los globos "🏴 primero en hacer top" se quedaban abiertos a la vez en varias tarjetas
+// (cada EventCard tenía su propio estado, sin enterarse de los demás). Un solo "cerrador"
+// compartido fuera de React: al abrir uno nuevo, cierra el anterior si no es el mismo.
+let faPopoverAbiertoCerrar = null
+
 const COLOR_MAP = {
   green: { name: 'Verde', class: 'event-card__color--green' },
   blue: { name: 'Azul', class: 'event-card__color--blue' },
@@ -74,6 +79,40 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
   const [showFaInfo, setShowFaInfo] = useState(false)
   const [faPopoverPos, setFaPopoverPos] = useState(null)
   const faBadgeRef = useRef(null)
+  const faAutoCierreRef = useRef(null)
+
+  // Llamar al cerrador guardado de un globo que ya se cerró por su cuenta es un no-op
+  // inofensivo (setShowFaInfo(false) sobre un estado que ya es false) — no hace falta
+  // comparar identidades de función para saber si "es el mío", solo cerrar lo que hubiera
+  // antes de abrir uno nuevo.
+  const cerrarFaPopover = () => {
+    clearTimeout(faAutoCierreRef.current)
+    setShowFaInfo(false)
+  }
+  // Toque/clic (móvil y ordenador): cierra cualquier otro globo abierto en la página (nunca
+  // más de uno a la vez) y se cierra solo a los 3 s si nadie lo cierra antes.
+  const abrirFaPopoverPorToque = () => {
+    if (faPopoverAbiertoCerrar) faPopoverAbiertoCerrar()
+    faPopoverAbiertoCerrar = cerrarFaPopover
+    setShowFaInfo(true)
+    clearTimeout(faAutoCierreRef.current)
+    faAutoCierreRef.current = setTimeout(cerrarFaPopover, 3000)
+  }
+  // Ratón (ordenador): solo mientras el puntero está encima, sin temporizador — igual que antes.
+  const abrirFaPopoverPorRaton = () => {
+    if (faPopoverAbiertoCerrar) faPopoverAbiertoCerrar()
+    faPopoverAbiertoCerrar = cerrarFaPopover
+    setShowFaInfo(true)
+  }
+  const cerrarFaPopoverPorRaton = () => {
+    clearTimeout(faAutoCierreRef.current)
+    setShowFaInfo(false)
+  }
+
+  // 6/12 (Ramiro): preview de vídeo al pasar el ratón por CUALQUIER parte de la tarjeta, no
+  // solo por encima de la imagen — el hover vive aquí (la tarjeta entera) y baja como prop
+  // hasta CardVideo dentro de ImageGallery.jsx.
+  const [cardHover, setCardHover] = useState(false)
 
   const loadCompleters = () => {
     if (fetchedRef.current || loadingCompleters) return
@@ -109,24 +148,35 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
     setPopoverPos({ top, left })
   }, [showCompleters])
 
+  // 6/12 (Ramiro, captura real): siempre POR ENCIMA de la bandera (nunca por debajo) — "por
+  // debajo" era lo que hacía que, con la bandera cerca del borde de la tarjeta, el globo
+  // pintara sobre la tarjeta de abajo. Ancla el borde derecho (no un ancho fijo en px, ya
+  // que el texto ahora es una sola línea de ancho variable) y clampa para no salirse por
+  // la izquierda de la pantalla.
   useLayoutEffect(() => {
     if (!showFaInfo || !faBadgeRef.current) return
-    const POPOVER_WIDTH = 190
-    const POPOVER_EST_HEIGHT = 50
+    const POPOVER_EST_HEIGHT = 30
     const rect = faBadgeRef.current.getBoundingClientRect()
-    const left = Math.min(
-      Math.max(rect.right - POPOVER_WIDTH, 8),
-      window.innerWidth - POPOVER_WIDTH - 8
-    )
-    const fitsBelow = rect.bottom + 6 + POPOVER_EST_HEIGHT <= window.innerHeight
-    const top = fitsBelow ? rect.bottom + 6 : Math.max(rect.top - 6 - POPOVER_EST_HEIGHT, 8)
-    setFaPopoverPos({ top, left })
+    const top = Math.max(rect.top - 6 - POPOVER_EST_HEIGHT, 8)
+    const right = Math.max(window.innerWidth - rect.right, 8)
+    setFaPopoverPos({ top, right })
+  }, [showFaInfo])
+
+  // Al hacer scroll, la posición (calculada una vez al abrir, con getBoundingClientRect) deja
+  // de corresponder a dónde está ahora la bandera — mejor cerrarlo que dejarlo "flotando" sobre
+  // otra tarjeta. capture:true para enterarse también si quien scrollea es un contenedor
+  // interno, no solo la ventana.
+  useLayoutEffect(() => {
+    if (!showFaInfo) return
+    const cerrar = () => cerrarFaPopover()
+    window.addEventListener('scroll', cerrar, { passive: true, capture: true })
+    return () => window.removeEventListener('scroll', cerrar, { capture: true })
   }, [showFaInfo])
 
   // On touch devices there is no mouseleave, so close on any tap elsewhere.
   useLayoutEffect(() => {
     if (!showFaInfo) return
-    const closeIfOutside = () => setShowFaInfo(false)
+    const closeIfOutside = () => cerrarFaPopover()
     document.addEventListener('click', closeIfOutside)
     return () => document.removeEventListener('click', closeIfOutside)
   }, [showFaInfo])
@@ -149,8 +199,8 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
   const starActive = myRating === 'star_1' || myRating === 'star_2' || myRating === 'star_3' || myRating === 'skull'
 
   return (
-    <article className="event-card">
-      <ImageGallery images={images} title={title} />
+    <article className="event-card" onMouseEnter={() => setCardHover(true)} onMouseLeave={() => setCardHover(false)}>
+      <ImageGallery images={images} title={title} cardHover={cardHover} />
       <div className="event-card__done-anchor">
         <div className="event-card__rating-wrap">
           {RATING_ICONS.map(icon => {
@@ -262,18 +312,18 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
           ref={faBadgeRef}
           className={`event-card__fa-badge${isMyFirstAscent ? ' event-card__fa-badge--mine' : ''}`}
           title="Primer TOP del gym"
-          onPointerEnter={e => { if (e.pointerType === 'mouse') setShowFaInfo(true) }}
-          onPointerLeave={e => { if (e.pointerType === 'mouse') setShowFaInfo(false) }}
-          onClick={e => { e.stopPropagation(); setShowFaInfo(true) }}
+          onPointerEnter={e => { if (e.pointerType === 'mouse') abrirFaPopoverPorRaton() }}
+          onPointerLeave={e => { if (e.pointerType === 'mouse') cerrarFaPopoverPorRaton() }}
+          onClick={e => { e.stopPropagation(); abrirFaPopoverPorToque() }}
         >
           🏴
           {showFaInfo && faPopoverPos && createPortal(
             <div
               className="event-card__fa-popover"
-              style={{ top: faPopoverPos.top, left: faPopoverPos.left }}
+              style={{ top: faPopoverPos.top, right: faPopoverPos.right }}
               onClick={e => e.stopPropagation()}
             >
-              🏴 {firstAscent.name} — ¡primero en hacer top!
+              🏴 {firstAscent.name} · primero en hacer top
             </div>,
             document.body
           )}

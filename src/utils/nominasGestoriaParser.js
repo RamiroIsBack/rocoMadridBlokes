@@ -61,7 +61,23 @@ function parseNomina(texto) {
     amount: parseAmount(liquido[1]),
     cost: coste ? parseAmount(coste[1]) : null,
     month: periodo && mes >= 0 ? `${periodo[2]}-${String(mes + 1).padStart(2, '0')}` : null,
+    avisos: avisosNomina(texto),
   }
+}
+
+// 25/11 (Álvaro): señales de que la nómina NO es la de un mes normal, para no usarla como base:
+// menos de 30 días de salario (huelga, baja…), incidencias en Observaciones y pagos puntuales
+// (conceptos de 1 unidad, como las horas extra en «Plus Productividad»).
+function avisosNomina(texto) {
+  const avisos = []
+  const dias = texto.match(/SALARIO BASE\s+(\d{1,2},\d{2})\s/i)
+  if (dias && parseAmount(dias[1]) < 30) avisos.push(`${dias[1]} días de salario en lugar de 30`)
+  const incid = texto.match(/\b(HUELGA|ENF\.?\s*COM[UÚ]N|ACC\.?\s*(?:DE\s+)?TRABAJO|BAJA|PERMISO|AUSENCIA)\b[^\n]*/gi) || []
+  incid.forEach(t => avisos.push(t.trim()))
+  const puntual = new RegExp(`^(PLUS [A-ZÁÉÍÓÚÑ ]+?|INCENTIVOS|HORAS? EXTRA[A-ZÁÉÍÓÚÑ ]*)\\s+1,00\\s+[\\d.,]+\\s+${AMOUNT}`, 'gim')
+  let m
+  while ((m = puntual.exec(texto))) avisos.push(`pago puntual: ${m[1].trim()} ${m[2]} €`)
+  return [...new Set(avisos)]
 }
 
 export async function parseNominasGestoriaPdf(file) {
@@ -84,16 +100,24 @@ export async function parseNominasGestoriaPdf(file) {
 // Emparejar cada línea con una persona de Nóminas: por el nombre completo de la ficha o por
 // el nombre corto. Si un nombre corto encaja en varias líneas (p. ej. un segundo nombre), se
 // resuelve por eliminación: primero las que solo tienen un candidato.
-export function emparejarGestoria(lineas, people, personal) {
+// 29/11: con dos «Álvaro» (profesor y socio) o un nombre corto que aparece en otra línea, se quedaba
+// en «¿Quién es?». Ahora gana quien encaja por el nombre completo de su ficha y, entre los que
+// quedan, quien cobra por nómina y está activo (preferir(p) = true), que es quien sale en el PDF.
+export function emparejarGestoria(lineas, people, personal, preferir = () => true) {
   const words = s => norm(s).split(/[^A-Z0-9]+/).filter(w => w.length > 1)
   const cands = lineas.map(l => {
     const ws = new Set(words(l.name))
-    return people.filter(p => {
+    const encaja = people.map(p => {
       const full = words(personal[p.id]?.full_name || '')
-      if (full.length && full.every(w => ws.has(w))) return true
+      if (full.length && full.every(w => ws.has(w))) return { p, nivel: 2 }
       const short = words(p.name)
-      return short.length > 0 && short.every(w => ws.has(w))
-    }).map(p => p.id)
+      return short.length > 0 && short.every(w => ws.has(w)) ? { p, nivel: 1 } : null
+    }).filter(Boolean)
+    const max = Math.max(0, ...encaja.map(x => x.nivel))
+    let lista = encaja.filter(x => x.nivel === max).map(x => x.p)
+    const pref = lista.filter(p => p.active !== false && preferir(p))
+    if (pref.length) lista = pref
+    return lista.map(p => p.id)
   })
   const asignado = lineas.map(() => null)
   const usados = new Set()

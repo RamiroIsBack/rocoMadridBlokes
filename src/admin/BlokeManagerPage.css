@@ -1,0 +1,321 @@
+.bloke-manager {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 20px;
+}
+
+.bloke-manager__tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.bloke-manager__tab {
+    padding: 10px 18px;
+    border: none;
+    background: none;
+    color: var(--color-text-secondary);
+    font-weight: 700;
+    font-size: 1rem;
+    cursor: pointer;
+    border-bottom: 3px solid transparent;
+}
+
+.bloke-manager__tab--activo {
+    color: var(--color-text-primary);
+    border-bottom-color: #667eea;
+}
+
+.bloke-manager__recien-creado {
+    margin-top: 16px;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--state-ok) 16%, transparent);
+    color: var(--state-ok);
+}
+
+.bloke-manager__abrir-editar {
+    border: none;
+    background: none;
+    color: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 0;
+}
+
+.bloke-manager__editar {
+    display: grid;
+    grid-template-columns: minmax(240px, 320px) 1fr;
+    gap: 24px;
+}
+
+@media (max-width: 760px) {
+    .bloke-manager__editar {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* 6/12 punto 2: la X de cerrar solo existe de verdad en móvil/tablet vertical — en escritorio
+   el envoltorio del diálogo es transparente (misma disposición de siempre, al lado del listado). */
+.bloke-manager__editor-close {
+    display: none;
+}
+
+/* Mismo corte que el resto de la app para "móvil y tablet" vs escritorio (ver App.css,
+   DashboardPage.css: @media max-width: 999px) — un tablet en vertical cae aquí, uno en
+   horizontal (>= 1000px de ancho) se queda con la disposición de escritorio. */
+@media (max-width: 999px) {
+    .bloke-manager__editor-dialog {
+        position: fixed;
+        inset: 0;
+        z-index: 1200;
+        background: var(--color-bg);
+        overflow-y: auto;
+        padding-top: 44px;
+    }
+
+    .bloke-manager__editor-close {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: fixed;
+        top: 8px;
+        right: 12px;
+        z-index: 1210;
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        border: none;
+        background: var(--color-surface);
+        color: var(--color-text-primary);
+        font-size: 1.4rem;
+        line-height: 1;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+
+    .bloke-manager__editor-dialog .bloke-form {
+        max-width: 100%;
+        margin: 0;
+        border-radius: 0;
+        box-shadow: none;
+        padding-bottom: 100px;
+    }
+
+    /* Guardar/Deshacer/Borrar fijos abajo, en vez de tener que bajar hasta el final del
+       formulario — Guardar ocupa toda la fila, Deshacer y Borrar se reparten la de abajo. */
+    .bloke-manager__editor-dialog .bloke-form__actions {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        margin: 0;
+        padding: 10px 16px;
+        background: var(--color-surface);
+        border-top: 1px solid var(--color-border);
+        box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.15);
+        z-index: 1205;
+        flex-wrap: wrap;
+    }
+
+    .bloke-manager__editor-dialog .bloke-form__submit {
+        flex: 1 1 100%;
+        order: 1;
+    }
+
+    .bloke-manager__editor-dialog .bloke-form__reset {
+        flex: 1;
+        order: 2;
+    }
+
+    .bloke-manager__editor-dialog .bloke-form__delete {
+        flex: 1;
+        order: 3;
+    }
+}
+
+/* Modal de confirmar retirada — mismo patrón visual que stats-modal (StatsPage.css), con
+   nombre propio para no acoplar los dos ficheros. */
+.bloke-manager__modal-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1300;
+}
+
+.bloke-manager__modal {
+    background: var(--color-surface);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: 400px;
+    width: 90%;
+    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+}
+
+.bloke-manager__modal h3 {
+    margin: 0 0 16px;
+    color: var(--color-text-primary);
+    font-size: 1.25rem;
+}
+
+.bloke-manager__modal p {
+    margin: 0 0 12px;
+    color: var(--color-text-secondary);
+}
+
+.bloke-manager__modal-warning {
+    color: var(--state-bad);
+    font-size: 0.875rem;
+    background-color: color-mix(in srgb, var(--state-bad) 16%, transparent);
+    padding: 8px 12px;
+    border-radius: 6px;
+    margin-bottom: 16px;
+}
+
+.bloke-manager__modal-actions {
+    display: flex;
+    gap: 12px;
+    justify-content: flex-end;
+    margin-top: 20px;
+}
+
+.bloke-manager__modal-cancel {
+    padding: 8px 16px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    color: var(--color-text-secondary);
+}
+
+.bloke-manager__modal-confirm {
+    padding: 8px 16px;
+    border: none;
+    background: #dc2626;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.875rem;
+    color: white;
+    font-weight: 500;
+}
+
+.bloke-manager__modal-confirm:disabled,
+.bloke-manager__modal-cancel:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.bloke-manager__picker {
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    padding: 14px;
+    max-height: 80vh;
+    overflow-y: auto;
+}
+
+.bloke-manager__filtros {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.bloke-manager__filtros label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+}
+
+.bloke-manager__filtros select {
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+}
+
+.bloke-manager__reset {
+    align-self: flex-start;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    cursor: pointer;
+    font-size: 0.8rem;
+}
+
+.bloke-manager__hint {
+    color: var(--color-text-secondary);
+    font-size: 0.9rem;
+}
+
+.bloke-manager__lista {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.bloke-manager__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: none;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    text-align: left;
+}
+
+.bloke-manager__item:hover {
+    background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+}
+
+.bloke-manager__item--activo {
+    border-color: #667eea;
+    background: color-mix(in srgb, #667eea 14%, transparent);
+}
+
+.bloke-manager__item-thumb {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+    background: var(--color-bg);
+}
+
+.bloke-manager__item-thumb img,
+.bloke-manager__item-thumb video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.bloke-manager__item-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bloke-manager__item-sala {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary);
+}

@@ -55,6 +55,11 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
   const [createApellidos, setCreateApellidos] = useState('')
   const [createEsNino, setCreateEsNino] = useState(false)
   const [createDupes, setCreateDupes] = useState(null)
+  // 02/12 URGENTE (caso "JorgePri" × 5 en 45 min cuando ya existía Jorge Prieto, alias
+  // jorgePri): createDupes de arriba solo mira suscripciones de clase/alumnos provisionales
+  // (re-buscar no encontraba a alguien sin clase); esto es la base completa de usuarios y
+  // alias — un click apunta directo sobre esa persona, sin crear nada nuevo.
+  const [createDupesDirectas, setCreateDupesDirectas] = useState(null)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState(null)
 
@@ -104,6 +109,7 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
     setCreateApellidos('')
     setCreateEsNino(puedeCrearReal && claseEnCursoEsNinos(sugeridos))
     setCreateDupes(null)
+    setCreateDupesDirectas(null)
     setCreateError(null)
     setShowCreate(true)
   }
@@ -115,7 +121,7 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
       const esNino = puedeCrearReal && createEsNino
       const body = esNino
         ? { nombre: createName.trim(), apellidos: createApellidos.trim(), esNino: true, ...(competitionId ? { competitionId } : {}), force }
-        : { nombre: [createName.trim(), createApellidos.trim()].filter(Boolean).join(' '), force }
+        : { nombre: [createName.trim(), createApellidos.trim()].filter(Boolean).join(' '), ...(competitionId ? { competitionId } : {}), force }
       const res = await fetch(`${CLUB_URL}/wp-json/progreso/v1/alumnos/manual`, {
         method: 'POST',
         credentials: 'include',
@@ -124,7 +130,11 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
       })
       const json = await res.json()
       if (!res.ok) {
-        if (json.code === 'duplicate_candidates') { setCreateDupes(json.data?.candidates || []); return }
+        if (json.code === 'duplicate_candidates') {
+          setCreateDupes(json.data?.candidates || [])
+          setCreateDupesDirectas(json.data?.candidatesDirectas || [])
+          return
+        }
         throw new Error(json.message || 'Error al crear')
       }
       if (esNino) onPick({ kind: 'user', user_id: json.user_id, name: json.name })
@@ -134,6 +144,11 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
     } finally {
       setCreating(false)
     }
+  }
+
+  const pickDupeDirecta = c => {
+    if (c.tipo === 'rapido') onPick({ kind: 'rapido', participante_rapido_id: c.id, name: c.nombre })
+    else onPick({ kind: 'user', user_id: c.id, name: c.nombre })
   }
 
   return (
@@ -187,7 +202,7 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
               type="text"
               autoFocus
               value={createName}
-              onChange={e => { setCreateName(e.target.value); setCreateDupes(null) }}
+              onChange={e => { setCreateName(e.target.value); setCreateDupes(null); setCreateDupesDirectas(null) }}
               placeholder={puedeCrearReal ? 'Nombre' : 'Tu nombre'}
               className="idpicker__input"
             />
@@ -196,7 +211,7 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
                 <input
                   type="text"
                   value={createApellidos}
-                  onChange={e => { setCreateApellidos(e.target.value); setCreateDupes(null) }}
+                  onChange={e => { setCreateApellidos(e.target.value); setCreateDupes(null); setCreateDupesDirectas(null) }}
                   placeholder="Apellidos"
                   className="idpicker__input"
                 />
@@ -221,11 +236,24 @@ export default function IdentityPicker({ title = '¿Quién eres?', allowCreate =
                 ))}
               </div>
             )}
+            {/* 02/12 URGENTE (caso "JorgePri" × 5 en 45 min cuando ya existía Jorge Prieto):
+                esto cubre a quien no tiene clase/suscripción (lo de arriba no lo encontraba) —
+                un click apunta directo sobre esa persona, sin crear nada nuevo ni re-buscar. */}
+            {createDupesDirectas && createDupesDirectas.length > 0 && (
+              <div className="idpicker__dupes">
+                <p className="idpicker__hint">Ya hay alguien con un nombre parecido. ¿Es esta persona?</p>
+                {createDupesDirectas.map((c, i) => (
+                  <button key={i} className="idpicker__row" onClick={() => pickDupeDirecta(c)}>
+                    <span className="idpicker__row-name">{c.nombre}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             {createError && <p className="idpicker__error">{createError}</p>}
             <div className="idpicker__actions">
               <button className="idpicker__btn idpicker__btn--ghost" onClick={() => setShowCreate(false)} disabled={creating}>Volver</button>
-              <button className="idpicker__btn" onClick={() => submitCreate(!!createDupes)} disabled={creating}>
-                {creating ? 'Creando...' : createDupes ? 'No soy ninguno, soy nuevo' : 'Soy nuevo'}
+              <button className="idpicker__btn" onClick={() => submitCreate(!!createDupes || !!createDupesDirectas)} disabled={creating}>
+                {creating ? 'Creando...' : (createDupes || createDupesDirectas) ? 'No soy ninguno, soy nuevo' : 'Soy nuevo'}
               </button>
             </div>
           </>

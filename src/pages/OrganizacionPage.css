@@ -198,6 +198,25 @@
   padding: 8px; border: 1.5px solid var(--color-border); background: var(--color-surface);
   color: var(--color-text-primary); font-size: 0.9rem;
 }
+/* 11/12: buscador de tipo de tarea (TaskTypePicker) — mismo look que .org__add-row select. */
+.org__type-picker { position: relative; }
+.org__type-picker-input {
+  width: 100%; box-sizing: border-box; padding: 8px; border: 1.5px solid var(--color-border);
+  background: var(--color-surface); color: var(--color-text-primary); font-size: 0.9rem;
+}
+.org__type-picker-dropdown {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 20;
+  max-height: 260px; overflow-y: auto;
+  background: var(--color-surface); border: 1.5px solid var(--color-border); border-top: none;
+  box-shadow: 0 6px 14px rgba(0,0,0,0.15);
+}
+.org__type-picker-opt { padding: 7px 10px; font-size: 0.85rem; cursor: pointer; color: var(--color-text-primary); }
+.org__type-picker-opt:hover { background: var(--color-border); }
+.org__type-picker-opt--clear { color: var(--color-text-secondary); font-style: italic; }
+.org__type-picker-opt--group { font-weight: 700; text-transform: uppercase; font-size: 0.72rem; letter-spacing: 0.05em; color: var(--color-text-secondary); }
+.org__type-picker-opt--indent { padding-left: 20px; }
+.org__type-picker-opt--empty { color: var(--color-text-secondary); cursor: default; }
+.org__type-picker-opt--empty:hover { background: none; }
 .org__holdset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .org__holdset-chip {
   padding: 6px 10px;
@@ -287,6 +306,13 @@
 .org__part-historial summary { cursor: pointer; color: var(--color-text-secondary); }
 .org__part-historial ul { margin: 8px 0 0; padding-left: 18px; }
 
+/* 9/12: botones peligrosos de una compe ya terminada, plegados y solo para socio — mismo
+   patrón que .org__part-historial, con un borde para que se note que es una zona aparte. */
+.org__opciones-avanzadas {
+  border: 1px solid var(--color-border); border-radius: 6px; padding: 10px 12px; font-size: 0.82rem;
+}
+.org__opciones-avanzadas summary { cursor: pointer; color: var(--color-text-secondary); font-weight: 700; }
+
 .org__add-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .org__btn {
   background: #2a2015; color: #fdf7e6; border: none; padding: 10px 18px;
@@ -296,6 +322,9 @@
 /* Ramiro, 13/11 05:30: botón "ghost" con texto #2a2015 (marrón oscuro) sobre fondo
    transparente — invisible encima del fondo oscuro de la página. */
 .org__btn--ghost { background: none; color: var(--color-text-primary); border: 1.5px solid var(--color-border); }
+/* 30/11: "Borrar participantes" (irreversible) — rojo, para que no se confunda con el resto. */
+.org__btn--danger { background: #7f1d1d; color: #fecaca; }
+.org__btn--danger:hover:not(:disabled) { background: #991b1b; }
 
 .org__week-row {
   display: flex;
@@ -419,6 +448,10 @@
 .org__worker-meta { font-size: 0.78rem; color: var(--color-text-secondary); }
 .org__blocks-range { display: flex; align-items: center; gap: 8px; }
 .org__blocks-range input { width: 60px; padding: 8px; border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text-primary); }
+/* 11/12 (bloque 3): horas/días de un equipador, solo de un socio. */
+.org__hours-editor { display: flex; flex-direction: column; gap: 6px; }
+.org__hours-day { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--color-text-secondary); }
+.org__hours-day input, .org__hours-editor input[type="number"] { width: 60px; padding: 6px; border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text-primary); }
 
 /* ── Compe: bandeja de números + mapa con burbujas ── */
 .org__comp-tray {
@@ -478,6 +511,19 @@
 .org__comp-bubble:active { cursor: grabbing; }
 .org__comp-bubble--ghost { opacity: 0.6; pointer-events: none; border-style: dashed; }
 .org__comp-bubble--tested { box-shadow: 0 0 0 2px #22c55e, 0 2px 4px rgba(0,0,0,0.4); }
+
+/* Filtro "qué presas uso, a qué zona van" (28/11): resalta las burbujas con esas presas y
+   atenúa el resto, para encontrarlas a simple vista en el mapa. */
+.org__comp-bubble--resaltada { box-shadow: 0 0 0 3px #38bdf8, 0 2px 10px rgba(56, 189, 248, 0.7); z-index: 2; }
+.org__comp-bubble--atenuada { opacity: 0.3; }
+.org__comp-filtro-presas { margin-bottom: 12px; max-width: 280px; }
+.org__comp-filtro-resultado { margin-bottom: 12px; }
+.org__comp-filtro-chip {
+  display: inline-flex; align-items: center;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16); border: 1px solid #38bdf8;
+  color: var(--color-text-primary); font-size: 0.8rem; font-weight: 600;
+}
 /* Marca de "probado (forerunning)" sobre la burbuja (Ramiro, 11/11 05:01) — el halo verde de
    arriba ya avisaba, pero quería un ✓ explícito, con "Forerun hecho" al pasar el ratón/tocar. */
 .org__comp-bubble__tested-mark {
@@ -607,7 +653,8 @@
   border-color: #c8961e;
   background: rgba(200, 150, 30, 0.16);
 }
-.org__board-col-title { font-weight: 700; color: var(--color-text-primary); margin: 0 0 2px; font-size: 0.95rem; }
+.org__board-col-title { font-weight: 700; color: var(--color-text-primary); margin: 0 0 2px; font-size: 0.95rem; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.org__board-col-quitar { font-weight: 400; font-size: 0.68rem; white-space: nowrap; }
 .org__board-col-meta { font-size: 0.72rem; color: var(--color-text-secondary); margin: 0 0 10px; }
 .org__board-day { margin-bottom: 10px; }
 .org__board-day-label {
@@ -618,6 +665,49 @@
   color: #8a6416;
   margin: 0 0 4px;
 }
+
+/* 12/12 (fase 2, bloques 4/5, arreglado tras probar en vivo): UN contador general grande por
+   persona ("quedan Xh Ymin de Zh") — los separadores de día solo llevan el nombre del día y su
+   capacidad ("Martes · 2h"), sin repetir lo que ya resta cada día. */
+.org__hours-counter {
+  display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap;
+  font-size: 0.78rem; font-weight: 700; color: var(--color-text-secondary);
+  margin: 0 0 8px;
+}
+.org__hours-counter--grande { font-size: 1rem; }
+.org__hours-counter-num { font-weight: 800; color: var(--color-text-primary); }
+/* 12/12 (arreglo, probado en vivo — "el círculo rojo animado alrededor del número"): el pulso va
+   sobre el propio número (no un punto suelto aparte), para que se note de verdad al pasar la
+   vista por el tablero. */
+.org__hours-counter-num--negativo {
+  color: #ef4444;
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0 7px;
+  animation: org-contador-pulso 1.1s ease-in-out infinite;
+}
+@keyframes org-contador-pulso {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); }
+  50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+}
+/* 12/12 (fase 3, "Poner bloques" a la cabecera): debajo del contador grande, cuántos bloques
+   quedan por crear esta semana — con los controles de Álvaro/socio y el "+ Añadir bloque"
+   reubicado aquí (ya no va al final de la columna). */
+.org__bloques-objetivo-bloque { margin: 0 0 8px; }
+.org__bloques-objetivo {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 0; font-size: 0.82rem;
+}
+.org__bloques-objetivo-label { color: var(--color-text-primary); }
+/* Probado en vivo: cuánto resta a las demás tareas de la semana — se actualiza con N. */
+.org__bloques-objetivo-tiempo { margin: 2px 0 6px; font-size: 0.72rem; color: var(--color-text-secondary); }
+.org__bloques-objetivo-controles { display: inline-flex; align-items: center; gap: 2px; }
+.org__day-group { margin-bottom: 10px; }
+.org__day-group-title {
+  font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--color-text-secondary); margin: 0 0 4px; border-bottom: 1px solid var(--color-border); padding-bottom: 3px;
+}
+.org__day-group-vacio { font-size: 0.72rem; margin: 0 0 6px; }
 
 .org__tile {
   display: flex;
@@ -635,7 +725,22 @@
 .org__tile--done { opacity: 0.55; }
 .org__tile--missed { border-color: #ef4444; background: #fef2f2; }
 .org__tile--retrasada { border-color: #c8961e; background: #fdf0d8; }
+/* 11/12: arrastrada automáticamente y aún sin hacer — solo un aviso discreto de borde, sin
+   fondo ni badge nuevo (el badge "viene del..." ya existe); nada que ver con --missed/--retrasada. */
+.org__tile--arrastrada { border-color: rgba(239, 68, 68, 0.5); }
 .org__tile--dragging { opacity: 0.3; }
+/* 12/12 (arreglo, probado en vivo — "al soltar sobre otra tarea a veces cae delante y a veces
+   detrás"): línea de inserción mientras se arrastra, delante o detrás de la tarjeta encima de
+   la que está el cursor, para que se vea dónde va a caer antes de soltar. */
+.org__tile-drop-wrap { display: flex; flex-direction: column; }
+.org__tile-drop-line { height: 2px; border-radius: 1px; background: var(--color-accent-hover); margin: 2px 0; }
+/* 12/12 (fase 2, bloque 5): además del borde rojo suave de arriba, un reloj de arena animado y
+   un signo de exclamación pequeño en rojo — más visible que solo el borde al pasar rápido por
+   el tablero. */
+.org__tile-arrastre-iconos { display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; }
+.org__tile-reloj { display: inline-block; font-size: 0.8rem; animation: org-reloj-pulso 1.6s ease-in-out infinite; }
+@keyframes org-reloj-pulso { 0%, 100% { opacity: 0.45; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.05); } }
+.org__tile-exclamacion { display: inline-block; color: #ef4444; font-weight: 800; font-size: 0.78rem; line-height: 1; }
 .org__tile-check { display: flex; align-items: center; padding-top: 1px; cursor: pointer; }
 .org__tile-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .org__tile-name { font-weight: 600; color: var(--color-text-primary); font-size: 0.85rem; }
@@ -739,6 +844,7 @@
 }
 .org__tm-linea--done { opacity: 0.55; }
 .org__tm-linea--retrasada { border-color: #c8961e; background: #fdf0d8; }
+.org__tm-linea--arrastrada { border-color: rgba(239, 68, 68, 0.5); }
 .org__tm-check { display: flex; align-items: center; cursor: pointer; flex: 0 0 auto; }
 .org__tm-check input { width: 20px; height: 20px; }
 .org__tm-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; cursor: pointer; }
@@ -748,6 +854,9 @@
   flex: 0 0 auto; background: none; border: none; color: var(--color-text-secondary);
   font-size: 1.3rem; font-weight: 700; line-height: 1; padding: 8px 6px; cursor: pointer; min-height: 44px;
 }
+/* 12/12 (fase 2, bloque 6): flechas subir/bajar — alternativa táctil al arrastre del escritorio. */
+.org__tm-orden { display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto; }
+.org__tm-orden .org__tile-icon-btn { padding: 2px 6px; font-size: 0.7rem; }
 /* Hoja inferior de acciones (alternativa táctil a lo que en escritorio son botones sueltos/
    arrastre) — "⇄ Reasignar a…" reutiliza el mismo reassignTask() del tablero. */
 .org__tm-menu-overlay {
@@ -981,6 +1090,11 @@
   :root:not([data-theme="light"]) .org__tm-linea--retrasada { background: rgba(245, 200, 66, 0.14); }
   :root:not([data-theme="light"]) .org__tm-linea,
   :root:not([data-theme="light"]) .org__tm-menu { background: var(--color-surface); border-color: var(--color-border); }
+  /* 12/12 (arreglo, probado en vivo — "el borde rojo suave de las arrastradas no se ve en
+     oscuro"): la regla genérica de arriba (.org__tile { border-color: var(--color-border) })
+     tiene más especificidad que .org__tile--arrastrada y gana en este tema — hace falta un
+     override explícito aquí, con un rojo que se note sobre el fondo oscuro. */
+  :root:not([data-theme="light"]) .org__tile--arrastrada { border-color: #f87171; }
 }
 :root[data-theme="dark"] .org__section-title,
 :root[data-theme="dark"] .org__who-name,
@@ -1034,6 +1148,7 @@
 :root[data-theme="dark"] .org__tm-linea--retrasada { background: rgba(245, 200, 66, 0.14); }
 :root[data-theme="dark"] .org__tm-linea,
 :root[data-theme="dark"] .org__tm-menu { background: var(--color-surface); border-color: var(--color-border); }
+:root[data-theme="dark"] .org__tile--arrastrada { border-color: #f87171; }
 
 /* ══ Calendario de semanas + rotación de zonas (Ramiro, 12/11 09:31/09:35/09:37) ══
    Escrito ya con variables de tema desde el principio — no hace falta otra ronda de arreglos

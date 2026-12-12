@@ -475,6 +475,124 @@
   }
 }
 
+/* Mapa de la pared en la cabecera durante la compe (29/11, punto 6) — mismos bloques/posición
+   que Organización y la tele, con el color de dificultad del bloque y tocable para ir a
+   Compe. object-fit: contain, igual que el mapa de salas de siempre. */
+/* Marco con la misma proporción real de mapa-equipacion.jpg (1600×570) — así object-fit:contain
+   no deja huecos a los lados y el % de xPct/yPct cae justo donde toca en la imagen visible. La
+   altura sigue los mismos tres tamaños que .app-header__salas de siempre (200/140/240px). */
+.map-compe-frame { position: relative; height: 200px; max-width: 100%; aspect-ratio: 1600 / 570; margin: 0 auto; }
+.map-compe-frame .app-header__salas--compe { width: 100%; height: 100%; object-fit: contain; }
+.map-compe-bloque {
+  position: absolute;
+  width: 24px; height: 24px;
+  margin-left: -12px; margin-top: -12px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.8);
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+  line-height: 1;
+}
+.map-compe-bloque:hover { transform: scale(1.15); }
+
+/* 01/12 (Álvaro): solo en modo compe, tops y bonus de cada bloque a la izquierda del mapa;
+   en el móvil (< 1000 px) pasan debajo como fichas. */
+/* 01/12 (Ramiro, tras prueba): en el móvil esto se salía de la pantalla y obligaba a hacer
+   scroll lateral — width/max-width:100% + box-sizing:border-box para que nunca sea más ancho
+   que su contenedor, en portrait y en landscape. */
+.map-compe-con-tabla { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; max-width: 100%; box-sizing: border-box; }
+.map-compe-tabla { display: flex; gap: 8px; flex-shrink: 0; }
+.map-compe-tabla table { border-collapse: collapse; font-size: 11px; line-height: 1; }
+.map-compe-tabla th {
+  font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  opacity: 0.75; padding: 0 5px 3px; text-align: center;
+}
+.map-compe-tabla td { padding: 0 4px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.map-compe-tabla__num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%;
+  font-size: 9px; font-weight: 800; border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);   /* que el blanco se vea también con el tema claro */
+}
+.map-compe-tabla--debajo { display: none; }
+/* Tabla + mapa caben en el mismo hueco que tenía el mapa solo (si no, la cabecera salta de línea):
+   el mapa se queda un poco más bajo. Por debajo de 1125 px, la tabla pasa debajo del mapa. */
+@media (min-width: 1125px) {
+  .map-compe-con-tabla .map-compe-frame { flex-shrink: 0; margin: 0; height: 165px; }
+}
+@media (max-width: 1124px) {
+  .map-compe-con-tabla { flex-direction: column; gap: 8px; width: 100%; }
+  .map-compe-tabla--lado { display: none; }
+  .map-compe-tabla--debajo { display: flex; justify-content: center; gap: 14px; width: 100%; }
+  .map-compe-tabla--debajo table { font-size: 12px; }
+  .map-compe-tabla--debajo td { padding: 1px 4px; }
+}
+/* Móvil: el mapa se ajusta al ancho de la pantalla (antes se cortaba por los dos lados) */
+@media (max-width: 600px) {
+  .map-compe-con-tabla .map-compe-frame { width: 100%; height: auto; max-width: 100%; }
+  .map-compe-con-tabla .map-compe-frame .app-header__salas--compe { height: auto; }
+  .map-compe-tabla--debajo { gap: 8px; }
+  .map-compe-tabla--debajo th { padding: 0 3px 3px; }
+}
+
+/* Aviso al tocar un número del mapa de la compe (29/11 19:48, Ramiro) — totales de tops/bonus
+   de ese bloque, junto al número, se cierra solo. */
+.map-compe-aviso {
+  position: absolute; z-index: 4;
+  transform: translate(-50%, calc(-100% - 10px));
+  background: rgba(13, 13, 13, 0.95); color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 6px; padding: 6px 10px;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+  pointer-events: auto;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+/* Móvil en horizontal (29/11 19:xx→30/11, Ramiro). Quitado el botón ⛶ y el modal/overlay de
+   pantalla completa (30/11: "sobra y descoloca la cabecera" — flotaba en el hueco vacío del
+   mapa, en escritorio y en móvil). El mapa grande ahora es SOLO al girar el móvil a horizontal:
+   la misma página, con scroll normal; lo único que cambia es que el mapa de la cabecera se
+   ensancha al ancho completo de la pantalla (alto proporcional, los números se escalan con
+   él). max-height:500px para no afectar a tablets en horizontal, que ya tienen sitio de sobra.
+   20:46 29/11 Ramiro (captura): el primer intento (width:100vw + margin-left:50% + translateX(-50%))
+   fallaba porque .app-header tiene align-items:center — ese margen/transform se SUMABA al
+   centrado automático del flex en vez de sustituirlo, así que el mapa quedaba descolocado
+   (solo la mitad izquierda). Arreglo: align-self:flex-start saca el envoltorio del centrado
+   del flex, y margin-left: calc(50% - 50vw) es el truco de "full-bleed" que cancela el padding
+   del .app-header sea cual sea (no hace falta saber su valor exacto, varía por breakpoint).
+   Además: a 390 px de alto también entra el media de max-width:999px (línea ~744), que fija
+   .map-compe-frame a height:140px — con width Y height fijos a la vez, aspect-ratio deja de
+   aplicarse (ambas dimensiones ya son "definidas") y vuelve el hueco/letterbox que desplaza
+   los números. Por eso aquí todo va prefijado con .app-header (3 clases en vez de 1), que gana
+   pase lo que pase el orden en el fichero frente a esas otras reglas. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header .app-header__salas-wrap {
+    align-self: flex-start;
+    width: 100vw;
+    max-width: 100vw;
+    margin-left: calc(50% - 50vw);
+  }
+  .app-header .app-header__salas-wrap .app-header__salas {
+    width: 100%; height: auto; max-height: none;
+  }
+  .app-header .app-header__salas-wrap .map-compe-frame {
+    width: 100%; height: auto;
+  }
+  .app-header .app-header__salas-wrap .map-compe-frame .app-header__salas--compe {
+    height: auto;
+  }
+  .app-header .app-header__salas-wrap .map-compe-bloque {
+    width: 32px; height: 32px; margin-left: -16px; margin-top: -16px; font-size: 14px;
+  }
+}
+
 
 /* Remove old title style */
 .app-header__title {
@@ -651,6 +769,11 @@
   .app-header__mapa-toggle { display: block; }
   .app-header__salas-wrap { justify-content: center; }
   .app-header__salas { height: 140px; }
+  /* 01/12 (Ramiro, tras prueba): con height fijo + aspect-ratio, el ancho resultante (~393px)
+     se salía de pantallas más estrechas (scroll lateral), en portrait y en landscape. Igual que
+     el arreglo de landscape extremo de más abajo: ancho 100% del contenedor y alto automático
+     por aspect-ratio, así nunca es más ancho que la pantalla. */
+  .map-compe-frame { width: 100%; height: auto; }
 
   .app-nav__list {
     flex-wrap: nowrap;
@@ -815,6 +938,37 @@
   filter: grayscale(0);
 }
 
+/* Cuenta atrás de la ventana de 2 h en Los Blokes, modo compe (30/11, Ramiro) — fija (sticky)
+   encima de las tarjetas mientras se hace scroll, nunca las tapa (no es position:fixed, solo
+   sticky dentro del flujo normal, así que el resto de la página sigue bajando por debajo).
+   top:0 porque coincide con donde aparece .app-nav--floating (z-index:200) al hacer scroll hacia
+   arriba — z-index más bajo a propósito, para que esa barra la tape un instante si aparece, en
+   vez de pelearse por encima. El tamaño y color crecen con el tiempo (Ramiro: ">20 min normal,
+   20 min un poco más grande, 10 min más grande y ámbar, 5 min más grande aún y rojo con pulso")
+   — con transition en font-size/color para que el cambio de nivel se note animado, no a saltos. */
+.compe-ventana-sticky {
+  position: sticky; top: 0; z-index: 50;
+  margin: 0 0 16px; padding: 10px 14px; border-radius: 10px;
+  background: #1f2937; color: #fff; text-align: center; font-weight: 700;
+  font-size: 1rem; box-shadow: 0 2px 10px rgba(0,0,0,0.3);
+  transition: font-size 0.3s ease, color 0.3s ease, background 0.3s ease;
+}
+.compe-ventana-sticky--espera { background: #111827; color: #d1d5db; font-weight: 600; font-size: 0.9rem; }
+.compe-ventana-sticky--acabada { background: #111827; color: #fbbf24; font-size: 0.9rem; }
+.compe-ventana-sticky--medio { font-size: 1.15rem; }
+.compe-ventana-sticky--ambar { font-size: 1.3rem; background: #78350f; color: #fde68a; }
+.compe-ventana-sticky--rojo {
+  font-size: 1.5rem; background: #7f1d1d; color: #fecaca;
+  animation: compe-ventana-pulso 1.4s ease-in-out infinite;
+}
+@keyframes compe-ventana-pulso {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .compe-ventana-sticky--rojo { animation: none; }
+}
+
 /* ============================================
    CARDS GRID
    ============================================ */
@@ -844,6 +998,15 @@
 .compe-card__zona {
   font-size: clamp(0.75rem, 11cqw, 1.6rem);
   font-weight: 700; text-align: center; line-height: 1.15; padding: 0 6%;
+}
+/* 29/11 19:48 (Ramiro): botones ✓/★ de la tarjeta, mismo sitio y aspecto que en un bloke
+   normal (.event-card__rating-btn/.event-card__done-btn, reutilizadas tal cual). */
+.compe-card__acciones {
+  display: flex; align-items: center; gap: 10%; margin-top: 2%;
+}
+.compe-card__acciones .event-card__rating-btn,
+.compe-card__acciones .event-card__done-btn {
+  width: clamp(28px, 13cqw, 44px); height: clamp(28px, 13cqw, 44px);
 }
 /* Navegadores sin container queries: se queda en el tamaño mínimo del clamp (legible, aunque
    no llene la tarjeta) en vez de romperse — degradación aceptable. */
@@ -1307,6 +1470,7 @@
   /* Más protagonismo al plano: más grande, misma proporción (4:1) para que las burbujas no se muevan */
   .app-header__salas-wrap { max-width: 960px; }
   .app-header__salas { height: 240px; }
+  .map-compe-frame { height: 240px; }
 }
 
 /* Móvil y tablet: misma fila compacta de Ramiro, con el isotipo redondo */
@@ -1399,13 +1563,6 @@
   background: var(--color-accent); color: #1d1d1b; font-size: 0.72rem; font-weight: 800; letter-spacing: 0;
 }
 
-/* «Diario» remarcado con un fondo suave mostaza (21/11) */
-.app-nav__link--diario {
-  background: rgba(208, 156, 1, 0.32);   /* mostaza más marcado (21/11) */
-  border-radius: 10px 10px 0 0;
-  color: var(--color-text-primary);
-}
-
 /* Botón «Mapa»: corto, en píldora; mostaza cuando el mapa está a la vista (22/11) */
 .app-header__mapa-toggle {
   display: inline-flex;
@@ -1433,31 +1590,58 @@
   .app-header__guest .app-header__link { font-size: 0.76rem; padding: 6px 12px; }
 }
 
-/* Móvil y tablet: lo que se abre con «⋯», alineado a la izquierda y repartido en dos
-   columnas (izquierda: apodo, suscripción, salir; derecha: ☀️/🌙, ojito del mapa, ver como);
-   los botones de clases y tecnificación abajo, a todo el ancho. */
+/* Móvil y tablet: lo que se abre con «⋯» — suscripción arriba (si hay), debajo Ver como /
+   Modo tablet / Salir / Mapa / tema todos juntos y pegados a la derecha (.app-header__acciones,
+   más abajo), los botones de clases y tecnificación al final, a todo el ancho. */
 @media (max-width: 999px) {
   .app-header__extra--abierto {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    grid-template-areas:
-      "sub      mapa"
-      "vercomo  vercomo"
-      "salir    salir";
-    align-items: center;
-    justify-items: start;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
     text-align: left;
-    gap: 8px 12px;
+    gap: 8px;
   }
-  .app-header__extra--abierto .app-header__user-nick { grid-area: nick; }
-  .app-header__extra--abierto .app-header__sub        { grid-area: sub; margin-top: 0; }
-  .app-header__extra--abierto .app-header__logout-btn { grid-area: logout; margin-top: 0; }
-  .app-header__extra--abierto .app-header__tema-btn   { grid-area: tema; justify-self: end; margin-top: 0; height: 34px; padding: 0 10px; }
-  .app-header__extra--abierto .app-header__mapa-toggle { grid-area: mapa; justify-self: end; }
-  .app-header__extra--abierto .app-header__ver-como   { grid-area: vercomo; justify-self: start; margin-top: 0; }
-  .app-header__extra--abierto .app-header__links      { grid-area: links; justify-self: stretch; margin-top: 4px; }
-  .app-header__extra--abierto .app-header__link-wrap  { justify-content: flex-start; align-items: flex-start; }
-  .app-header__extra--abierto .app-header__link       { font-size: 0.76rem; padding: 6px 12px; }
+  .app-header__extra--abierto .app-header__sub   { margin-top: 0; }
+  .app-header__extra--abierto .app-header__links { margin-top: 4px; }
+  .app-header__extra--abierto .app-header__link-wrap { justify-content: flex-start; align-items: flex-start; }
+  .app-header__extra--abierto .app-header__link  { font-size: 0.76rem; padding: 6px 12px; }
+}
+
+/* Ver como / Modo tablet / Salir / Mapa+tema: una sola fila, pegados a la derecha, con el
+   mismo estilo de botón que Mapa — si no caben todos, envuelven a la línea siguiente
+   siguiendo pegados a la derecha, nunca sueltos a la izquierda (Ramiro, 28/11, captura móvil:
+   antes salían descolocados y «Salir» como un enlace subrayado diminuto). */
+.app-header__acciones {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+.app-header__acciones .app-header__ver-como,
+.app-header__acciones .app-header__salir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  min-height: 0;
+  padding: 0 14px;
+  margin: 0;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  text-decoration: none;
+  cursor: pointer;
+  font-family: inherit;
+}
+.app-header__acciones .app-header__ver-como:hover,
+.app-header__acciones .app-header__salir:hover {
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
 }
 
 /* Saludo encima del menú: «Hola, X» y la frase manuscrita de cada sección (22/11) */

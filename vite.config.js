@@ -7,12 +7,12 @@ import path from 'node:path'
 
 // 6/12 (URGENTE, caída en producción): el index.html del propio dist/ NUNCA llega al
 // servidor — el workflow de despliegue lo borra a propósito (index.php hace esa función).
-// El PHP que sirve /blokes(-dev) necesita saber el nombre REAL (con hash) del .js/.css de
-// entrada, y antes lo adivinaba con glob() en assets/, que con varios chunks sueltos
-// (ffmpeg-core, mp4-muxer...) puede acertar con cualquiera de ellos, no con la entrada real.
-// Este plugin lee el dist/index.html que Vite SÍ escribe (ground truth) justo después del
-// build y vuelca esos dos nombres a dist/assets/entry.json — ese fichero SÍ viaja al
-// servidor porque el workflow sube "dist/assets/*" tal cual, sin tocarlo.
+// El PHP que sirve /blokes necesita saber el nombre REAL (con hash) del .js/.css de entrada,
+// y antes lo adivinaba con glob() en assets/, que con varios chunks sueltos (ffmpeg-core,
+// mp4-muxer...) puede acertar con cualquiera de ellos, no con la entrada real. Este plugin
+// lee el dist/index.html que Vite SÍ escribe (ground truth) justo después del build y vuelca
+// esos dos nombres a dist/assets/entry.json — ese fichero SÍ viaja al servidor porque el
+// workflow sube "dist/assets/*" tal cual, sin tocarlo.
 function emitEntryManifest() {
   return {
     name: 'emit-entry-manifest',

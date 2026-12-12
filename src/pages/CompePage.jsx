@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import ApuntarResultadoModal from '../components/ApuntarResultadoModal'
+import FueraDeTiempoModal from '../components/FueraDeTiempoModal'
+import { useCompletions } from '../hooks/useCompletions'
 import cartelCompe from '../assets/cartel-compe-1fase-26-27.jpg'
+import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import './CompePage.css'
 
 const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
@@ -24,6 +27,9 @@ async function api(method, path, body) {
     // code, no por el texto, para enseñar un aviso claro en vez del error genérico.
     const err = new Error(json?.message || `Error ${res.status}`)
     err.code = json?.code
+    // 02/12: /compe/participante-rapido devuelve 409 duplicate_candidates con
+    // data.candidatesDirectas — Recepción lo necesita para enseñar "¿Es esta persona?".
+    err.data = json?.data
     throw err
   }
   return json
@@ -41,6 +47,12 @@ function fechaRangoCompe(compDate, compEndDate) {
   if (!compEndDate || compEndDate === compDate) return ini
   const fin = new Date(`${compEndDate}T00:00:00`).toLocaleDateString('es-ES', opts)
   return `${ini} – ${fin}`
+}
+// 6/12: fecha corta para el selector de compes del Mapa final — "7 dic." en vez de la fecha
+// larga que ya usa fechaRangoCompe (pensada para un rango, no para una sola fecha en un <option>).
+function fechaCortaCompe(fecha) {
+  if (!fecha) return ''
+  return new Date(`${fecha}T00:00:00`).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })
 }
 function cuentaAtrasCompe(compDate, compEndDate) {
   const ahora = new Date()
@@ -111,6 +123,161 @@ function CompeTemporadaView({ onVolver }) {
   )
 }
 
+const CATEGORIA_TABS_FINAL = [
+  { id: 'masculina', label: 'Masculina' },
+  { id: 'femenina', label: 'Femenina' },
+  { id: 'infantil', label: 'Infantil' },
+  { id: 'mapa', label: 'Mapa' },
+]
+
+// 5/12 (Ramiro): compe ya apagada — clasificación final visible de entrada, sin botones, con
+// pestañas como las de la tele (Masculina/Femenina/Infantil/Mapa) pero que NO rotan solas: cada
+// uno se queda en la que toque. Mismo endpoint público que ya usa la tele (/compe/clasificacion),
+// nunca depende de sesión.
+// 6/12 (Ramiro): el botón "Clasificación de temporada" se quita de aquí — con esta vista ya se
+// ve la clasificación final con pestañas, el botón (que llevaba a OTRA vista entera,
+// CompeTemporadaView) solo confundía. Sigue existiendo en los otros 3 sitios donde SÍ hace
+// falta (compe activa / próxima / sin sesión — ninguno tiene ya una vista final que lo sustituya).
+function CompeTerminadaView({ estado }) {
+  const [tab, setTab] = useState('masculina')
+  const [clasif, setClasif] = useState(null)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    api('GET', `/compe/clasificacion?competitionId=${estado.competitionId}`)
+      .then(r => setClasif(r.data))
+      .catch(e => setError(e.message))
+  }, [estado.competitionId])
+
+  // 6/12 (Ramiro, "preparar para cuando haya varias compes"): columna "Acumulado" — suma de
+  // puntos de TODAS las compes de la temporada, mismo dato (y mismo endpoint) que ya usa
+  // CompeTemporadaView/la tele (/compe/clasificacion-temporada) — se pide aparte, en paralelo,
+  // nunca bloquea la tabla de ESTA compe si tarda o falla. "pruebas" (nombre+fecha de cada
+  // compe real) se reutiliza también para el selector de la pestaña Mapa, de aquí abajo.
+  const [temporada, setTemporada] = useState(null)
+  useEffect(() => {
+    api('GET', '/compe/clasificacion-temporada')
+      .then(r => setTemporada(r.data))
+      .catch(() => {}) // la columna/selector simplemente no aparecen si esto falla
+  }, [])
+  const acumuladoPorClave = {}
+  ;(temporada?.categorias || []).forEach(cat => {
+    (cat.clasificacion || []).forEach(f => { acumuladoPorClave[f.clave] = f.total })
+  })
+
+  const catActual = clasif?.categorias?.find(c => c.id === tab)
+
+  return (
+    <div className="compe-page">
+      <h1>{estado.nombre}</h1>
+      <p className="compe-page__muted">Clasificación final — la compe ya ha terminado.</p>
+      <div className="compe-tabs">
+        {CATEGORIA_TABS_FINAL.map(t => (
+          <button key={t.id} className={`compe-tab${tab === t.id ? ' compe-tab--activo' : ''}`} onClick={() => setTab(t.id)}>{t.label}</button>
+        ))}
+      </div>
+      {error && <p className="compe-page__error">{error}</p>}
+      {!clasif && !error && <p className="compe-page__muted">Cargando…</p>}
+      {tab !== 'mapa' && clasif && (
+        catActual && catActual.clasificacion.length > 0 ? (
+          <div className="compe-temporada-scroll">
+            <table className="compe-temporada-tabla">
+              <thead><tr><th>#</th><th>Nombre</th><th>Puntos</th><th>Acumulado</th></tr></thead>
+              <tbody>
+                {catActual.clasificacion.map(f => (
+                  <tr key={f.clave}>
+                    <td>{f.puesto}</td><td>{f.nombreMostrar}</td><td><strong>{f.puntos}</strong></td>
+                    <td>{acumuladoPorClave[f.clave] ?? f.puntos}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="compe-page__muted">Nadie en esta categoría.</p>
+        )
+      )}
+      {tab === 'mapa' && <CompeMapaFinal pruebas={temporada?.pruebas || []} competitionIdInicial={estado.competitionId} />}
+    </div>
+  )
+}
+
+// Mapa final (5/12): las mismas 2 piezas que había arriba durante la compe (mapa con los
+// números + fichas de cada bloque), pero en una página normal, no en la tele — así que en vez
+// de medir el hueco con JS (patrón de CompeClasificacionLive, pensado para un recuadro de alto
+// fijo) el envoltorio es sencillamente del ancho real de la imagen (`width: min(600px, 100%)`,
+// la imagen al 100% de ESE envoltorio) y las burbujas se colocan en % sobre él — nunca se puede
+// desincronizar del dibujo porque es literalmente su caja, en cualquier ancho de pantalla.
+// 6/12 (Ramiro, "preparar para cuando haya varias compes"): ya no recibe los bloques listos
+// (antes venían de estado.bloques, que /compe/estado solo da de LA MÁS RECIENTE) — ahora pide
+// los suyos por competitionId, como cualquier otra pieza de esta ronda que ya trabaja "self-
+// contained" (ver /compe/clasificacion, que ya los da por competitionId desde el 5/12). El
+// selector usa "pruebas" (nombre+fecha de cada compe real, mismo dato que ya pedía la tabla de
+// puntos de aquí arriba) — con la más reciente preseleccionada (estado.competitionId, que
+// /compe/estado ya resuelve así).
+function CompeMapaFinal({ pruebas, competitionIdInicial }) {
+  const [competitionId, setCompetitionId] = useState(competitionIdInicial)
+  const [bloques, setBloques] = useState(null)
+  const [error, setError] = useState(null)
+  useEffect(() => {
+    if (!competitionId) return
+    setBloques(null)
+    api('GET', `/compe/clasificacion?competitionId=${competitionId}`)
+      .then(r => setBloques(r.data?.bloques || []))
+      .catch(e => setError(e.message))
+  }, [competitionId])
+
+  const totalBloques = (bloques || []).length
+  const conPosicion = (bloques || []).filter(b => b.xPct != null && b.yPct != null)
+  // Preseleccionada la más reciente = la última de "pruebas" (viene ordenado por fecha ASC
+  // desde el backend) — el desplegable solo aparece si hubo más de una compe real.
+  const opciones = (pruebas || []).slice().reverse()
+
+  return (
+    <div className="compe-mapa-final">
+      {opciones.length > 1 && (
+        <label className="compe-mapa-final__selector">
+          Compe
+          <select value={competitionId || ''} onChange={e => setCompetitionId(Number(e.target.value))}>
+            {opciones.map(p => (
+              <option key={p.id} value={p.id}>{p.nombre} — {fechaCortaCompe(p.fecha)}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {error && <p className="compe-page__error">{error}</p>}
+      {!bloques && !error && <p className="compe-page__muted">Cargando…</p>}
+      {conPosicion.length > 0 && (
+        <div className="compe-mapa-final__frame">
+          <img src={mapaEquipacion} alt="Mapa del rocódromo" className="compe-mapa-final__img" />
+          {conPosicion.map(b => {
+            const color = colorPorNumeroBloque(b.numero, totalBloques)
+            return (
+              <span
+                key={b.compBlockId} className="compe-mapa-final__bloque"
+                style={{ left: `${b.xPct}%`, top: `${b.yPct}%`, background: color.bg, color: color.text }}
+              >
+                {b.numero}
+              </span>
+            )
+          })}
+        </div>
+      )}
+      <div className="compe-mapa-final__fichas">
+        {(bloques || []).map(b => {
+          const color = colorPorNumeroBloque(b.numero, totalBloques)
+          return (
+            <div key={b.compBlockId} className="compe-mapa-final__ficha">
+              <span className="compe-mapa-final__ficha-num" style={{ background: color.bg, color: color.text }}>{b.numero}</span>
+              <span className="compe-mapa-final__ficha-dato"><small>Tops</small>{b.tops}</span>
+              <span className="compe-mapa-final__ficha-dato"><small>Bonus</small>{b.bonus}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 // "La compe en Blokes" (NOTAS_PARA_CODE_compe_en_blokes.md). Parte 1: apuntar top/zona/intentos.
 // Parte 4 (Ramiro, 07/11 08:46/08:48): recepción apuntando por otra persona (profe/Eva/socio) +
 // participante rápido sin cuenta. Sin validación en la app (Ramiro, 07/11 más tarde): todo lo
@@ -137,6 +304,26 @@ export default function CompePage() {
   // { compBlockId, numero, mostrarCategoria, resultadoElegido }
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
   const [mostrarTemporada, setMostrarTemporada] = useState(false)
+  // 30/11 (Ramiro): aviso al apuntar fuera de la ventana de 2h — se guarda igual, pero no cuenta
+  // para la compe (sí para ligas/estadísticas al acabar). Tras probarlo, un texto suelto en la
+  // página no se notaba — ahora es un diálogo modal, solo se cierra con la X o "Entendido".
+  const [avisoTiempo, setAvisoTiempo] = useState(null) // { numero, resultado } | null
+  // 30/11 20:25 (Ramiro, punto 3): confirmación bien visible tras apuntar — antes aquí no salía
+  // ninguna (solo en Recepción).
+  const [avisoApuntado, setAvisoApuntado] = useState(null)
+  // 29/11 (Ramiro): valorar con estrella un bloque de la compe, igual que un bloke normal — el
+  // mismo hook que ya usa Colección (useCompletions/rateBloke), apunta directo al bloke oculto
+  // (blokePostId) del backend, así que la valoración ya se queda puesta cuando se publique.
+  const { myRatings, rateBloke } = useCompletions()
+
+  // 30/11 (Ramiro, bug): "Llevas X pts" sumaba r.data.puntos a mano tras cada apuntar, sin mirar
+  // si ese resultado contaba de verdad para la compe (fuera de la ventana de 2h, el backend ya
+  // no lo suma) — el número se desincronizaba del servidor. Mejor pedirlo de nuevo siempre:
+  // nunca hay que confiar en sumar puntos a mano en el cliente.
+  const cargarMisResultados = useCallback((competitionId) => {
+    return api('GET', `/compe/mis-resultados?competitionId=${competitionId}`)
+      .then(rr => { setMisResultados(rr.data || {}); setVentana(rr.ventana || null); setTotalPuntos(rr.totalPuntos || 0) })
+  }, [])
 
   const cargar = useCallback(() => {
     setLoading(true)
@@ -144,8 +331,7 @@ export default function CompePage() {
       .then(r => {
         setEstado(r.data)
         if (r.data?.activo && sd.isLoggedIn) {
-          return api('GET', `/compe/mis-resultados?competitionId=${r.data.competitionId}`)
-            .then(rr => { setMisResultados(rr.data || {}); setVentana(rr.ventana || null); setTotalPuntos(rr.totalPuntos || 0) })
+          return cargarMisResultados(r.data.competitionId)
         }
         // Sin compe activa: en vez de un callejón sin salida durante los días previos, se
         // enseña la próxima compe real (si hay) con fecha y cuenta atrás (cowork, 11/11 05:40).
@@ -155,11 +341,11 @@ export default function CompePage() {
       })
       .catch(e => setErr(e.message))
       .finally(() => setLoading(false))
-  }, [sd.isLoggedIn])
+  }, [sd.isLoggedIn, cargarMisResultados])
 
   useEffect(() => { cargar() }, [cargar])
 
-  const abrirModal = b => setPidiendoResultado({ compBlockId: b.compBlockId, numero: b.numero, mostrarCategoria: false, resultadoElegido: null })
+  const abrirModal = b => setPidiendoResultado({ compBlockId: b.compBlockId, blokePostId: b.blokePostId, numero: b.numero, mostrarCategoria: false, resultadoElegido: null })
   const cerrarModal = () => setPidiendoResultado(null)
 
   async function intentarGuardar(resultado, categoria) {
@@ -167,17 +353,28 @@ export default function CompePage() {
     if (!p) return
     setGuardando(true)
     try {
-      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, ...(categoria ? { categoria } : {}) })
-      const puntosAntes = misResultados[p.compBlockId]?.puntos ?? 0
-      const puntosDespues = resultado === 'ninguno' ? 0 : (r?.data?.puntos ?? 0)
-      setMisResultados(prev => {
-        const next = { ...prev }
-        if (resultado === 'ninguno') delete next[p.compBlockId]
-        else next[p.compBlockId] = { top: resultado === 'top', zona: true, puntos: puntosDespues, estado: 'validado' }
-        return next
-      })
-      setTotalPuntos(t => t - puntosAntes + puntosDespues)
+      // 30/11 20:25 (URGENTE, bug del bloque 17): origen para el historial — aquí siempre "móvil"
+      // (autoservicio de uno mismo, nunca tablet ni Recepción, esas son otras pantallas/funciones).
+      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, origen: 'movil', ...(categoria ? { categoria } : {}) })
       setPidiendoResultado(null)
+      // 30/11 (Ramiro, bug): antes se sumaba r.data.puntos a mano al total, sin mirar si contaba
+      // de verdad para la compe — se recarga del servidor en vez de sumar aquí, así nunca puede
+      // desincronizarse.
+      await cargarMisResultados(estado.competitionId)
+      // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
+      // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
+      window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
+      // 30/11 20:25, punto 3: confirmación bien visible tras guardar, mismo formato en los 3
+      // sitios donde se puede apuntar.
+      if (resultado !== 'ninguno') {
+        setAvisoApuntado(`✓ Apuntado: ${resultado === 'top' ? 'TOP' : 'BONUS'} en el bloque ${p.numero}`)
+        setTimeout(() => setAvisoApuntado(null), 4000)
+      }
+      // 20:25, punto 4: el aviso de "fuera de tiempo" es solo para un resultado NUEVO — corregir
+      // o quitar uno que ya existía nunca lo enseña (r.data.eraNuevo lo dice el servidor).
+      if (resultado !== 'ninguno' && r?.data?.fueraDeVentana && r?.data?.eraNuevo) {
+        setAvisoTiempo({ numero: p.numero, resultado })
+      }
     } catch (e) {
       if (e.code === 'falta_categoria') setPidiendoResultado({ ...p, mostrarCategoria: true, resultadoElegido: resultado })
       else setErr(e.message)
@@ -196,6 +393,12 @@ export default function CompePage() {
   if (err && !estado) return <div className="compe-page"><p className="compe-page__error">{err}</p></div>
 
   if (!estado?.activo) {
+    // 5/12 (Ramiro): la compe 7 ya se apagó — en vez de un callejón sin salida (o la cuenta
+    // atrás de la "próxima"), si el servidor dice que fue una compe de verdad ya terminada
+    // (estado.terminada), se ve su clasificación final de entrada, sin tocar ningún botón.
+    if (estado?.terminada) {
+      return <CompeTerminadaView estado={estado} />
+    }
     return (
       <div className="compe-page">
         <button type="button" className="compe-page__tele-link" onClick={() => setMostrarTemporada(true)}>🏅 Clasificación de temporada</button>
@@ -246,10 +449,17 @@ export default function CompePage() {
       {ventana && (
         <p className={`compe-ventana${ventana.cerrada ? ' compe-ventana--cerrada' : ''}`}>
           {ventana.cerrada
-            ? 'Tu ventana de 1h30 para esta compe ya se cerró — lo que apuntes de más cuenta para ligas, no para la compe.'
-            : `Te quedan ${ventana.minutosRestantes} min de tu ventana de 1h30.`}
+            ? 'Tu ventana de 2 h para esta compe ya se cerró — lo que apuntes de más cuenta para ligas, no para la compe.'
+            : `Te quedan ${ventana.minutosRestantes} min de tu ventana de 2 h.`}
         </p>
       )}
+      {avisoTiempo && (
+        <FueraDeTiempoModal
+          numero={avisoTiempo.numero} resultado={avisoTiempo.resultado}
+          onCerrar={() => setAvisoTiempo(null)}
+        />
+      )}
+      {avisoApuntado && <p className="compe-page__puntos" style={{ fontWeight: 700 }}>{avisoApuntado}</p>}
       {err && <p className="compe-page__error">{err}</p>}
       {pidiendoResultado && (
         <ApuntarResultadoModal
@@ -262,6 +472,8 @@ export default function CompePage() {
           onQuitar={quitarResultado}
           onCerrar={cerrarModal}
           busy={guardando}
+          starActive={!!(pidiendoResultado.blokePostId && myRatings[String(pidiendoResultado.blokePostId)])}
+          onToggleStar={pidiendoResultado.blokePostId ? () => rateBloke(pidiendoResultado.blokePostId, 'star_1') : undefined}
         />
       )}
 
@@ -318,10 +530,22 @@ function RecepcionTab({ bloques, competitionId }) {
   const [crearEmail, setCrearEmail] = useState('')
   const [creando, setCreando] = useState(false)
   const [mostrarCrear, setMostrarCrear] = useState(false)
+  // 02/12 URGENTE (caso "JorgePri" × 5 en 45 min cuando ya existía Jorge Prieto): antes de
+  // crear un participante rápido, el backend avisa si ya hay alguien con un nombre parecido
+  // (cuenta real, alias, o mismo nombre ya apuntado en esta compe) — esto guarda esa lista para
+  // enseñar "¿Es esta persona?" en vez de crear a ciegas.
+  const [dupesRapido, setDupesRapido] = useState(null)
   const [aviso, setAviso] = useState(null)
   // 23/11 06:51/06:52: mismo diálogo único que en Apuntar — { compBlockId, numero,
   // mostrarCategoria, resultadoElegido }, nunca se guarda nada sin decir top/bonus.
   const [pidiendoResultado, setPidiendoResultado] = useState(null)
+  // 30/11 (Ramiro): diálogo modal "fuera de tiempo" — { numero, resultado, nombre } | null.
+  const [avisoTiempo, setAvisoTiempo] = useState(null)
+  // 2/12 (Ramiro, URGENTE, compe 7): olvidos de recepción fuera de la ventana de 2 h que sí
+  // deben contar — solo un socio puede forzarlo, y solo aquí en Recepción (donde se ve el
+  // detalle por bloque de la persona elegida).
+  const esSocio = window.blokesSiteData?.userRole === 'socio'
+  const [forzandoCompBlockId, setForzandoCompBlockId] = useState(null)
 
   function volverABuscar() {
     setSeleccionado(null); setMisResultados({}); setTotalPuntos(0); setCategoriaActual(null); setQ(''); setResultados(null); setPidiendoResultado(null)
@@ -358,34 +582,79 @@ function RecepcionTab({ bloques, competitionId }) {
     return () => clearTimeout(id)
   }, [q]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 30/11 (Ramiro, bug): "Lleva X pts" sumaba a mano, sin mirar la ventana de 2h — se pide de
+  // nuevo al servidor tras cada apuntar/quitar (igual que tras elegir a la persona), nunca más
+  // una suma local.
+  const cargarMisResultadosPara = useCallback(seleccionadoActual => {
+    const p = seleccionadoActual
+    if (!p) return Promise.resolve()
+    const param = p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : `subjectUserId=${p.id}`
+    return api('GET', `/compe/mis-resultados?competitionId=${competitionId}&${param}`)
+      .then(r => {
+        setMisResultados(r.data || {})
+        setTotalPuntos(r.totalPuntos || 0)
+        setCategoriaActual(r.categoria || null)
+      })
+  }, [competitionId])
+
+  // 2/12 (Ramiro, URGENTE, compe 7): hace que un resultado ya apuntado fuera de la ventana de
+  // 2 h cuente igual para la clasificación — nunca reapunta nada (la ventana se mide por
+  // created_at y reapuntar no la cambiaría).
+  async function forzarDentroTiempo(compBlockId) {
+    if (!seleccionado) return
+    setForzandoCompBlockId(compBlockId)
+    try {
+      await api('POST', '/compe/resultado/forzar-dentro-tiempo', {
+        competitionId, compBlockId,
+        participanteTipo: seleccionado.tipo === 'rapido' ? 'rapido' : 'user',
+        participanteId: seleccionado.id, forzado: true,
+      })
+      await cargarMisResultadosPara(seleccionado)
+      setAviso(`✓ Bloque ${bloques.find(b => b.compBlockId === compBlockId)?.numero ?? ''} ya cuenta para la clasificación.`)
+      setTimeout(() => setAviso(null), 3000)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setForzandoCompBlockId(null)
+    }
+  }
+
   async function elegir(p) {
     setSeleccionado(p)
     setErr(null)
     try {
-      const param = p.tipo === 'rapido' ? `subjectParticipanteRapidoId=${p.id}` : `subjectUserId=${p.id}`
-      const r = await api('GET', `/compe/mis-resultados?competitionId=${competitionId}&${param}`)
-      setMisResultados(r.data || {})
-      setTotalPuntos(r.totalPuntos || 0)
-      setCategoriaActual(r.categoria || null)
+      await cargarMisResultadosPara(p)
     } catch (e) {
       setErr(e.message)
     }
   }
 
-  async function crearRapido() {
+  async function crearRapido(force = false) {
     if (!crearNombre.trim()) { setErr('Pon el nombre.'); return }
     setCreando(true); setErr(null)
     try {
       const r = await api('POST', '/compe/participante-rapido', {
-        competitionId, nombre: crearNombre.trim(), telefono: crearTelefono.trim(), email: crearEmail.trim(),
+        competitionId, nombre: crearNombre.trim(), telefono: crearTelefono.trim(), email: crearEmail.trim(), force,
       })
       await elegir({ tipo: 'rapido', id: r.data.id, nombreMostrar: r.data.nombreMostrar })
-      setMostrarCrear(false); setCrearNombre(''); setCrearTelefono(''); setCrearEmail('')
+      setMostrarCrear(false); setCrearNombre(''); setCrearTelefono(''); setCrearEmail(''); setDupesRapido(null)
     } catch (e) {
-      setErr(e.message)
+      // 02/12: antes de crear a ciegas, si el backend encuentra a alguien con un nombre
+      // parecido (cuenta real, alias, o ya apuntado en esta compe) enseña la lista en vez del
+      // error genérico — "Es esta persona" apunta directo sobre ella, sin crear nada nuevo.
+      if (e.code === 'duplicate_candidates' && e.data?.candidatesDirectas?.length) {
+        setDupesRapido(e.data.candidatesDirectas)
+      } else {
+        setErr(e.message)
+      }
     } finally {
       setCreando(false)
     }
+  }
+
+  async function elegirDupeRapido(c) {
+    await elegir({ tipo: c.tipo, id: c.id, nombreMostrar: c.nombre })
+    setMostrarCrear(false); setDupesRapido(null); setCrearNombre(''); setCrearTelefono(''); setCrearEmail('')
   }
 
   const abrirModalPara = b => setPidiendoResultado({ compBlockId: b.compBlockId, numero: b.numero, mostrarCategoria: false, resultadoElegido: null })
@@ -397,22 +666,27 @@ function RecepcionTab({ bloques, competitionId }) {
     setGuardando(true)
     try {
       const target = seleccionado.tipo === 'rapido' ? { targetParticipanteRapidoId: seleccionado.id } : { targetUserId: seleccionado.id }
-      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, ...target, ...(categoria ? { categoria } : {}) })
-      const puntosAntes = misResultados[p.compBlockId]?.puntos ?? 0
+      // 30/11 20:25 (URGENTE, bug del bloque 17): origen para el historial — aquí siempre
+      // "recepcion" (esta pestaña apunta por otra persona, con o sin tablet compartida).
+      const r = await api('POST', '/compe/resultado', { compBlockId: p.compBlockId, resultado, origen: 'recepcion', ...target, ...(categoria ? { categoria } : {}) })
       const puntosDespues = resultado === 'ninguno' ? 0 : (r?.data?.puntos ?? 0)
-      setMisResultados(prev => {
-        const next = { ...prev }
-        if (resultado === 'ninguno') delete next[p.compBlockId]
-        else next[p.compBlockId] = { top: resultado === 'top', zona: true, puntos: puntosDespues, estado: 'validado' }
-        return next
-      })
-      setTotalPuntos(t => t - puntosAntes + puntosDespues)
       if (categoria) setCategoriaActual(categoria)
       setPidiendoResultado(null)
-      // Aviso de confirmación (cowork, 08/11 11:15).
+      // 30/11 (Ramiro, bug): "Lleva X pts" sumaba r.data.puntos a mano, sin mirar si contaba de
+      // verdad para la compe — se recarga del servidor en vez de sumar aquí.
+      await cargarMisResultadosPara(seleccionado)
+      // 30/11 (Ramiro): avisa al mapa de la cabecera (App.jsx) para que vuelva a pedir sus datos
+      // — si no, el nº de tops/bonus de cada bloque se queda desactualizado hasta un F5.
+      window.dispatchEvent(new CustomEvent('blokes:compe-resultado-cambiado'))
+      // Aviso de confirmación (cowork, 08/11 11:15). 30/11 20:25, punto 3: formato bien visible
+      // y el mismo en los 3 sitios. Punto 4: el diálogo de "fuera de tiempo" es SOLO para un
+      // resultado NUEVO — corregir o quitar uno que ya existía nunca lo enseña.
       if (resultado !== 'ninguno') {
-        setAviso(`✓ ${resultado === 'top' ? 'Top' : 'Bonus'} · +${puntosDespues} pts apuntado a ${seleccionado.nombreMostrar} (bloque ${p.numero})`)
+        setAviso(`✓ Apuntado: ${resultado === 'top' ? 'TOP' : 'BONUS'} en el bloque ${p.numero} para ${seleccionado.nombreMostrar} · +${puntosDespues} pts`)
         setTimeout(() => setAviso(null), 3000)
+        if (r?.data?.fueraDeVentana && r?.data?.eraNuevo) {
+          setAvisoTiempo({ numero: p.numero, resultado, nombre: seleccionado.nombreMostrar })
+        }
       }
       // Cowork, 09/11 05:30: "los profes loguean los tops de varios usuarios, un profe suele
       // apuntar varios bloques seguidos a la misma persona" — ya NO vuelve sola a la búsqueda
@@ -462,6 +736,12 @@ function RecepcionTab({ bloques, competitionId }) {
             busy={guardando}
           />
         )}
+        {avisoTiempo && (
+          <FueraDeTiempoModal
+            numero={avisoTiempo.numero} resultado={avisoTiempo.resultado} nombre={avisoTiempo.nombre}
+            onCerrar={() => setAvisoTiempo(null)}
+          />
+        )}
         {aviso && <p className="compe-recepcion-aviso">{aviso}</p>}
         {err && <p className="compe-page__error">{err}</p>}
         <div className="compe-page__grid">
@@ -475,6 +755,27 @@ function RecepcionTab({ bloques, competitionId }) {
             />
           ))}
         </div>
+        {/* 2/12 (Ramiro, URGENTE, compe 7): olvidos de recepción fuera de la ventana de 2 h —
+            solo un socio ve este botón; en cuanto fuerza uno, deja de salir aquí (ya cuenta). */}
+        {esSocio && bloques.some(b => misResultados[b.compBlockId]?.fueraDeVentana) && (
+          <div className="compe-page__grid" style={{ marginTop: 12 }}>
+            <p className="compe-page__muted">Fuera de la ventana de 2 h — solo socios pueden hacer que cuenten igual:</p>
+            <ul className="compe-recepcion-lista">
+              {bloques.filter(b => misResultados[b.compBlockId]?.fueraDeVentana).map(b => (
+                <li key={b.compBlockId}>
+                  Bloque {b.numero} — {misResultados[b.compBlockId].top ? 'Top' : 'Bonus'}{' '}
+                  <button
+                    type="button" className="compe-intentos-link"
+                    disabled={forzandoCompBlockId === b.compBlockId}
+                    onClick={() => forzarDentroTiempo(b.compBlockId)}
+                  >
+                    {forzandoCompBlockId === b.compBlockId ? 'Guardando…' : 'Contar igual'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     )
   }
@@ -508,13 +809,13 @@ function RecepcionTab({ bloques, competitionId }) {
       )}
 
       {!mostrarCrear ? (
-        <button type="button" className="compe-intentos-link" onClick={() => { setMostrarCrear(true); setCrearNombre(q) }}>
+        <button type="button" className="compe-intentos-link" onClick={() => { setMostrarCrear(true); setCrearNombre(q); setDupesRapido(null) }}>
           No está en la lista — pase de día sin cuenta
         </button>
       ) : (
         <div className="compe-page__grid" style={{ marginTop: 12 }}>
           <label className="compe-grp-field">Nombre
-            <input className="compe-recepcion-input" type="text" value={crearNombre} onChange={e => setCrearNombre(e.target.value)} />
+            <input className="compe-recepcion-input" type="text" value={crearNombre} onChange={e => { setCrearNombre(e.target.value); setDupesRapido(null) }} />
           </label>
           <label className="compe-grp-field">Teléfono (opcional)
             <input className="compe-recepcion-input" type="text" value={crearTelefono} onChange={e => setCrearTelefono(e.target.value)} />
@@ -522,7 +823,26 @@ function RecepcionTab({ bloques, competitionId }) {
           <label className="compe-grp-field">Email (opcional)
             <input className="compe-recepcion-input" type="email" value={crearEmail} onChange={e => setCrearEmail(e.target.value)} />
           </label>
-          <button className="compe-bloque__guardar" disabled={creando} onClick={crearRapido}>{creando ? 'Creando…' : 'Crear y apuntar'}</button>
+          {/* 02/12 URGENTE: "¿Es esta persona?" antes de crear un duplicado — un click apunta
+              directo sobre la que ya existe, sin crear nada nuevo. */}
+          {dupesRapido && dupesRapido.length > 0 && (
+            <div className="compe-page__grid" style={{ gridColumn: '1 / -1' }}>
+              <p className="compe-page__muted">Ya hay alguien con un nombre parecido — ¿es esta persona?</p>
+              <ul className="compe-recepcion-lista">
+                {dupesRapido.map((c, i) => (
+                  <li key={i}>
+                    <button type="button" className="compe-recepcion-resultado" onClick={() => elegirDupeRapido(c)}>{c.nombre}</button>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" className="compe-intentos-link" onClick={() => crearRapido(true)} disabled={creando}>
+                No es ninguna — crear de todas formas
+              </button>
+            </div>
+          )}
+          {!dupesRapido && (
+            <button className="compe-bloque__guardar" disabled={creando} onClick={() => crearRapido()}>{creando ? 'Creando…' : 'Crear y apuntar'}</button>
+          )}
         </div>
       )}
     </div>

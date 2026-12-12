@@ -12,7 +12,7 @@ export default function TareasIndexPage() {
   return (
     <div className="tareas-idx">
       <nav className="tareas-idx__tabs">
-        <NavLink to="/tareas/crear-bloke" className="tareas-idx__tab">Crear bloke</NavLink>
+        <NavLink to="/tareas/crear-bloke" className="tareas-idx__tab">Crear/Editar Bloke</NavLink>
         <NavLink to="/tareas/organizacion" className="tareas-idx__tab">Organización</NavLink>
         <NavLink to="/tareas/estadisticas" className="tareas-idx__tab">Estadísticas</NavLink>
       </nav>

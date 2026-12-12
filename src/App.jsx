@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation } from 'react-router-dom'
 import MainPage from './pages/MainPage'
-import AdminApp from './admin/AdminApp'
+import BlokeManagerPage from './admin/BlokeManagerPage'
 import StatsPage from './pages/StatsPage'
 import TareasIndexPage from './pages/TareasIndexPage'
 import OrganizacionPage from './pages/OrganizacionPage'
@@ -32,11 +32,13 @@ import { useDiarioAccess, useDiarioItems, diarioPendientes } from './hooks/useDi
 import logotipo from './assets/brand/logotipo-4-tintas-iso-negro.png'
 import logotipoOscuro from './assets/brand/logotipo-4-tintas-iso-negro-oscuro.png'
 import isotipo from './assets/brand/isotipo-negro-2-tintas.png'
+import mapaEquipacion from './assets/mapa-equipacion.jpg'
 import './App.css'
 
 // Imagen corporativa: enlaces de la cabecera
 const CLASES_URL = 'https://rocomadrid.com/club/actividades-para-socios/'
 const TECNIFICACION_URL = 'https://rocomadrid.com/club/tecnificacion/'
+const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 
@@ -205,6 +207,28 @@ export default function App() {
     return () => window.removeEventListener('blokes:resaltar-subsala', onResaltar)
   }, [])
 
+  // Mapa de la pared durante la compe activa (Ramiro, 29/11, punto 6): con modo compe los
+  // bloques son borrador y no cuentan en el mapa de salas de siempre (sale vacío) — mientras
+  // hay compe, el mapa de la cabecera pasa a la pared con los bloques reales. Público (sin
+  // login), mismo endpoint que /compe y la tele.
+  // 30/11 (Ramiro: "al marcar un bloque como hecho no refresca el mapa de arriba, tengo que dar
+  // F5") — antes solo se pedía una vez al cargar la página, así que los tops/bonus del mapa se
+  // quedaban desactualizados en cuanto alguien apuntaba un resultado sin recargar. Ahora también
+  // se vuelve a pedir cuando MainPage/CompePage avisan con el evento "blokes:compe-resultado-
+  // cambiado" (apuntar o quitar un top/bonus, desde Colección o desde /compe).
+  const [compeEstado, setCompeEstado] = useState(null)
+  useEffect(() => {
+    const cargarCompeEstado = () => {
+      fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/estado`)
+        .then(r => r.json())
+        .then(j => setCompeEstado(j?.data?.activo ? j.data : null))
+        .catch(() => {})
+    }
+    cargarCompeEstado()
+    window.addEventListener('blokes:compe-resultado-cambiado', cargarCompeEstado)
+    return () => window.removeEventListener('blokes:compe-resultado-cambiado', cargarCompeEstado)
+  }, [])
+
   // El mapa de salas se pliega por defecto en móvil/tablet (Ramiro, 09/11 06:26: "la cabecera
   // ocupa toda la primera pantalla" — el mapa era buena parte de eso, y además los círculos se
   // salían del dibujo en pantallas estrechas). En ordenador sigue siempre abierto.
@@ -229,6 +253,59 @@ export default function App() {
       body: JSON.stringify({ tipo: 'standalone_open' }),
     }).catch(() => {})
   }, [])
+
+  // Contenido del mapa de la cabecera. Todo lo que usa (mapaAbierto, compeEstado, subsalaStats,
+  // subsalaResaltada, hechosPorSubsala) ya está declarado más arriba en este punto.
+  const mapaContenido = (
+    <>
+      {/* 23/11: con el mapa oculto, en su sitio queda el isotipo (solo en ordenador) */}
+      {!mapaAbierto && <img src={isotipo} alt="" aria-hidden="true" className="app-header__salas-iso" />}
+      {/* 29/11, punto 6: con compe activa, el mapa de salas de siempre sale vacío (los
+          bloques de la compe son borrador, no cuentan ahí) — se enseña en su lugar el
+          mapa de la pared con los bloques reales. Al apagar la compe, vuelve solo
+          (compeEstado deja de llegar activo y este bloque deja de pintarse). */}
+      {mapaAbierto && compeEstado && <MapaCompeHeader bloques={compeEstado.bloques} />}
+      {mapaAbierto && !compeEstado && <img
+        src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
+        alt="Salas Rocoteca Madrid"
+        className="app-header__salas"
+      />}
+      {mapaAbierto && !compeEstado && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
+        const colorCounts = subsalaStats[subsala]
+        const resaltada = subsalaResaltada === subsala
+        // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
+        // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
+        // enseña un marcador, para que resaltar no se quede sin efecto visible.
+        if (!colorCounts && !resaltada) return null
+        return (
+          <div
+            key={subsala}
+            className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
+            style={{ position: 'absolute', ...pos }}
+          >
+            {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
+              <div
+                key={color}
+                className="map-bubble"
+                style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text }}
+              >
+                {count}
+              </div>
+            )) : (
+              <div className="map-bubble map-bubble--marcador" />
+            )}
+            {(hechosPorSubsala[subsala] || []).slice(0, 6).map((color, i) => (
+              <span key={'hecho-' + i} className="map-sticker" title="Lo has completado"
+                style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text, '--giro': ((i % 3) - 1) * 9 + 'deg' }}>✓</span>
+            ))}
+            {(hechosPorSubsala[subsala] || []).length > 6 && (
+              <span className="map-sticker map-sticker--mas">+{hechosPorSubsala[subsala].length - 6}</span>
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
 
   return (
     <BrowserRouter basename={detectBasename()}>
@@ -286,20 +363,6 @@ export default function App() {
                       una sesión de prueba. En la cuenta tablet real (sin simular nada) se deja
                       como siempre. */}
                   {/* 22/11 (Álvaro): sin apodo ni «Log out» aquí */}
-                  {sd.userRoleReal === 'socio' && <VerComoSelector sd={sd} />}
-                  {/* Profe/Eva (de verdad, o un socio viendo como Profe/Eva — se mira el rol
-                      EFECTIVO para que vean exactamente el mismo botón): su único "ver como"
-                      es pasar a la cuenta tablet y volver (Ramiro, 08/11 21:19).
-                      🐞 Ramiro 12/11 16:30: una vez YA en modo tablet, el rol efectivo pasa a
-                      ser "tablet" (no "profesor"/"gestion"), así que esta condición escondía el
-                      botón entero — con él se iba también el "mantén pulsado para salir" de
-                      dentro, y un profe se quedaba sin ninguna salida (a diferencia de un
-                      socio, que siempre tiene el banner "Viendo como..." aparte). Se añade el
-                      caso "ya estoy en tablet, entré como profe/gestión real" para que el botón
-                      (ahora en su versión "salir") siga ahí. */}
-                  {(['profesor', 'gestion'].includes(sd.userRole)
-                    || (sd.userRole === 'tablet' && ['profesor', 'gestion'].includes(sd.userRoleReal))
-                  ) && <ModoTabletToggleSimple sd={sd} />}
                   {sd.subscription && (
                     <div className="app-header__sub">
                       <span className={`app-header__sub-dot app-header__sub-dot--${sd.subscription.status === 'active' ? 'active' : 'inactive'}`} />
@@ -322,22 +385,41 @@ export default function App() {
                     </div>
                   )}
                   {/* 22/11 (Álvaro): con sesión no salen «Apúntate…» ni «Instalar la app» */}
-                  {/* Salir, discreto. En «Ver como: Tablet» no sale: cerraría la sesión REAL de
-                      quien lo simula (cowork, 09/11 09:05). */}
-                  {!(sd.userRole === 'tablet' && sd.userRoleReal !== 'tablet') && (
-                    <button type="button" className="app-header__salir" onClick={() => setLogoutOpen(true)}>Salir</button>
-                  )}
-                  {/* 22/11: botón corto «Mapa» (marcado cuando está a la vista); 23/11: ☀️/🌙 a su derecha */}
-                  <span className="app-header__mapa-tema">
-                    <button
-                      type="button" className={`app-header__mapa-toggle${mapaAbierto ? ' app-header__mapa-toggle--on' : ''}`}
-                      onClick={() => setMapaAbierto(v => !v)}
-                      title={mapaAbierto ? 'Ocultar el mapa de salas' : 'Ver el mapa de salas'}
-                    >
-                      Mapa
-                    </button>
-                    <TemaToggle />
-                  </span>
+                  {/* 28/11: Ver como / Modo tablet / Salir / Mapa / tema, todos en la misma fila
+                      que Mapa, pegados a la derecha, mismo estilo de botón — antes salían
+                      sueltos y Salir se veía como un enlace pequeño (Ramiro, captura móvil). */}
+                  <div className="app-header__acciones">
+                    {sd.userRoleReal === 'socio' && <VerComoSelector sd={sd} />}
+                    {/* Profe/Eva (de verdad, o un socio viendo como Profe/Eva — se mira el rol
+                        EFECTIVO para que vean exactamente el mismo botón): su único "ver como"
+                        es pasar a la cuenta tablet y volver (Ramiro, 08/11 21:19).
+                        🐞 Ramiro 12/11 16:30: una vez YA en modo tablet, el rol efectivo pasa a
+                        ser "tablet" (no "profesor"/"gestion"), así que esta condición escondía el
+                        botón entero — con él se iba también el "mantén pulsado para salir" de
+                        dentro, y un profe se quedaba sin ninguna salida (a diferencia de un
+                        socio, que siempre tiene el banner "Viendo como..." aparte). Se añade el
+                        caso "ya estoy en tablet, entré como profe/gestión real" para que el botón
+                        (ahora en su versión "salir") siga ahí. */}
+                    {(['profesor', 'gestion'].includes(sd.userRole)
+                      || (sd.userRole === 'tablet' && ['profesor', 'gestion'].includes(sd.userRoleReal))
+                    ) && <ModoTabletToggleSimple sd={sd} />}
+                    {/* Salir. En «Ver como: Tablet» no sale: cerraría la sesión REAL de quien lo
+                        simula (cowork, 09/11 09:05). */}
+                    {!(sd.userRole === 'tablet' && sd.userRoleReal !== 'tablet') && (
+                      <button type="button" className="app-header__salir" onClick={() => setLogoutOpen(true)}>Salir</button>
+                    )}
+                    {/* 22/11: botón corto «Mapa» (marcado cuando está a la vista); 23/11: ☀️/🌙 a su derecha */}
+                    <span className="app-header__mapa-tema">
+                      <button
+                        type="button" className={`app-header__mapa-toggle${mapaAbierto ? ' app-header__mapa-toggle--on' : ''}`}
+                        onClick={() => setMapaAbierto(v => !v)}
+                        title={mapaAbierto ? 'Ocultar el mapa de salas' : 'Ver el mapa de salas'}
+                      >
+                        Mapa
+                      </button>
+                      <TemaToggle />
+                    </span>
+                  </div>
                 </div>
               </>
             ) : (
@@ -369,48 +451,12 @@ export default function App() {
             )}
           </div>
 
+          {/* 30/11 (Ramiro): quitado el botón ⛶ de pantalla completa — sobraba y descolocaba la
+              cabecera (quedaba flotando en el hueco vacío a la derecha del mapa, en escritorio
+              y en móvil). El mapa grande ahora es SOLO al girar el móvil a horizontal, puro CSS
+              (@media orientation:landscape en App.css), sin diálogo ni botón de por medio. */}
           <div className="app-header__salas-wrap">
-            {/* 23/11: con el mapa oculto, en su sitio queda el isotipo (solo en ordenador) */}
-            {!mapaAbierto && <img src={isotipo} alt="" aria-hidden="true" className="app-header__salas-iso" />}
-            {mapaAbierto && <img
-              src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
-              alt="Salas Rocoteca Madrid"
-              className="app-header__salas"
-            />}
-            {mapaAbierto && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
-              const colorCounts = subsalaStats[subsala]
-              const resaltada = subsalaResaltada === subsala
-              // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
-              // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
-              // enseña un marcador, para que resaltar no se quede sin efecto visible.
-              if (!colorCounts && !resaltada) return null
-              return (
-                <div
-                  key={subsala}
-                  className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
-                  style={{ position: 'absolute', ...pos }}
-                >
-                  {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
-                    <div
-                      key={color}
-                      className="map-bubble"
-                      style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text }}
-                    >
-                      {count}
-                    </div>
-                  )) : (
-                    <div className="map-bubble map-bubble--marcador" />
-                  )}
-                  {(hechosPorSubsala[subsala] || []).slice(0, 6).map((color, i) => (
-                    <span key={'hecho-' + i} className="map-sticker" title="Lo has completado"
-                      style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text, '--giro': ((i % 3) - 1) * 9 + 'deg' }}>✓</span>
-                  ))}
-                  {(hechosPorSubsala[subsala] || []).length > 6 && (
-                    <span className="map-sticker map-sticker--mas">+{hechosPorSubsala[subsala].length - 6}</span>
-                  )}
-                </div>
-              )
-            })}
+            {mapaContenido}
           </div>
 
           <SaludoSeccion sd={sd} />
@@ -488,7 +534,7 @@ export default function App() {
             </Route>
             <Route path="/mis-blokes" element={<Navigate to="/progreso/yo" replace />} />
             <Route path="/tareas" element={<TareasIndexPage />}>
-              <Route path="crear-bloke" element={<AdminApp />} />
+              <Route path="crear-bloke" element={<BlokeManagerPage />} />
               <Route path="organizacion" element={<OrganizacionPage />} />
               <Route path="estadisticas" element={<StatsPage />} />
             </Route>
@@ -597,6 +643,115 @@ function SaludoSeccion({ sd }) {
     <div className="app-header__saludo">
       {nombre && <strong className="app-header__hola">Hola, {nombre}</strong>}
       {frase && <span className="app-header__frase">{frase}</span>}
+    </div>
+  )
+}
+
+// Organización/CompBlockFicha guarda el color en español y en mayúsculas (grade_color: VERDE,
+// AZUL...), no las claves de COLOR_BUBBLE de aquí (verde, azul en minúscula e inglés en
+// algunos casos) — sin esta traducción, COLOR_BUBBLE[b.color] siempre da undefined y el
+// fallback pintaba TODOS los bloques en verde, pareciendo un único color (cowork, 29/11 19:06).
+const GRADO_COMPE_A_COLOR_BUBBLE = {
+  INTRO: 'green', VERDE: 'green', AZUL: 'blue', AMARILLO: 'yellow',
+  ROJO: 'red', NEGRO: 'black', BLANCO: 'blanco',
+}
+
+// Mapa de la pared en la cabecera mientras hay compe activa (Ramiro, 29/11, punto 6) — mismos
+// bloques, xPct/yPct y color de dificultad que el mapa de Organización y la tele.
+function MapaCompeHeader({ bloques }) {
+  // 29/11 19:48 (Ramiro, anula lo de navegar a /compe): tocar un número NO lleva a ningún
+  // sitio — enseña un aviso pequeño junto al número con los totales de ese bloque (de toda la
+  // compe), que se cierra solo a los 3,5 s o al tocar fuera.
+  const [abierto, setAbierto] = useState(null)
+  useEffect(() => {
+    if (abierto == null) return
+    const timer = setTimeout(() => setAbierto(null), 3500)
+    const fuera = () => setAbierto(null)
+    document.addEventListener('pointerdown', fuera)
+    return () => { clearTimeout(timer); document.removeEventListener('pointerdown', fuera) }
+  }, [abierto])
+  const colocados = bloques.filter(b => b.xPct != null && b.yPct != null)
+  const bloqueAbierto = colocados.find(b => b.compBlockId === abierto) || null
+  // 01/12 (Álvaro): solo en modo compe, a la izquierda del mapa (en el móvil, debajo) los tops y
+  // bonus de cada bloque a la vista, sin tener que tocar cada número. Mismos datos que el aviso.
+  const ordenados = [...bloques].sort((a, b) => (+a.numero || 0) - (+b.numero || 0))
+  const burbuja = b => {
+    const info = COLOR_BUBBLE[GRADO_COMPE_A_COLOR_BUBBLE[b.color]] || null
+    return { background: info?.bg || '#fbbf24', color: info?.text || '#1a1400' }
+  }
+  // Ordenador: 2 columnas a la izquierda del mapa. Móvil: 3 columnas debajo (cabe en 390 px).
+  const enColumnas = n => {
+    const porCol = Math.ceil(ordenados.length / n)
+    return Array.from({ length: n }, (_, i) => ordenados.slice(i * porCol, (i + 1) * porCol)).filter(c => c.length)
+  }
+  const tabla = (n, extra) => (
+    <div className={`map-compe-tabla ${extra}`} aria-label="Tops y bonus por bloque">
+      {enColumnas(n).map((col, i) => (
+        <table key={i}>
+          <thead><tr><th>Nº</th><th>Tops</th><th>Bonus</th></tr></thead>
+          <tbody>
+            {col.map(b => (
+              <tr key={b.compBlockId}>
+                <td><span className="map-compe-tabla__num" style={burbuja(b)}>{b.numero}</span></td>
+                <td>{b.tops || 0}</td>
+                <td>{b.bonus || 0}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ))}
+    </div>
+  )
+  return (
+    <div className="map-compe-con-tabla">
+      {tabla(ordenados.length > 10 ? 2 : 1, 'map-compe-tabla--lado')}
+      {/* 29/11 19:06 (cowork): los números salían fuera de la imagen — con object-fit:contain en
+          un contenedor más ancho que la foto (1600×570), la imagen queda centrada con huecos a
+          los lados y un % de la IMAGEN ya no coincide con el mismo % del CONTENEDOR. Este marco
+          fuerza la misma proporción que la foto (sin huecos), así las burbujas se colocan
+          relativas a la imagen de verdad. */}
+    <div className="map-compe-frame">
+      <img
+        src={mapaEquipacion}
+        alt="Mapa de la pared — compe en marcha"
+        className="app-header__salas app-header__salas--compe"
+      />
+      {colocados.map(b => {
+        const colorKey = GRADO_COMPE_A_COLOR_BUBBLE[b.color] || null
+        const colorInfo = colorKey ? COLOR_BUBBLE[colorKey] : null
+        return (
+          <button
+            key={b.compBlockId}
+            type="button"
+            className="map-compe-bloque"
+            style={{
+              left: `${b.xPct}%`, top: `${b.yPct}%`,
+              background: colorInfo?.bg || '#fbbf24',
+              color: colorInfo?.text || '#1a1400',
+            }}
+            onClick={e => { e.stopPropagation(); setAbierto(v => v === b.compBlockId ? null : b.compBlockId) }}
+            title={`Bloque ${b.numero}`}
+          >
+            {b.numero}
+          </button>
+        )
+      })}
+      {bloqueAbierto && (
+        <div
+          className="map-compe-aviso"
+          style={{ left: `${bloqueAbierto.xPct}%`, top: `${bloqueAbierto.yPct}%` }}
+          onPointerDown={e => e.stopPropagation()}
+        >
+          {(bloqueAbierto.tops || bloqueAbierto.bonus) ? (
+            <>Bloque {bloqueAbierto.numero} · {(bloqueAbierto.color || '').toLowerCase()} — {bloqueAbierto.tops || 0} tops · {bloqueAbierto.bonus || 0} bonus</>
+          ) : (
+            <>Bloque {bloqueAbierto.numero} · todavía sin tops</>
+          )}
+        </div>
+      )}
+    </div>
+      {/* En el móvil y tablet: la misma tabla, debajo del mapa */}
+      {tabla(3, 'map-compe-tabla--debajo')}
     </div>
   )
 }

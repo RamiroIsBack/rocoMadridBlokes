@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import cartelCompe from '../assets/cartel-compe-1fase-26-27.jpg'
@@ -51,6 +51,39 @@ function renderSlide(slide, onImgError) {
           />
         </div>
       )}
+    </div>
+  )
+}
+
+// 5/12 (Ramiro, "todo lo que teníamos"): estadísticas vivas de la Colección — auto-refrescada
+// desde el backend (tipo 'mapa_blokes'); ver la nota larga junto a blokes_tele_refrescar_mapa_
+// blokes() en progreso-extension1-1.php sobre por qué esto NO es el mapa con burbujas
+// posicionadas (no hay coordenadas para blokes normales, solo para los de una compe).
+function renderMapaBlokes(stats) {
+  return (
+    <div className="td-content-inner">
+      <p className="td-slide-title">🧗 Los Blokes</p>
+      <div className="td-row">
+        <div className="td-stat"><strong>{stats.total}</strong><span>bloques en la Colección</span></div>
+        <div className="td-stat"><strong>{stats.nuevosSemana}</strong><span>nuevos esta semana</span></div>
+      </div>
+      {stats.masValorado && (
+        <p className="td-slide-text">⭐ Más valorado: <strong>{stats.masValorado.titulo}</strong>{stats.masValorado.sala ? ` · ${stats.masValorado.sala}` : ''}</p>
+      )}
+    </div>
+  )
+}
+
+// Vídeo de un bloke ya hecho (tipo 'video_bloke', el más reciente con vídeo en su galería) —
+// silenciado, en bucle, con el mismo rótulo que pedía la nota (nombre/color/sala/equipador). Si
+// el vídeo falla al cargar, avanza de fase al momento (mismo patrón que el resto de imágenes).
+function renderVideoBloke(video, onError) {
+  const rotulo = [video.color, video.sala, video.equipador ? `equipado por ${video.equipador}` : ''].filter(Boolean).join(' · ')
+  return (
+    <div className="td-content-inner">
+      <video className="td-video" src={video.videoUrl} autoPlay muted loop playsInline onError={onError} />
+      <p className="td-slide-title">{video.titulo}</p>
+      {rotulo && <p className="td-slide-text">{rotulo}</p>}
     </div>
   )
 }
@@ -224,20 +257,95 @@ export default function CompeDirectoPage() {
   // desde el "onError" del cartel (saltar de fase ya mismo si la imagen no carga, en vez de
   // esperar los 22 s completos con el hueco roto en pantalla).
   const temporadaCatsConGente = (temporada?.categorias || []).filter(c => (c.clasificacion || []).length > 0)
-  const avanzarFase = () => {
+  // 5/12 (Ramiro): "Resultados <compe>" — un anuncio más del carrusel (tipo 'resultados_compe',
+  // gestionado en Supervisión → Tele), pero NO dura ROTACION_MS como el resto: tiene que dar una
+  // vuelta completa a su propia rotación interna (Masculina, Femenina, Infantil y Mapa, con la
+  // misma duración por página que en directo) antes de ceder el turno — ver onVueltaResultadosCompe
+  // más abajo y el "force" de avanzarFase. Nunca entra en la lista de 'slide' normal (no tiene
+  // imagen/texto/QR, lo pinta aparte CompeClasificacionLive).
+  // 5/12 (bug real, probado en vivo — "se queda clavada en una diapositiva"): estos filtros se
+  // recalculaban en cada render como un array NUEVO; usados tal cual como dependencia de un
+  // useEffect (comparación por referencia, no por contenido), el efecto se desmontaba y volvía a
+  // montar en CADA render, así que el setTimeout de avanzarSlide nunca llegaba a cumplirse —
+  // useMemo (clave real: la lista de slides, o los datos ya cargados) arregla la referencia.
+  const resultadosCompeSlides = useMemo(
+    () => slides.filter(s => s.tipo === 'resultados_compe' && s.competitionId),
+    [slides]
+  )
+  // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke tienen su propio render (su
+  // `texto` lleva datos en JSON, no un texto para enseñar tal cual) — 'tecnificacion'/'clases'
+  // en cambio SÍ encajan en el genérico de siempre (título/texto/QR) y se quedan dentro de
+  // slidesNormales sin tocar nada más.
+  const mapaBlokesSlide = useMemo(() => slides.find(s => s.tipo === 'mapa_blokes') || null, [slides])
+  const videoBlokeSlide = useMemo(() => slides.find(s => s.tipo === 'video_bloke') || null, [slides])
+  const statsBlokes = useMemo(() => { try { return mapaBlokesSlide ? JSON.parse(mapaBlokesSlide.texto) : null } catch { return null } }, [mapaBlokesSlide])
+  const videoBloke = useMemo(() => { try { return videoBlokeSlide ? JSON.parse(videoBlokeSlide.texto) : null } catch { return null } }, [videoBlokeSlide])
+  const slidesNormales = useMemo(
+    () => slides.filter(s => !['resultados_compe', 'mapa_blokes', 'video_bloke'].includes(s.tipo)),
+    [slides]
+  )
+  const [datosCompePorId, setDatosCompePorId] = useState({})
+  useEffect(() => {
+    resultadosCompeSlides.forEach(s => {
+      if (datosCompePorId[s.competitionId]) return
+      fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/clasificacion?competitionId=${s.competitionId}`)
+        .then(r => r.json())
+        .then(j => { if (j?.data) setDatosCompePorId(prev => ({ ...prev, [s.competitionId]: j.data })) })
+        .catch(() => {})
+    })
+  }, [resultadosCompeSlides]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Solo entran en la rotación las que ya tienen datos Y algo que enseñar (alguien clasificado o
+  // el mapa con bloques colocados) — una compe cerrada sin ningún resultado nunca se quedaría
+  // "atascada" en una vuelta que no puede completar (sin categorías ni Mapa, la rotación interna
+  // de CompeClasificacionLive no arranca y onVueltaCompleta nunca llegaría a llamarse).
+  const resultadosCompeDisponibles = useMemo(() => resultadosCompeSlides.filter(s => {
+    const d = datosCompePorId[s.competitionId]
+    if (!d) return false
+    return (d.categorias || []).some(c => (c.clasificacion || []).length > 0) || (d.bloques || []).some(b => b.xPct != null)
+  }), [resultadosCompeSlides, datosCompePorId])
+  const [resultadosIdx, setResultadosIdx] = useState(0)
+  const resultadosActual = resultadosCompeDisponibles[resultadosIdx % resultadosCompeDisponibles.length] || null
+  const datosResultadosActual = resultadosActual ? datosCompePorId[resultadosActual.competitionId] : null
+
+  const avanzarFase = (force = false) => {
     setVistaPrecompe(v => {
-      const fases = ['cuenta', 'mapa']
-      if (slides.length > 0) fases.push('slide')
-      if (ligaSemana.length > 0) fases.push('liga')
-      if (temporadaCatsConGente.length > 0) fases.push('temporada')
+      // Mientras se ve "Resultados", el reloj de fuera (ROTACION_MS) no la interrumpe a medio
+      // dar la vuelta — solo avanza cuando onVueltaResultadosCompe la fuerza de verdad.
+      if (v === 'resultadosCompe' && !force) return v
+      // 5/12 (punto 5, "que arranque directo en el carrusel"): "cuenta"/"mapa" no tienen NADA que
+      // enseñar sin una "próxima" compe programada (ni cartel ni mapa de bloques colocados) — sin
+      // proxima no entran en la rotación, así nunca se pierde tiempo en una fase en blanco.
+      const fases = proxima ? ['cuenta', 'mapa'] : []
+      if (slidesNormales.length > 0) fases.push('slide')
+      // 5/12 (Ramiro, tele ya con la compe cerrada): mientras el bloque «Resultados <compe>»
+      // esté en el carrusel (hasta su fecha de fin, igual que cualquier diapositiva — ver
+      // resultadosCompeDisponibles), "Esta semana han subido" y la clasificación de temporada
+      // confunden (parece que sigue habiendo gente subiendo EN la compe): se ocultan mientras
+      // dure, y vuelven solas cuando el bloque caduque (resultadosCompeDisponibles pasa a []).
+      const resultadosActivo = resultadosCompeDisponibles.length > 0
+      if (!resultadosActivo && ligaSemana.length > 0) fases.push('liga')
+      if (!resultadosActivo && temporadaCatsConGente.length > 0) fases.push('temporada')
+      if (resultadosActivo) fases.push('resultadosCompe')
+      // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke, auto-creadas desde el
+      // backend (Supervisión → Tele las gestiona como cualquier otra, marcadas auto).
+      if (statsBlokes) fases.push('mapaBlokes')
+      if (videoBloke) fases.push('videoBloke')
+      if (fases.length === 0) return v
       const i = fases.indexOf(v)
-      return fases[(i + 1) % fases.length] ?? 'cuenta'
+      return fases[(i + 1) % fases.length] ?? fases[0]
     })
   }
+  const onVueltaResultadosCompe = () => {
+    setResultadosIdx(i => (resultadosCompeDisponibles.length ? (i + 1) % resultadosCompeDisponibles.length : 0))
+    avanzarFase(true)
+  }
   useEffect(() => {
-    const id = setInterval(avanzarFase, ROTACION_MS)
+    const id = setInterval(() => avanzarFase(), ROTACION_MS)
     return () => clearInterval(id)
-  }, [slides.length, ligaSemana.length, temporadaCatsConGente.length])
+    // !!proxima (nunca el objeto suelto): /compe/proxima se repide cada 30 s y da un objeto
+    // NUEVO cada vez aunque el contenido sea el mismo — como dependencia directa reiniciaría
+    // este intervalo cada 30 s (menos que ROTACION_MS=22 s, pero frágil igual) sin necesidad.
+  }, [!!proxima, slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length, !!statsBlokes, !!videoBloke]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let activo = true
@@ -286,13 +394,13 @@ export default function CompeDirectoPage() {
     return () => { activo = false; clearInterval(id) }
   }, [])
 
-  const avanzarSlide = () => setSlideIndex(i => (slides.length ? (i + 1) % slides.length : 0))
+  const avanzarSlide = () => setSlideIndex(i => (slidesNormales.length ? (i + 1) % slidesNormales.length : 0))
   useEffect(() => {
-    if (slides.length < 2) return
-    const dur = (slides[slideIndex]?.duracionSeg || 12) * 1000
+    if (slidesNormales.length < 2) return
+    const dur = (slidesNormales[slideIndex]?.duracionSeg || 12) * 1000
     const id = setTimeout(avanzarSlide, dur)
     return () => clearTimeout(id)
-  }, [slides, slideIndex])
+  }, [slidesNormales, slideIndex])
 
   // Si "han subido" no cabe entera (más de LIGA_POR_PAGINA), se reparte en varias páginas que
   // van rotando solas mientras la fase "liga" esté en pantalla — nunca se corta por abajo.
@@ -372,12 +480,15 @@ export default function CompeDirectoPage() {
     const cuentaProxima = proxima ? cuentaAtras(proxima.compDate, proxima.compEndDate) : null
     const bloquesColocados = (proxima?.bloques || []).filter(b => b.xPct != null)
     const mostrarMapa = vistaPrecompe === 'mapa' && bloquesColocados.length > 0
-    const mostrarSlide = vistaPrecompe === 'slide' && slides.length > 0
-    const slideActual = slides[slideIndex] || null
+    const mostrarSlide = vistaPrecompe === 'slide' && slidesNormales.length > 0
+    const slideActual = slidesNormales[slideIndex] || null
     const mostrarLiga = vistaPrecompe === 'liga' && ligaSemana.length > 0
     const ligaPaginaActual = ligaPaginas[ligaPageIdx % ligaPaginas.length] || []
     const mostrarTemporada = vistaPrecompe === 'temporada' && temporadaCatsConGente.length > 0
     const temporadaCatActual = temporadaCatsConGente[temporadaCatIdx % temporadaCatsConGente.length] || null
+    const mostrarResultadosCompe = vistaPrecompe === 'resultadosCompe' && resultadosActual && datosResultadosActual
+    const mostrarMapaBlokes = vistaPrecompe === 'mapaBlokes' && statsBlokes
+    const mostrarVideoBloke = vistaPrecompe === 'videoBloke' && videoBloke
 
     if (err && !proxima) {
       return (
@@ -392,19 +503,63 @@ export default function CompeDirectoPage() {
         </div>
       )
     }
-    if (!proxima) {
-      // Tele del Roco: sin compe en marcha ni programada, rota las diapositivas de
-      // Superadmin → Tele (cartel, promociones, Instala Blokes...) en vez de quedarse en un
-      // mensaje muerto.
-      const slide = slides[slideIndex] || null
+    // 5/12 (Ramiro): "Resultados <compe>" — se pinta igual haya o no una próxima compe
+    // programada, así que va ANTES de la bifurcación proxima/!proxima de abajo. Mismo
+    // esqueleto (header + CompeClasificacionLive) que la compe en directo, pero con
+    // "Clasificación final" en vez de la cuenta atrás — misma duración por página (PAGE_MS en
+    // CompeClasificacionLive) y mismas medidas fluidas, incluida 960×540.
+    if (mostrarResultadosCompe) {
+      return (
+        <div className="td-page" style={pageStyle}>
+          <BotonPantallaCompleta />
+          <header className="td-live-header">
+            <div className="td-live-header-left">
+              <Logo className="td-logo" />
+              <h1 className="td-live-title">{resultadosActual.titulo}</h1>
+            </div>
+            <div className="td-live-header-right">
+              <div className="td-muted">Clasificación final</div>
+            </div>
+          </header>
+          <div className="td-live-body-wrap">
+            <CompeClasificacionLive
+              clasif={datosResultadosActual}
+              totalBloques={(datosResultadosActual.bloques || []).length}
+              bloques={datosResultadosActual.bloques}
+              onVueltaCompleta={onVueltaResultadosCompe}
+              modoFinal
+            />
+          </div>
+        </div>
+      )
+    }
+    // 5/12 (Ramiro, "todo lo que teníamos"): mapa_blokes/video_bloke, igual que resultadosCompe
+    // — se pintan igual haya o no una próxima compe programada.
+    if (mostrarMapaBlokes || mostrarVideoBloke) {
       return (
         <div className="td-page" style={pageStyle}>
           <BotonPantallaCompleta />
           <div className="td-content">
+            {mostrarMapaBlokes ? renderMapaBlokes(statsBlokes) : renderVideoBloke(videoBloke, avanzarFase)}
+          </div>
+        </div>
+      )
+    }
+    if (!proxima) {
+      // Tele del Roco: sin compe en marcha ni programada, rota las diapositivas de
+      // Superadmin → Tele (cartel, promociones, Instala Blokes...) en vez de quedarse en un
+      // mensaje muerto.
+      const slide = slidesNormales[slideIndex] || null
+      return (
+        <div className="td-page" style={pageStyle}>
+          <BotonPantallaCompleta />
+          <div className="td-content">
+            {/* 5/12 (Ramiro, punto 5): quitado el mensaje "No hay compe activa ahora mismo" —
+                sin compe, la tele arranca DIRECTAMENTE en el carrusel de anuncios; este logo
+                solo se ve un instante, mientras cargan las diapositivas la primera vez. */}
             {mostrarTemporada ? renderTemporada(temporadaCatActual, (temporada?.pruebas || []).length) : mostrarLiga ? renderLigaSemana(ligaPaginaActual, ligaPaginas.length, ligaPageIdx % ligaPaginas.length) : slide ? renderSlide(slide, avanzarSlide) : (
               <div className="td-content-inner">
                 <Logo className="td-logo" style={{ height: 'min(12vh,110px)', width: 'min(12vh,110px)' }} />
-                <p className="td-sin-conexion">No hay compe activa ahora mismo.</p>
               </div>
             )}
           </div>
@@ -482,7 +637,7 @@ export default function CompeDirectoPage() {
         </div>
       </header>
       <div className="td-live-body-wrap">
-        <CompeClasificacionLive clasif={clasif} totalBloques={estado.bloques?.length} />
+        <CompeClasificacionLive clasif={clasif} totalBloques={estado.bloques?.length} bloques={estado.bloques} />
       </div>
       <footer className="td-footer">
         Apunta tus tops en la app Blokes o en recepción · Norma de honor

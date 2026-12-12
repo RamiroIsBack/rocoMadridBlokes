@@ -52,20 +52,51 @@
     object-fit: cover;
 }
 
-/* Zoom hint overlay */
-.gallery__zoom-hint {
+/* 5/12: envoltorio del vídeo de una tarjeta (ver CardVideo, ImageGallery.jsx) — solo para que
+   el ▶ pequeño de reposo se pueda anclar encima del vídeo con position:absolute; el tamaño real
+   lo sigue dando .gallery__image (misma clase que ya tenía el <video>, sin cambios). */
+.gallery__video-wrap {
+    position: relative;
+    width: 100%;
+    line-height: 0; /* evita un hueco bajo el vídeo por el line-height heredado */
+}
+
+/* ▶ pequeño siempre visible en reposo (primer fotograma quieto) — el aviso completo
+   "Click para reproducir" sigue siendo solo al pasar el ratón/tocar (ver .gallery__zoom-hint). */
+.gallery__play-badge {
     position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    bottom: 8px;
+    left: 8px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(0, 0, 0, 0.5);
+    font-size: 13px;
+    pointer-events: none;
+}
+
+/* Zoom hint — 6/12 (Ramiro, captura real): antes era una capa oscura CUBRIENDO toda la imagen/
+   vídeo (inset:0 + fondo negro al 50%), que en vídeo se veía como si bloqueara el hover y lo
+   oscureciera entero. Ahora es solo una etiqueta pequeña en la esquina superior (misma altura
+   que el badge "NUEVO", lado contrario) — nunca tapa ni oscurece la imagen/vídeo de debajo.
+   pointer-events: none (ya estaba) para que nunca corte el hover de la tarjeta. */
+.gallery__zoom-hint {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    left: auto;
+    bottom: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     opacity: 0;
     transition: opacity 0.3s ease;
     pointer-events: none;
+    z-index: 5;
 }
 
 .gallery__image-container:hover .gallery__zoom-hint,
@@ -74,11 +105,12 @@
 }
 
 .gallery__zoom-hint span {
-    background: rgba(0, 0, 0, 0.7);
-    padding: 8px 16px;
-    border-radius: 20px;
+    background: rgba(0, 0, 0, 0.65);
+    padding: 3px 9px;
+    border-radius: 12px;
     color: white;
-    font-size: 14px;
+    font-size: 11px;
+    white-space: nowrap;
 }
 
 /* Carousel controls */

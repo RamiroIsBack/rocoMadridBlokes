@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from 'react'
+import { useState, useMemo, useRef, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { useDiarioItems, useHorarios, isOpen, STATUS_LABELS, DIARIO_KINDS } from '../hooks/useDiario'
 import { useCalendar, CALENDAR_CATEGORIES } from '../hooks/useCalendar'
@@ -7,7 +7,7 @@ import { useExpenses, usePendientesCobro } from '../hooks/useSuperAdmin'
 import { usePayroll } from '../hooks/useOvertime'
 import { useBookings, depositDue } from '../hooks/useEvents'
 import {
-  useCherifsBoard, useCherifsCalendar, addCherifsMessage, addCherifsSong, deleteCherifsItem, saveCherifsIcal,
+  useCherifsBoard, useCherifsCalendar, addCherifsMessage, addCherifsSong, deleteCherifsItem, saveCherifsIcal, deleteCherifsIcal, useCherifsTasks,
 } from '../hooks/useCherifs'
 import { buildComparison } from '../utils/budget'
 import { clasesComoCronograma } from '../components/DiarioHorarios'
@@ -23,6 +23,7 @@ const sumarDias = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); co
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 const fechaCorta = iso => { const [, m, d] = iso.slice(0, 10).split('-').map(Number); return `${d} ${MESES[m - 1]}` }
 const DIAS_SEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
+const MESES_CAL = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
 const diaSemana = iso => { const [y, m, d] = iso.slice(0, 10).split('-').map(Number); return DIAS_SEM[new Date(y, m - 1, d).getDay()] }
 
 function Card({ icon, title, link, linkLabel = 'Ver →', children, className = '' }) {
@@ -93,7 +94,7 @@ function Tablon() {
   const ultimo = (data?.messages || []).find(m => new Date(m.at.replace(' ', 'T')) >= lunes)
   const delBanco = BANCO_FRASES[(diaDelAño() + desfase) % BANCO_FRASES.length]
   const deLaSemana = (data?.songs || []).filter(s => s.week === semana)
-  const anteriores = (data?.songs || []).filter(s => s.week !== semana).slice(0, 5)
+  const anteriores = (data?.songs || []).filter(s => s.week !== semana).slice(0, 30)
 
   return (
     <section className="dash-card chf-tablon">
@@ -148,8 +149,8 @@ function Tablon() {
             <button className="dash-btn dash-btn--primary" disabled={busy}>Añadir</button>
           </form>
         )}
-        {editar && anteriores.length > 0 && (
-          <details className="chf-anteriores"><summary>Semanas anteriores</summary>
+        {anteriores.length > 0 && (
+          <details className="chf-anteriores"><summary>🎵 Temazos anteriores ({anteriores.length})</summary>
             <ul className="chf-songs">{anteriores.map(s => <li key={s.id}>{s.url ? <a href={s.url} target="_blank" rel="noreferrer">{s.title || s.url}</a> : s.title}<span className="chf-songs__by"> · {s.by}</span></li>)}</ul>
           </details>
         )}
@@ -290,8 +291,9 @@ function Indicadores() {
       <Link className="dash-tile" to="/supervision?tab=grupos&vista=altas-bajas" style={{ '--tile': 'var(--state-good)' }}>
         <strong>↗</strong><span>Altas y bajas del mes</span>
       </Link>
-      <Link className="dash-tile" to="/diario?vista=horarios" style={{ '--tile': 'var(--color-accent)' }}>
-        <strong>{ahora.length}</strong><span>{ahora.length ? `Ahora en el Roco: ${ahora.map(a => a.person).join(', ')}` : 'Ahora no hay nadie en el Roco'}</span>
+      {/* 25/11: bombilla encendida (amarilla) si hay alguien en el Roco; apagada si no */}
+      <Link className={`dash-tile chf-roco${ahora.length ? ' chf-roco--on' : ''}`} to="/diario?vista=horarios" style={{ '--tile': 'var(--color-accent)' }}>
+        <strong><span className="chf-roco__bombilla" aria-hidden="true">💡</span>{ahora.length}</strong><span>{ahora.length ? `Ahora en el Roco: ${ahora.map(a => a.person).join(', ')}` : 'Ahora no hay nadie en el Roco'}</span>
       </Link>
     </div>
   )
@@ -302,11 +304,17 @@ function Indicadores() {
 function Tareas({ items }) {
   const hoy = isoHoy()
   const { data: cal } = useCalendar(sumarDias(hoy, -30), sumarDias(hoy, 30), true)
+  // 25/11: las tareas ya viven en Cherifs › Tareas; aquí las abiertas atrasadas, las de los
+  // próximos 30 días y las de prioridad Alta sin fecha (+ lo que quede en Notion sin copiar)
+  const { data: blk } = useCherifsTasks()
   const abiertas = items.filter(isOpen)
-  const notion = (cal?.items || [])
-    .filter(it => it.source !== 'blokes' && !CALENDAR_CATEGORIES.includes(it.category?.name) && !['Listo', 'Archivo'].includes(it.status?.name))
-    .sort((a, b) => (a.start || '').localeCompare(b.start || ''))
-  const atrasadas = notion.filter(it => (it.start || '').slice(0, 10) < hoy)
+  const hasta = sumarDias(hoy, 30)
+  const deBlokes = (blk?.items || []).filter(it => !['Listo', 'Archivo'].includes(it.status?.name) &&
+    (it.start ? it.start.slice(0, 10) <= hasta : it.priority === 'Alta'))
+  const notion = [...deBlokes, ...(cal?.items || [])
+    .filter(it => it.source !== 'blokes' && !CALENDAR_CATEGORIES.includes(it.category?.name) && !['Listo', 'Archivo'].includes(it.status?.name))]
+    .sort((a, b) => (a.start || '9').localeCompare(b.start || '9'))
+  const atrasadas = notion.filter(it => it.start && it.start.slice(0, 10) < hoy)
   const porKind = k => abiertas.filter(it => k.includes(it.kind)).length
   // 25/11: ordenar por fecha o por persona encargada; cada tarea en una línea, detalle al pulsar
   const [orden, setOrden] = useState('fecha')
@@ -323,19 +331,21 @@ function Tareas({ items }) {
     : [[null, lista]]
 
   const fila = it => {
-    const tarde = (it.start || '').slice(0, 10) < hoy
+    const tarde = !!it.start && it.start.slice(0, 10) < hoy
     const open = abierta === it.id
     return (
       <li key={`${it.id}-${orden}`} className={`chf-tarea${tarde ? ' chf-lista--late' : ''}${open ? ' chf-tarea--open' : ''}`}>
         <button type="button" className="chf-tarea__main" onClick={() => setAbierta(open ? null : it.id)}>
-          <span className="chf-tarea__t">{it.title}</span>
+          <span className="chf-tarea__t">{it.priority && <span className={`chf-prio chf-prio--${it.priority.toLowerCase()}`}>{it.priority}</span>} {it.title}</span>
           {orden === 'fecha' && it.owners?.length > 0 && <span className="chf-tarea__quien">{it.owners.join(', ')}</span>}
           <b>{it.start ? fechaCorta(it.start) : ''}</b>
         </button>
         {open && (
           <div className="chf-tarea__det">
             <span>{it.category?.name || 'Sin categoría'}{it.status?.name ? ` · ${it.status.name}` : ''}{it.owners?.length ? ` · ${it.owners.join(', ')}` : ''}{tarde ? ' · atrasada' : ''}</span>
-            {it.url && <a href={it.url} target="_blank" rel="noreferrer">Abrir en Notion ↗</a>}
+            {it.source === 'blokes'
+              ? <Link to="/cherifs?tab=tareas">Abrir en Tareas →</Link>
+              : it.url && <a href={it.url} target="_blank" rel="noreferrer">Abrir en Notion ↗</a>}
           </div>
         )}
       </li>
@@ -351,7 +361,7 @@ function Tareas({ items }) {
         <Link to="/diario?vista=tareas"><b>{porKind(['recordatorio'])}</b> recordatorios</Link>
       </div>
       <div className="chf-tareas__bar">
-        <span className="chf-fuente">De Notion ({notion.length}{atrasadas.length ? `, ${atrasadas.length} atrasadas` : ''})</span>
+        <Link to="/cherifs?tab=tareas" className="chf-fuente">Tareas ({notion.length}{atrasadas.length ? `, ${atrasadas.length} atrasadas` : ''}) →</Link>
         <div className="dash-form__seg">
           <button type="button" className={`dash-mini${orden === 'fecha' ? ' chf-on' : ''}`} onClick={() => setOrden('fecha')}>Por fecha</button>
           <button type="button" className={`dash-mini${orden === 'persona' ? ' chf-on' : ''}`} onClick={() => setOrden('persona')}>Por persona</button>
@@ -363,15 +373,16 @@ function Tareas({ items }) {
           <ul className="chf-lista">{its.map(fila)}</ul>
         </div>
       ))}
-      {notion.length === 0 && <p className="dash-empty">Nada pendiente en Notion para estas semanas.</p>}
+      {notion.length === 0 && <p className="dash-empty">Nada pendiente para estas semanas.</p>}
       {notion.length > 10 && (
         <button type="button" className="dash-link" onClick={() => setTodas(t => !t)}>{todas ? 'Ver menos' : `Ver las ${notion.length}`}</button>
       )}
       <button type="button" className="dash-link chf-explica__btn" onClick={() => setVerOrigen(v => !v)}>{verOrigen ? 'Ocultar' : '¿De dónde salen?'}</button>
       {verOrigen && (
         <p className="chf-nota">
-          De la base «Funciones Rocomadrid» de Notion: las tareas que no van al calendario (mantenimiento, mejoras, reuniones…),
-          sin terminar («Listo» o «Archivo» no salen) y con fecha entre hace 30 días y dentro de 30. Pulsa una para ver el detalle y abrirla en Notion.
+          De Cherifs › Tareas (lo que antes estaba en Notion): las que no están terminadas, con fecha hasta dentro de 30 días
+          (también las atrasadas) y las de prioridad Alta aunque no tengan fecha. Mientras quede algo en Notion sin copiar, también sale.
+          Pulsa una para ver el detalle.
         </p>
       )}
     </Card>
@@ -405,15 +416,72 @@ function PidenProfes({ items }) {
 }
 
 // ─── Calendario de Google ───────────────────────────────────────────────────
+// ─── Un día del calendario en grande (25/11, tarde) ─────────────────────────
+// Todo lo del día: hora, título, lugar (con enlace a Google Maps, o el enlace si el lugar ya es
+// una dirección web), descripción con sus enlaces pulsables y el enlace del evento.
+const URL_RE = /(https?:\/\/[^\s<>"]+)/g
+function ConEnlaces({ texto }) {
+  return String(texto || '').split(URL_RE).map((t, i) => (i % 2
+    ? <a key={i} href={t} target="_blank" rel="noreferrer">{t.length > 60 ? `${t.slice(0, 57)}…` : t}</a>
+    : <span key={i}>{t}</span>))
+}
+function DiaEnGrande({ dia, hoy, eventos, varios, onClose }) {
+  const [y, m, d] = dia.split('-').map(Number)
+  const titulo = new Date(y, m - 1, d).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })
+  return (
+    <div className="chf-modal" role="dialog" aria-modal="true" aria-label={`Calendario: ${titulo}`}
+      onClick={onClose} onKeyDown={e => e.key === 'Escape' && onClose()}>
+      <div className="chf-modal__caja" onClick={e => e.stopPropagation()}>
+        <div className="chf-modal__head">
+          <h3>{dia === hoy ? 'Hoy, ' : ''}{titulo}</h3>
+          <button type="button" className="dash-mini" onClick={onClose} autoFocus>Cerrar ✕</button>
+        </div>
+        <ul className="chf-modal__lista">
+          {eventos.map((ev, i) => {
+            const lugarEsUrl = /^https?:\/\//i.test(ev.location || '')
+            return (
+              <li key={i}>
+                <span className="chf-modal__hora">{ev.allday ? (ev.cumple ? '🎂' : 'Todo el día') : `${ev.start.slice(11, 16)}${ev.end && ev.end.slice(0, 10) === dia ? `–${ev.end.slice(11, 16)}` : ''}`}</span>
+                <div className="chf-modal__ev">
+                  <strong>{ev.title}</strong>
+                  {varios && ev.cal && !ev.cumple && <small className="chf-ical__tag">{ev.cal}</small>}
+                  {ev.location && (
+                    <span className="chf-modal__lugar">📍 {lugarEsUrl
+                      ? <a href={ev.location} target="_blank" rel="noreferrer">{ev.location}</a>
+                      : <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(ev.location)}`} target="_blank" rel="noreferrer" title="Abrir en Google Maps">{ev.location}</a>}
+                    </span>
+                  )}
+                  {ev.description && <p className="chf-modal__desc"><ConEnlaces texto={ev.description} /></p>}
+                  {ev.url && <a className="chf-modal__url" href={ev.url} target="_blank" rel="noreferrer">🔗 Abrir enlace</a>}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+    </div>
+  )
+}
+
 function CalendarioGoogle() {
   const { data, error, reload } = useCherifsCalendar()
   const [url, setUrl] = useState('')
   const [editar, setEditar] = useState(false)
   const [msg, setMsg] = useState('')
+  const [nombre, setNombre] = useState('')
+  const [verTodo, setVerTodo] = useState(false)
+  const [abierto, setAbierto] = useState(null)   // día abierto en grande (25/11)
+  // 25/11: varios calendarios; cada uno con su nombre, que sale junto a sus eventos
   const guardar = async e => {
     e.preventDefault(); setMsg('')
-    try { await saveCherifsIcal(url.trim()); setUrl(''); setEditar(false); reload() } catch (err) { setMsg(err.message) }
+    try { await saveCherifsIcal(url.trim(), nombre.trim()); setUrl(''); setNombre(''); setEditar(false); reload() } catch (err) { setMsg(err.message) }
   }
+  const quitar = async cal => {
+    if (!window.confirm(`¿Quitar «${cal.name}» de Blokes? (En Google no se borra nada.)`)) return
+    try { await deleteCherifsIcal(cal.id); reload() } catch (err) { setMsg(err.message) }
+  }
+  const calendarios = data?.calendars || []
+  const varios = calendarios.length > 1
   // 25/11: «Pegar» lee lo copiado; arrastrar la dirección al recuadro también vale
   // 25/11 (2): Google a veces copia la dirección solo como HTML o con texto alrededor,
   // así que se busca la dirección .ics dentro de todo lo copiado (texto y HTML)
@@ -453,16 +521,33 @@ function CalendarioGoogle() {
   const sinConfigurar = (data && !data.configured) || (!data && !!error)
   const porDia = {}
   ;(data?.events || []).forEach(ev => { (porDia[ev.start.slice(0, 10)] = porDia[ev.start.slice(0, 10)] || []).push(ev) })
+  // 25/11 (tarde, Álvaro: «más sintético»): una sola fila con los próximos días que tienen algo,
+  // desde hoy; cada evento en una línea (el texto entero y el lugar, al pasar el ratón).
+  const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const hoy = iso(new Date())
+  const VISIBLES = 5
+  const proximos = Object.keys(porDia).sort().filter(dia => dia >= hoy)
+  const visibles = verTodo ? proximos : proximos.slice(0, VISIBLES)
 
   return (
-    <Card icon="📅" title="Calendario de Google">
+    <Card icon="📅" title="Calendario">
       {(sinConfigurar || editar) ? (
         <form className="chf-ical" onSubmit={guardar}>
           <p className="chf-nota">
             En Google Calendar: ⚙ Configuración → tu calendario → «Integrar el calendario» → copia la <b>Dirección secreta en formato iCal</b> y pégala aquí.
-            Solo sirve para leer los eventos; se guarda en el servidor y no se enseña a nadie.
+            Un calendario cada vez (el de «Cumpleaños» no tiene esa dirección). Solo sirve para leer los eventos; se guarda en el servidor y no se enseña a nadie.
           </p>
           {error && !data && <p className="dash-error">No se pudo leer el calendario ({error}). Vuelve a poner la dirección.</p>}
+          {calendarios.length > 0 && (
+            <ul className="chf-lista chf-ical__cals">
+              {calendarios.map(cal => (
+                <li key={cal.id}><span>📅 {cal.name}</span>
+                  <button type="button" className="dash-mini dash-mini--danger" onClick={() => quitar(cal)}>Quitar</button></li>
+              ))}
+            </ul>
+          )}
+          <span className="chf-tablon__lbl">{calendarios.length ? 'Añadir otro calendario' : 'Añadir calendario'}</span>
+          <input className="dash-input" maxLength={40} placeholder="Nombre (p. ej. Recordatorios Roco)" value={nombre} onChange={e => setNombre(e.target.value)} />
           <div className="chf-ical__fila">
             <input ref={inputRef} className="dash-input" placeholder="Pulsa aquí y pega con Ctrl+V" value={url}
               onChange={e => setUrl(e.target.value)} onPaste={alPegar} onDrop={soltar} onDragOver={e => e.preventDefault()} />
@@ -470,36 +555,111 @@ function CalendarioGoogle() {
           </div>
           <div className="dash-form__actions">
             <button className="dash-btn dash-btn--primary" disabled={!url.trim()}>Guardar</button>
-            {editar && <button type="button" className="dash-btn" onClick={() => setEditar(false)}>Cancelar</button>}
+            {editar && <button type="button" className="dash-btn" onClick={() => { setEditar(false); setMsg('') }}>{calendarios.length ? 'Cerrar' : 'Cancelar'}</button>}
           </div>
           {msg && <p className="dash-error">{msg}</p>}
         </form>
-      ) : (
+      ) : null}
+      {!editar && data && (
         <>
           {error && <p className="dash-error">{error}</p>}
-          {data && data.events.length === 0 && <p className="dash-empty">Nada en los próximos 14 días.</p>}
-          {Object.entries(porDia).slice(0, 8).map(([dia, evs]) => (
-            <div key={dia} className="chf-gcal">
-              <span className="chf-gcal__dia">{diaSemana(dia)} {fechaCorta(dia)}</span>
-              <ul className="chf-lista">
-                {evs.map((ev, i) => (
-                  <li key={i}><span>{ev.title}{ev.location && <em> · {ev.location}</em>}</span><b>{ev.allday ? 'todo el día' : ev.start.slice(11, 16)}</b></li>
-                ))}
-              </ul>
-            </div>
-          ))}
-          {data?.configured && <button type="button" className="dash-mini" onClick={() => setEditar(true)}>Cambiar calendario</button>}
+          {data.failed?.length > 0 && <p className="chf-aviso chf-aviso--mal">⚠ No se pudo leer: {data.failed.join(', ')}. Quítalo y vuelve a ponerlo en «Calendarios».</p>}
+          <div className="chf-cal">
+            {/* 25/11 (tarde): fecha como hoja de calendario (mes · día · día de la semana) a la
+                izquierda y un separador con el nombre del mes cada vez que cambia */}
+            {visibles.flatMap((dia, i) => {
+              const mes = Number(dia.slice(5, 7)) - 1
+              const cambiaMes = i > 0 && visibles[i - 1].slice(0, 7) !== dia.slice(0, 7)
+              return [
+                cambiaMes && <span key={`sep-${dia}`} className="chf-cal__sep">{MESES_CAL[mes]}</span>,
+                <div key={dia} className={`chf-cal__dia${dia === hoy ? ' chf-cal__dia--hoy' : ''}`}
+                  role="button" tabIndex={0} title="Pulsa para verlo en grande"
+                  onClick={() => setAbierto(dia)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAbierto(dia) } }}>
+                  <span className="chf-cal__hoja">
+                    <span className="chf-cal__mes">{dia === hoy ? 'hoy' : MESES[mes]}</span>
+                    <span className="chf-cal__num">{Number(dia.slice(8, 10))}</span>
+                    <span className="chf-cal__sem">{diaSemana(dia)}</span>
+                  </span>
+                  <span className="chf-cal__evs">
+                    {porDia[dia].map((ev, k) => (
+                      <span key={k} className={`chf-cal__ev${ev.cumple ? ' chf-cal__ev--cumple' : ''}`}
+                        title={`${ev.title}${ev.location ? ` · ${ev.location}` : ''}${varios && ev.cal && !ev.cumple ? ` (${ev.cal})` : ''}`}>
+                        {!ev.allday && <b>{ev.start.slice(11, 16)}</b>} {ev.title}
+                      </span>
+                    ))}
+                  </span>
+                </div>,
+              ]
+            })}
+            {!proximos.length && <span className="chf-semana__nada">Nada en los próximos días.</span>}
+          </div>
+          {abierto && porDia[abierto] && <DiaEnGrande dia={abierto} hoy={hoy} eventos={porDia[abierto]} varios={varios} onClose={() => setAbierto(null)} />}
+          <div className="chf-cal__pie">
+            {proximos.length > VISIBLES && (
+              <button type="button" className="dash-mini" onClick={() => setVerTodo(v => !v)}>
+                {verTodo ? 'Ver menos' : `Ver ${proximos.length - VISIBLES} días más`}
+              </button>
+            )}
+            {data.configured && <button type="button" className="dash-mini" onClick={() => setEditar(true)}>Calendarios ({calendarios.length}) · + Añadir otro</button>}
+          </div>
         </>
       )}
     </Card>
   )
 }
 
+// ─── Aviso: propuestas de cambio pendientes en Equipación ──────────────────
+// 12/12 (Ramiro, probado «Proponer cambio» en vivo): esta página ya exige role==='socio' para
+// entrar (más abajo en SuperAdminPage), así que no hace falta otro chequeo de rol aquí — pero el
+// aviso solo sale si de verdad hay alguna propuesta pendiente, y se enlaza directo a Organización
+// → Normas con el panel ya abierto (?vista=normas&propuestas=1), para no tener que buscarlo.
+const CLUB_URL_EQUIP = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
+async function fetchPropuestasEquipacion() {
+  const nonce = window.blokesSiteData?.clubNonce || window.blokesSiteData?.nonce || ''
+  const res = await fetch(`${CLUB_URL_EQUIP}/wp-json/progreso/v1/equipacion/propuestas`, {
+    credentials: 'include', headers: { 'X-WP-Nonce': nonce },
+  })
+  const json = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(json?.message || `HTTP ${res.status}`)
+  return json
+}
+const PROPUESTA_KIND_LABEL_CHF = {
+  tipo_tarea_editar: 'editar un tipo de tarea', tipo_tarea_nuevo: 'un tipo de tarea nuevo',
+  horas_equipador: 'las horas de un equipador', horas_semana: 'las horas de esta semana',
+  tiempo_bloque: 'el tiempo por bloque de un equipador',
+}
+function AvisoPropuestasEquipacion() {
+  const [propuestas, setPropuestas] = useState(null)
+  useEffect(() => {
+    fetchPropuestasEquipacion().then(r => setPropuestas(r.data || [])).catch(() => setPropuestas([]))
+  }, [])
+  const pendientes = (propuestas || []).filter(p => p.status === 'pendiente')
+  if (pendientes.length === 0) return null
+  return (
+    <section className="dash-card chf-card chf-aviso-propuestas">
+      <p className="chf-aviso chf-aviso--mal">
+        ⚠ {pendientes.length} propuesta{pendientes.length === 1 ? '' : 's'} de cambio pendiente{pendientes.length === 1 ? '' : 's'} en equipación
+      </p>
+      <ul className="chf-lista">
+        {pendientes.slice(0, 5).map(p => (
+          <li key={p.id}>
+            <span>{p.proposedBy || 'Alguien'} propuso {PROPUESTA_KIND_LABEL_CHF[p.kind] || p.kind}{p.targetLabel ? ` — ${p.targetLabel}` : ''}</span>
+          </li>
+        ))}
+      </ul>
+      {pendientes.length > 5 && <p className="chf-nota">y {pendientes.length - 5} más…</p>}
+      <Link className="dash-link" to="/tareas/organizacion?vista=normas&propuestas=1">Ver en Organización → Normas →</Link>
+    </section>
+  )
+}
+
 // ─── Página: cajas que se pueden ordenar arrastrándolas (25/11) ─────────────
 // El orden se guarda en este navegador. Las cajas «anchas» ocupan toda la fila.
-const ORDEN_KEY = 'blokes-cherifs-orden'
-const CAJAS = ['tablon', 'indicadores', 'dinero', 'calendario', 'tareas', 'profes']
-const ANCHAS = new Set(['tablon', 'indicadores'])
+// 25/11 (tarde, Álvaro): el calendario va a todo el ancho y en horizontal, debajo de los
+// indicadores. La clave cambia (-v2) para que el orden guardado se reinicie una vez.
+const ORDEN_KEY = 'blokes-cherifs-orden-v2'
+const CAJAS = ['tablon', 'indicadores', 'calendario', 'dinero', 'tareas', 'profes']
+const ANCHAS = new Set(['tablon', 'indicadores', 'calendario'])
 
 function leerOrden() {
   try {
@@ -544,6 +704,7 @@ export default function CherifsDashboard() {
           {orden.join() !== CAJAS.join() && <button type="button" className="dash-link" onClick={() => guardar(CAJAS)}> · volver al orden inicial</button>}
         </span>
       </header>
+      <AvisoPropuestasEquipacion />
       <div className="chf-tablero">
         {orden.map(id => (
           <div

@@ -258,6 +258,21 @@ export function useWordPressPosts() {
                                 })
                             }
 
+                            // 6/12 (Ramiro, punto 2): portada elegida a mano (puede ser un vídeo)
+                            // — bloke_featured_id (post meta, ver rest_prepare_blokes en el
+                            // backend) manda sobre el featured_media NATIVO de WordPress (que
+                            // nunca puede ser un vídeo: set_post_thumbnail lo descarta en
+                            // silencio). Si no está puesto, se deja el orden de siempre (el
+                            // featured nativo ya quedó primero, arriba).
+                            const featuredId = post.bloke_featured_id ? parseInt(post.bloke_featured_id, 10) : null
+                            if (featuredId) {
+                                const idxDestacado = images.findIndex(i => i.id === featuredId)
+                                if (idxDestacado > 0) {
+                                    const [destacado] = images.splice(idxDestacado, 1)
+                                    images.unshift(destacado)
+                                }
+                            }
+
                             const category = normalizeCategory(acf.bloke_category)
 
                             const color = acf.bloke_color || 'green'
@@ -315,10 +330,12 @@ export function useWordPressPosts() {
                         setLoading(false)
                         return
                     } else {
-                        // No posts in WordPress - fall back to mock
-                        console.log('No WordPress posts found, using mock data')
-                        setCards(MOCK_CARDS)
-                        setDataSource('mock')
+                        // Sin blokes publicados de verdad (p. ej. se retiraron todos antes de una
+                        // compe) — vacío de verdad, nunca los de prueba (Ramiro, 29/11: se le
+                        // enseñaron "El Mono"/"El Laberinto"/etc. al quitar los últimos 3 blokes).
+                        console.log('No WordPress posts found')
+                        setCards([])
+                        setDataSource('empty')
                         setError(null)
                         setLoading(false)
                         return
@@ -393,6 +410,14 @@ export function useWordPressPosts() {
                                                 })
                                             }
                                         })
+                                    }
+                                    const featuredId = post.bloke_featured_id ? parseInt(post.bloke_featured_id, 10) : null
+                                    if (featuredId) {
+                                        const idxDestacado = images.findIndex(i => i.id === featuredId)
+                                        if (idxDestacado > 0) {
+                                            const [destacado] = images.splice(idxDestacado, 1)
+                                            images.unshift(destacado)
+                                        }
                                     }
                                     const category = normalizeCategory(acf.bloke_category)
                                     const blokeInteractions = acf.bloke_interactions || {}

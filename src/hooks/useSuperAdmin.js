@@ -125,6 +125,9 @@ export const gestionCongelarMes   = body => gestionPost('/gestion/congelar-mes',
 export const gestionNota          = body => gestionPost('/gestion/nota', body)
 export const gestionDarDeBaja     = body => gestionPost('/gestion/dar-de-baja', body)
 export const gestionFusionar      = body => gestionPost('/gestion/fusionar', body)
+// 26/11 (Ramiro, caso Fabiana/Lucía Lobato): pausa con motivo "Paga clases sueltas" + cancela
+// pendientes + cancela la sub vieja duplicada si la hay, todo en un botón.
+export const gestionPagaClasesSueltas = body => gestionPost('/gestion/paga-clases-sueltas', body)
 // 19/11 (cowork §06:25 punto 4): lo que rol gestión usa en vez de cancelar un duplicado de verdad.
 export const gestionAvisarDuplicado = body => gestionPost('/gestion/avisar-duplicado', body)
 export const gestionExento        = body => gestionPost('/gestion/exento', body)
@@ -134,6 +137,9 @@ export const gestionEditarAlumno  = body => gestionPost('/gestion/editar-alumno'
 // 20/11 06:30 (punto 1c): "Nombres por revisar".
 export const gestionNombresPorRevisarGet = () => gestionCall('GET', '/gestion/nombres-por-revisar')
 export const gestionNombreOmitir  = uid  => gestionPost(`/gestion/nombres-por-revisar/${uid}/omitir`)
+// 1/12 (Ramiro, punto 2): cuentas nuevas por Google que coinciden con otra ya existente.
+export const gestionCuentasRepetidasGoogleGet = () => gestionCall('GET', '/gestion/cuentas-repetidas-google')
+export const gestionCuentasRepetidasGoogleFusionar = body => gestionPost('/gestion/cuentas-repetidas-google/fusionar', body)
 // 20/11 07:20: pestaña "Niños" — confirmar, asociar a cuenta existente o crear la del niño.
 export const gestionNinosAsociar  = body => gestionPost('/gestion/ninos-asociar', body)
 // 20/11 12:10: listado ligero de la pestaña Niños para el rol profesor — sin pagos ni importes.
@@ -249,7 +255,7 @@ export const histPagosEstadisticas = () => gestionCall('GET', '/gestion/hist-pag
 
 // Pagos adelantados (NOTAS_PARA_CODE_grupos_como_excel.md, 1/11 18:55): transferencia/bizum/
 // tarjeta apuntados antes de que exista la renovación de WooCommerce.
-export const gestionAdelantadosGet    = ()  => gestionCall('GET', '/gestion/adelantados')
+export const gestionAdelantadosGet    = (subId = null) => gestionCall('GET', `/gestion/adelantados${subId ? `?sub_id=${subId}` : ''}`)
 export const gestionAdelantadoAnular  = id  => gestionPost(`/gestion/adelantados/${id}/anular`)
 
 // Sync Grupos ⇄ Excel, bandeja "Cambios hechos en el Excel" (NOTAS_PARA_CODE_sync_grupos.md,
@@ -296,6 +302,12 @@ export const syncGruposInformeCeldasEscritas = () => gestionCall('GET', '/gestio
 // simular=true (Ramiro, 19/11: "con simulación primero") nunca escribe nada, solo dice qué
 // pasaría con cada celda de la lista.
 export const syncGruposLimpiarCeldasEscritas = (celdas, simular = false) => gestionPost('/gestion/sync-grupos/limpiar-celdas-escritas', { celdas, simular })
+// 10/12 (Ramiro, URGENTE — WEB en vez de TA/TR): cobros manuales de Grupos desde el 9/12 que el
+// gancho automático dejó mal escritos como "WEB" en vez del método real (tarjeta/transferencia/
+// bizum/wellhub) — informe (solo lee) y corrección (solo la celda de método, nunca importe/fecha,
+// que ya son los reales). simular=true nunca escribe nada.
+export const syncGruposAuditoriaWeb = () => gestionCall('GET', '/gestion/sync-grupos/auditoria-web')
+export const syncGruposCorregirWeb = (celdas, simular = false) => gestionPost('/gestion/sync-grupos/corregir-web', { celdas, simular })
 export const syncGruposCambioDescartar = id        => gestionPost(`/gestion/sync-grupos/cambios/${id}/descartar`)
 // Limpieza única (17/11 16:20, cowork): descarta de golpe las propuestas pendientes de pestañas
 // Balance y los "pago nuevo" de meses viejos que ya estaban colgando ANTES de 589ab3a.
