@@ -22184,7 +22184,10 @@ function progreso_equip_task_type_fila($r) {
         // trozo que se da cada vez que se asigna (siempre tiene valor, 30 por defecto).
         'durationMin' => $r['duration_min'] !== null ? intval($r['duration_min']) : null,
         'tiempoAsignacionMin' => intval($r['tiempo_asignacion_min'] ?: 30),
-        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe'), true) ? $r['periodicidad_modo'] : 'semanas',
+        // 13/12 (Ramiro, "pack de tareas de equipar"): 'bloques' = no se reparte por
+        // periodicidad, solo acompaña a quien tenga "Poner bloques" > 0 esa semana — ver
+        // progreso_equip_task_types_pack_bloques().
+        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe', 'bloques'), true) ? $r['periodicidad_modo'] : 'semanas',
         // 5/12 (Ramiro): zona de la rotación semanal a la que está atado este tipo (null =
         // cualquiera) — distinto de subzone (1-8 dentro de una semana ya asignada).
         'zonaId' => isset($r['zona_id']) && $r['zona_id'] !== null ? intval($r['zona_id']) : null,
@@ -22227,7 +22230,7 @@ function progreso_equip_create_task_type($request) {
     // 11/12 (bloque 1): tiempo por asignación, en pasos de 15 min (mínimo 15) — y periodicidad
     // "semana de compe y la siguiente" como alternativa a cada N semanas.
     $tiempo_asignacion = max(15, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 15) * 15);
-    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe'), true) ? $request->get_param('periodicidadModo') : 'semanas';
+    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe', 'bloques'), true) ? $request->get_param('periodicidadModo') : 'semanas';
     $insertado = $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
@@ -22275,7 +22278,7 @@ function progreso_equip_update_task_type($request) {
     }
     if ($request->get_param('periodicidadModo') !== null) {
         $pm = $request->get_param('periodicidadModo');
-        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe'), true) ? $pm : 'semanas';
+        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe', 'bloques'), true) ? $pm : 'semanas';
         $fmt[] = '%s';
     }
     if ($request->get_param('leadOnly') !== null) { $upd['lead_only'] = $request->get_param('leadOnly') ? 1 : 0; $fmt[] = '%d'; }
@@ -22739,7 +22742,14 @@ function progreso_equip_ensure_tables() {
     // futuras() le pone el valor por defecto (máximo de blocks_min-blocks_max) a las de
     // semanas que todavía no han empezado, igual que ya hace progreso_equip_create_week() para
     // las nuevas. Las semanas ya empezadas o pasadas no se tocan (no reabre nada del histórico).
-    $version = '31';
+    // v32 (13/12, Ramiro — "pack de tareas de equipar"): balizar/cambiar presas de relleno/
+    // revisar antigiros/subir webapp dejan de repartirse por periodicidad (periodicidad_modo
+    // 'bloques') y pasan a ir siempre con quien tenga "Poner bloques" > 0 esa semana, una vez
+    // (no por bloque) — ver progreso_equip_task_types_pack_bloques() y companía, más arriba de
+    // progreso_equip_create_week(). progreso_equip_backfill_pack_bloques_semanas_futuras()
+    // aplica esto a las semanas ya creadas que no han empezado (14 y 21/12), igual que hizo v31
+    // con blocks_objetivo.
+    $version = '32';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23065,6 +23075,7 @@ function progreso_equip_ensure_tables() {
     progreso_equip_fijar_email_jefe_equipacion();
     progreso_equip_migrar_poner_bloques_a_cabecera();
     progreso_equip_backfill_blocks_objetivo_semanas_futuras();
+    progreso_equip_backfill_pack_bloques_semanas_futuras();
 
     // Periodicidades reales de Ramiro (1/11 17:20): se habían quedado todas a 1 (cowork
     // sospecha que un reseed del 29/10 las pisó). Una sola vez, no vuelve a tocarlas si alguien
@@ -23074,6 +23085,18 @@ function progreso_equip_ensure_tables() {
             $wpdb->update(progreso_equip_table('task_types'), array('periodicity_weeks' => 2), array('id' => $tipo_id), array('%d'), array('%s'));
         }
         update_option('blokes_equip_periodicidades_ramiro_1', 1, false);
+    }
+
+    // 13/12 (Ramiro, "pack de tareas de equipar"): periodicidad_modo = 'bloques' en los 4 tipos
+    // ya creados/editados en Normas con 15 min — balizar, cambiar presas de relleno alrededor
+    // del bloque, revisar antigiros y recoger herramientas, subir bloques a la webapp. Una sola
+    // vez: si alguien la cambia después desde Normas, esto no la vuelve a pisar.
+    if (!get_option('blokes_equip_pack_bloques_ramiro_13_12')) {
+        $pack_ids = array('balizar', 'cambiar-presas-de-relleno-alrededor-', 'revisar-antigiros-y-recoger-herramie', 'subir_webapp');
+        foreach ($pack_ids as $tipo_id) {
+            $wpdb->update(progreso_equip_table('task_types'), array('periodicidad_modo' => 'bloques'), array('id' => $tipo_id), array('%s'), array('%s'));
+        }
+        update_option('blokes_equip_pack_bloques_ramiro_13_12', 1, false);
     }
 }
 
@@ -23265,6 +23288,28 @@ function progreso_equip_backfill_blocks_objetivo_semanas_futuras() {
     foreach ($rows as $r) {
         $n = max(intval($r['blocks_min']), intval($r['blocks_max']));
         $wpdb->update($assignments_table, array('blocks_objetivo' => $n), array('id' => intval($r['id'])), array('%d'), array('%d'));
+    }
+}
+
+// Migración de una sola vez (13/12, Ramiro, "pack de tareas de equipar"): aplica el pack
+// (balizar/cambiar presas/revisar antigiros/subir webapp) a las asignaciones de semanas ya
+// creadas que todavía no han empezado (14 y 21/12) — las nuevas ya lo reciben solas desde
+// progreso_equip_create_week()/progreso_equip_week_add_assignment(). No toca semanas en curso
+// o pasadas (no reabre nada del histórico), mismo criterio que el backfill de arriba.
+function progreso_equip_backfill_pack_bloques_semanas_futuras() {
+    global $wpdb;
+    $hoy = current_time('Y-m-d');
+    $assignments_table = progreso_equip_table('assignments');
+    $weeks_table = progreso_equip_table('weeks');
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT a.id FROM $assignments_table a
+         INNER JOIN $weeks_table w ON w.id = a.week_id
+         WHERE a.blocks_objetivo > 0 AND w.start_date >= %s AND a.removed_at IS NULL",
+        $hoy
+    ), ARRAY_A);
+    foreach ($rows as $r) {
+        $aid = intval($r['id']);
+        progreso_equip_anadir_pack_bloques($aid, progreso_equip_assignment_work_dates($aid));
     }
 }
 
@@ -24303,6 +24348,84 @@ function progreso_equip_set_zona_arranque($request) {
     return rest_ensure_response(array('success' => true));
 }
 
+// 13/12 (Ramiro, "pack de tareas de equipar"): los tipos de catálogo con periodicidad
+// "bloques" — balizar/cambiar presas/revisar antigiros/subir webapp — nunca se reparten por
+// periodicidad normal; van siempre juntos, una vez por semana, solo a quien tenga "Poner
+// bloques" > 0 esa semana.
+function progreso_equip_task_types_pack_bloques() {
+    $tipos = array_filter(progreso_equip_task_types(), function($t) {
+        return ($t['periodicidadModo'] ?? 'semanas') === 'bloques' && !empty($t['recurring']);
+    });
+    return array_values($tipos);
+}
+
+// Añade el pack de arriba a una asignación concreta, repartido entre sus días de trabajo de
+// esta semana ($dates) — no duplica si ya está (p. ej. al reactivar sin haberlo quitado antes).
+function progreso_equip_anadir_pack_bloques($assignment_id, $dates) {
+    global $wpdb;
+    $tipos = progreso_equip_task_types_pack_bloques();
+    if (empty($tipos)) return;
+    $tasks_table = progreso_equip_table('tasks');
+    $ids = array_column($tipos, 'id');
+    $ph = implode(',', array_fill(0, count($ids), '%s'));
+    $existentes = $wpdb->get_col($wpdb->prepare(
+        "SELECT task_type_id FROM {$tasks_table} WHERE assignment_id = %d AND status != 'descartada' AND task_type_id IN ($ph)",
+        array_merge(array($assignment_id), $ids)
+    ));
+    $n = count($dates);
+    foreach ($tipos as $i => $type) {
+        if (in_array($type['id'], $existentes, true)) continue;
+        $date = $n > 0 ? $dates[$i % $n] : current_time('Y-m-d');
+        $wpdb->insert($tasks_table, array(
+            'assignment_id' => $assignment_id, 'task_type_id' => $type['id'], 'task_date' => $date,
+            'params' => '{}', 'done' => 0, 'status' => 'pendiente', 'original_date' => $date,
+            'sort_order' => 50 + $i,
+        ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d'));
+    }
+}
+
+// Quita (descarta, nunca borra) el pack de "tareas de equipar" de una asignación, solo las que
+// sigan sin hacer — mismo criterio que "Cerrar tareas arrastradas…".
+function progreso_equip_quitar_pack_bloques($assignment_id) {
+    global $wpdb;
+    $tipos = progreso_equip_task_types_pack_bloques();
+    if (empty($tipos)) return;
+    $tasks_table = progreso_equip_table('tasks');
+    $ids = array_column($tipos, 'id');
+    $ph = implode(',', array_fill(0, count($ids), '%s'));
+    $wpdb->query($wpdb->prepare(
+        "UPDATE {$tasks_table} SET status = 'descartada' WHERE assignment_id = %d AND done = 0 AND task_type_id IN ($ph)",
+        array_merge(array($assignment_id), $ids)
+    ));
+}
+
+// Días reales de trabajo de una asignación YA CREADA, dentro de su semana — mismo cálculo que
+// el paso 1 de progreso_equip_create_week(), reutilizado para añadir el pack de bloques sin
+// tener que recrear la semana entera (activar «Poner bloques» a mano, o el backfill de abajo).
+function progreso_equip_assignment_work_dates($assignment_id) {
+    global $wpdb;
+    $a = $wpdb->get_row($wpdb->prepare(
+        "SELECT a.work_days, wk.start_date, w.work_days as worker_work_days
+         FROM " . progreso_equip_table('assignments') . " a
+         JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
+         JOIN " . progreso_equip_table('weeks') . " wk ON wk.id = a.week_id
+         WHERE a.id = %d", $assignment_id
+    ), ARRAY_A);
+    if (!$a) return array();
+    $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+    $work_days_raw = $a['work_days'] !== '' ? $a['work_days'] : $a['worker_work_days'];
+    $cerrados = blokes_club_days_cerrados($a['start_date'], date('Y-m-d', strtotime($a['start_date']) + 6 * 86400));
+    $dates = array();
+    foreach (array_filter(explode(',', $work_days_raw)) as $wd) {
+        if (!isset($day_offset[$wd])) continue;
+        $d = date('Y-m-d', strtotime($a['start_date']) + $day_offset[$wd] * 86400);
+        if (isset($cerrados[$d])) continue;
+        $dates[] = $d;
+    }
+    sort($dates);
+    return $dates;
+}
+
 // Crea la semana y, para cada trabajador asignado, reparte el catálogo de
 // tareas entre sus días de trabajo reales esa semana — así nadie se queda
 // un día sin plan, que es justo el hueco que tenía el sistema de Notion.
@@ -24412,9 +24535,23 @@ function progreso_equip_create_week($request) {
         $crew[$worker_id] = array(
             'worker' => $worker, 'assignment_id' => $assignment_id, 'dates' => $dates,
             'subzones' => $a_subzones, 'blocks_min' => $blocks_min, 'blocks_max' => $blocks_max, 'queue' => array(),
+            'blocks_objetivo' => $blocks_objetivo_default,
         );
     }
     if (empty($crew)) return rest_ensure_response(array('success' => true, 'week_id' => $week_id, 'assignment_ids' => array()));
+
+    // 13/12 ("pack de tareas de equipar"): a quien empiece la semana con objetivo de bloques >
+    // 0 se le añaden directamente a la cola balizar/cambiar presas/revisar antigiros/subir
+    // webapp, antes del reparto normal por periodicidad (de la que estos tipos quedan fuera,
+    // ver el `continue` de más abajo) — así siempre van con la persona que equipa, nunca sueltas.
+    $pack_bloques_types = progreso_equip_task_types_pack_bloques();
+    if ($pack_bloques_types) {
+        foreach ($crew as $wid => $info) {
+            if (($info['blocks_objetivo'] ?? null) > 0) {
+                foreach ($pack_bloques_types as $type) $crew[$wid]['queue'][] = $type;
+            }
+        }
+    }
 
     $eligible_worker_ids = array_keys($crew);
     $lead_worker_id = null;
@@ -24518,6 +24655,9 @@ function progreso_equip_create_week($request) {
         // v30: "Poner bloques" ya no se propone como tarea — vive en assignments.blocks_objetivo
         // (puesto más arriba al crear cada asignación de esta semana).
         if ($type['id'] === 'poner_bloques') continue;
+        // 13/12: el pack de tareas de equipar (periodicidadModo 'bloques') nunca se reparte por
+        // periodicidad normal — ya se añadió directamente a quien tiene bloques, más arriba.
+        if (($type['periodicidadModo'] ?? 'semanas') === 'bloques') continue;
         // 5/12 (Ramiro): tarea atada a una zona de la rotación (p. ej. "Revisar arañas" solo en
         // la semana de la Cueva) — si el tipo tiene zonaId puesto, solo se propone sola cuando
         // la zona de ESTA semana ($zona_sugerida_id, calculada más arriba) es esa misma; nunca
@@ -24829,10 +24969,21 @@ function progreso_equip_update_assignment($request) {
         if (!progreso_equip_puede_todo_compe()) {
             return new WP_Error('forbidden', 'El objetivo de "Poner bloques" de esta semana solo lo cambia Álvaro, Eva o un socio.', array('status' => 403));
         }
+        // 13/12 ("pack de tareas de equipar"): el pack se añade/quita solo en la transición
+        // NULL ↔ número (botón «Poner bloques» / ✕), nunca al subir/bajar N con +/− — hace falta
+        // el valor actual para detectar esa transición.
+        $actual = $wpdb->get_var($wpdb->prepare(
+            "SELECT blocks_objetivo FROM " . progreso_equip_table('assignments') . " WHERE id = %d", $id
+        ));
         if ($request->get_param('blocksObjetivoQuitar')) {
             $upd['blocks_objetivo'] = null;
+            if ($actual !== null) progreso_equip_quitar_pack_bloques($id);
         } else {
-            $upd['blocks_objetivo'] = max(0, intval($request->get_param('blocksObjetivo')));
+            $nuevo = max(0, intval($request->get_param('blocksObjetivo')));
+            $upd['blocks_objetivo'] = $nuevo;
+            if ($actual === null && $nuevo > 0) {
+                progreso_equip_anadir_pack_bloques($id, progreso_equip_assignment_work_dates($id));
+            }
         }
         $fmt[] = '%d';
     }
@@ -24892,7 +25043,13 @@ function progreso_equip_week_add_assignment($request) {
         'blocks_min' => intval($worker['blocks_min']), 'blocks_max' => intval($worker['blocks_max']),
         'work_days' => $work_days, 'status' => 'pendiente', 'blocks_objetivo' => $blocks_objetivo_default,
     ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s', '%d'));
-    return rest_ensure_response(array('success' => true, 'assignmentId' => $wpdb->insert_id));
+    $assignment_id = $wpdb->insert_id;
+    // 13/12: igual que al crear la semana entera — si empieza con objetivo de bloques > 0, el
+    // pack de tareas de equipar se añade directamente.
+    if ($blocks_objetivo_default > 0) {
+        progreso_equip_anadir_pack_bloques($assignment_id, progreso_equip_assignment_work_dates($assignment_id));
+    }
+    return rest_ensure_response(array('success' => true, 'assignmentId' => $assignment_id));
 }
 
 // POST /equipacion/assignments/{id}/quitar — "Quitar de la semana" (Ramiro 11/12): a diferencia

@@ -529,7 +529,7 @@ function MiParteCompesHoy({ config }) {
 // tarjeta más, junto a las tareas (mismo día calculado y mismo espacio de orden) — ya no es una
 // lista aparte debajo de la columna. Se reordena con flechas (moverPieza), no con arrastre de
 // ratón, para no tocar el arrastre de tareas que ya está probado y en producción.
-function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown }) {
+function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown }) {
   const [busy, setBusy] = useState(false)
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
@@ -560,6 +560,7 @@ function BlockPileTile({ block, holdsets, onChanged, onMoveUp, onMoveDown, dragg
       <span className="org__block-grade" style={{ background: GRADE_COLOR[block.grade] || '#ccc', color: textoSobreGrado(block.grade) }}>{block.grade}</span>
       <div className="org__tile-body">
         <span className="org__tile-name">Bloque · subzona {block.subzone}{block.isTraverse ? ' · travesía' : ''}</span>
+        {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {holdsetNames && <span className="org__tile-params">{holdsetNames}</span>}
         {!block.done && <span className="org__block-planificado-tag">planificado</span>}
       </div>
@@ -1217,6 +1218,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 tile = (
                   <BlockPileTile
                     key={`block-${t.id}`} block={t} holdsets={holdsets}
+                    durationMin={worker?.timePerBlockMin}
                     dragging={dragPieceKind === 'block' && dragPieceId === t.id}
                     onPointerDown={onPieceDown('block', t.id, t.date, a.id)}
                     onChanged={() => openWeek(detail.id)}
@@ -1237,6 +1239,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     key={t.id}
                     task={t}
                     typeName={taskFullLabel(t, taskTypeById, worker, a.blocks?.length || 0)}
+                    durationMin={taskTypeById[t.taskTypeId]?.tiempoAsignacionMin}
                     isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
                     dragging={dragPieceKind === 'task' && dragPieceId === t.id}
                     postponing={postponing === t.id}
@@ -2480,7 +2483,7 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
 // siguiente"), y quedan marcadas "retrasada" para que no se pierda el
 // histórico de lo que se fue quedando atrás.
 function TaskTile({
-  task, typeName, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
+  task, typeName, durationMin, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
   otherAssignments, onReassign,
 }) {
   // 17/11 punto B.5: "se mantiene el arrastre con ratón. Además, Reasignar a… en el ⋯, para que
@@ -2542,6 +2545,7 @@ function TaskTile({
       </label>
       <div className="org__tile-body">
         <span className="org__tile-name">{typeName}</span>
+        {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {params && <span className="org__tile-params">{params}</span>}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
@@ -2652,7 +2656,7 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 // táctil al arrastre del escritorio — mismo reassignTask() de siempre, solo cambia cómo se elige
 // a quién.
 function TaskLineaMovil({
-  task, typeName, isMissed, canManage, canPostpone, postponing, deleting,
+  task, typeName, durationMin, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
   onMoveUp, onMoveDown,
 }) {
@@ -2684,6 +2688,7 @@ function TaskLineaMovil({
       <div className="org__tm-body" onClick={() => setMenuOpen(true)}>
         {task.competitionId && <span className="org__tm-compe-tag" title="Tarea de la compe">🏆</span>}
         <span className="org__tm-nombre">{typeName}</span>
+        {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
@@ -2776,6 +2781,7 @@ function MisTareasMovil({
         return (
           <BlockPileTile
             key={`block-${t.id}`} block={t} holdsets={holdsets} onChanged={onReload}
+            durationMin={workerById[a.workerId]?.timePerBlockMin}
             onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
             onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
           />
@@ -2794,6 +2800,7 @@ function MisTareasMovil({
           key={t.id}
           task={t}
           typeName={taskFullLabel(t, taskTypeById, workerById[a.workerId], a.blocks?.length || 0)}
+          durationMin={taskTypeById[t.taskTypeId]?.tiempoAsignacionMin}
           isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
           canManage={canManage}
           canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
@@ -3021,7 +3028,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           <span className="org__task-name">{t.name}</span>
           {t.description && <span className="org__task-params">{t.description}</span>}
           <span className="org__task-params">
-            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
+            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : t.periodicidadModo === 'bloques' ? 'con los bloques (al equipar)' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
             {t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}
             {' · '}{t.tiempoAsignacionMin ?? 30} min por asignación{t.durationMin ? ` de ${t.durationMin} min totales` : ''}
             {t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}
@@ -3158,12 +3165,16 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
         <select value={form.periodicidadModo || 'semanas'} onChange={e => set('periodicidadModo', e.target.value)}>
           <option value="semanas">Cada N semanas</option>
           <option value="compe">Semana de compe y la siguiente</option>
+          <option value="bloques">Con los bloques (al equipar)</option>
         </select>
       </div>
       {(form.periodicidadModo || 'semanas') === 'semanas' && (
         <div className="org__add-row"><label>Cada cuántas semanas</label>
           <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s)</span>
         </div>
+      )}
+      {form.periodicidadModo === 'bloques' && (
+        <p className="org__hint">Solo se propone, una vez por semana, a quien tenga «Poner bloques» activado esa semana — el reparto normal nunca se la asigna a nadie más.</p>
       )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
@@ -3244,12 +3255,16 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
         <select value={form.periodicidadModo || 'semanas'} onChange={e => set('periodicidadModo', e.target.value)}>
           <option value="semanas">Cada N semanas</option>
           <option value="compe">Semana de compe y la siguiente</option>
+          <option value="bloques">Con los bloques (al equipar)</option>
         </select>
       </div>
       {(form.periodicidadModo || 'semanas') === 'semanas' && (
         <div className="org__add-row"><label>Cada cuántas semanas</label>
           <span>cada <input type="number" min="1" max="12" value={form.periodicityWeeks} onChange={e => set('periodicityWeeks', Number(e.target.value))} /> semana(s) (o deja «sola una vez» marcando la tarea a mano, sin pedirla aquí)</span>
         </div>
+      )}
+      {form.periodicidadModo === 'bloques' && (
+        <p className="org__hint">Solo se propone, una vez por semana, a quien tenga «Poner bloques» activado esa semana — el reparto normal nunca se la asigna a nadie más.</p>
       )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>

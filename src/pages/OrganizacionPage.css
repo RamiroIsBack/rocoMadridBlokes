@@ -744,6 +744,8 @@
 .org__tile-check { display: flex; align-items: center; padding-top: 1px; cursor: pointer; }
 .org__tile-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .org__tile-name { font-weight: 600; color: var(--color-text-primary); font-size: 0.85rem; }
+/* 13/12 (Ramiro): tiempo de la tarea/bloque, grande y en negrita, bien visible en cada tarjeta. */
+.org__tile-duration { font-weight: 700; color: var(--color-text-primary); font-size: 0.8rem; }
 .org__tile-params { font-size: 0.72rem; color: var(--color-text-secondary); }
 .org__tile-badge {
   align-self: flex-start;
@@ -1039,6 +1041,7 @@
   :root:not([data-theme="light"]) .org__who-name,
   :root:not([data-theme="light"]) .org__board-col-title,
   :root:not([data-theme="light"]) .org__tile-name,
+  :root:not([data-theme="light"]) .org__tile-duration,
   :root:not([data-theme="light"]) .org__task-name,
   :root:not([data-theme="light"]) .org__worker-name,
   :root:not([data-theme="light"]) .org__assignment-name,
@@ -1100,6 +1103,7 @@
 :root[data-theme="dark"] .org__who-name,
 :root[data-theme="dark"] .org__board-col-title,
 :root[data-theme="dark"] .org__tile-name,
+:root[data-theme="dark"] .org__tile-duration,
 :root[data-theme="dark"] .org__task-name,
 :root[data-theme="dark"] .org__worker-name,
 :root[data-theme="dark"] .org__assignment-name,
