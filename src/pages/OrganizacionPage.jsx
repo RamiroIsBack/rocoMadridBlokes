@@ -4,9 +4,11 @@ import mapaEquipacion from '../assets/mapa-equipacion.jpg'
 import { colorPorNumeroBloque } from '../utils/compeColorScale'
 import { fetchWithNonceRetry } from '../utils/wpNonce'
 import { useTabParam } from '../hooks/useTabParam'
+import BlokeEditor, { EQUIPADORES as BLOKE_EQUIPADORES, COLOR_PRESAS as BLOKE_COLOR_PRESAS } from '../admin/BlokeEditor'
 import './OrganizacionPage.css'
 
 const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
+const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 const WHOAMI_KEY = 'blokes_equip_worker_id'
 const DAY_LABEL = { mon: 'Lun', tue: 'Mar', wed: 'Mié', thu: 'Jue', fri: 'Vie', sat: 'Sáb', sun: 'Dom' }
 const DAY_OFFSET = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 }
@@ -19,6 +21,34 @@ const GRADE_COLOR = {
 const GRADE_TEXTO_OSCURO = new Set(['INTRO', 'VERDE', 'AMARILLO', 'BLANCO'])
 function textoSobreGrado(grado) {
   return GRADE_TEXTO_OSCURO.has(grado) ? '#1f1f1f' : '#fff'
+}
+
+// 13/12 ("bloques de equipación ↔ blokes de la app"): escala de equipación (VERDE/AZUL/...) →
+// color de la app (green/blue/...) — solo tiene sentido para tipo === 'bloke' (intro/trave
+// fuerzan su propio color en la app, igual que en Crear bloke).
+const GRADE_TO_APP_COLOR = { VERDE: 'green', AZUL: 'blue', AMARILLO: 'yellow', ROJO: 'red', NEGRO: 'black', BLANCO: 'blanco' }
+
+// Mismo patrón de normalización que progreso_equip_contar_blokes_reales_semana() en el backend
+// (minúsculas, sin acentos, primera palabra) — para adivinar el slug de equipador/color de
+// presas de la app a partir del nombre de la persona/juego de presas de equipación.
+function normalizaPrimeraPalabra(s) {
+  return (s || '').toString().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim().split(/\s+/)[0] || ''
+}
+function equipadorSlugDesdeNombre(nombre) {
+  const n = normalizaPrimeraPalabra(nombre)
+  const match = BLOKE_EQUIPADORES.find(e => e.value === n)
+  return match ? match.value : 'invitado'
+}
+function colorPresaSlugDesdeHoldset(nombre) {
+  if (!nombre) return ''
+  const n = normalizaPrimeraPalabra(nombre.replace(/^presas?\s+/i, ''))
+  const match = BLOKE_COLOR_PRESAS.find(cp => normalizaPrimeraPalabra(cp.label.replace(/^Presas\s+/i, '')) === n)
+  return match ? match.value : ''
+}
+function salaSubsalaDesdeSubzona(subzone) {
+  if (subzone <= 2) return { sala: 'entrada', subsala: String(subzone) }
+  if (subzone <= 7) return { sala: 'sala_grande', subsala: String(subzone) }
+  return { sala: 'cueva', subsala: '8' }
 }
 
 function getAuthHeaders() {
@@ -529,7 +559,9 @@ function MiParteCompesHoy({ config }) {
 // tarjeta más, junto a las tareas (mismo día calculado y mismo espacio de orden) — ya no es una
 // lista aparte debajo de la columna. Se reordena con flechas (moverPieza), no con arrastre de
 // ratón, para no tocar el arrastre de tareas que ya está probado y en producción.
-function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown }) {
+const TIPO_BLOQUE_LABEL = { bloke: 'Bloque', intro: 'Intro', trave: 'Travesía' }
+
+function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown, onMarcarPuesto, onPublicarEnApp }) {
   const [busy, setBusy] = useState(false)
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
@@ -539,9 +571,11 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
   }
   // Bloques planificados (Ramiro, 11/11 04:27): decididos de antemano (grado + presas), pero
   // sin poner todavía — se marcan "puesto" cuando de verdad se equipan.
+  // 13/12 ("bloques de equipación ↔ blokes de la app", punto 4): marcar puesto abre además el
+  // diálogo de Crear bloke, ya relleno — onMarcarPuesto() se lo pide al componente padre.
   const marcarPuesto = async () => {
     setBusy(true)
-    try { await api('PUT', `/equipacion/blocks/${block.id}`, { done: true }); onChanged() }
+    try { await api('PUT', `/equipacion/blocks/${block.id}`, { done: true }); onChanged(); onMarcarPuesto?.() }
     finally { setBusy(false) }
   }
   const remove = async () => {
@@ -550,6 +584,11 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
     try { await api('DELETE', `/equipacion/blocks/${block.id}`); onChanged() }
     finally { setBusy(false) }
   }
+  const tipo = block.tipo || 'bloke'
+  // INTRO/TRAVE ya no son colores de la escala (ver progreso_equip_grades en el backend) — usan
+  // su propia etiqueta y los colores grises que ya existían en GRADE_COLOR/GRADE_TEXTO_OSCURO.
+  const badgeKey = tipo === 'intro' ? 'INTRO' : tipo === 'trave' ? 'BLANCO' : block.grade
+  const badgeLabel = tipo === 'bloke' ? block.grade : TIPO_BLOQUE_LABEL[tipo]
   return (
     <div
       className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}${dragging ? ' org__tile--dragging' : ''}`}
@@ -557,18 +596,29 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
       data-piece-id={block.id}
       data-piece-kind="block"
     >
-      <span className="org__block-grade" style={{ background: GRADE_COLOR[block.grade] || '#ccc', color: textoSobreGrado(block.grade) }}>{block.grade}</span>
+      <span className="org__block-grade" style={{ background: GRADE_COLOR[badgeKey] || '#ccc', color: textoSobreGrado(badgeKey) }}>{badgeLabel}</span>
       <div className="org__tile-body">
-        <span className="org__tile-name">Bloque · subzona {block.subzone}{block.isTraverse ? ' · travesía' : ''}</span>
+        <span className="org__tile-name">{TIPO_BLOQUE_LABEL[tipo]} · subzona {block.subzone}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {holdsetNames && <span className="org__tile-params">{holdsetNames}</span>}
         {!block.done && <span className="org__block-planificado-tag">planificado</span>}
       </div>
       {block.done ? (
-        <label className="org__block-upload" onPointerDown={e => e.stopPropagation()}>
-          <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
-          subido a la webapp
-        </label>
+        block.blokePostId ? (
+          <span className="org__block-publicado" onPointerDown={e => e.stopPropagation()}>
+            Publicado ✓ · <a href={`${WORDPRESS_URL}/?p=${block.blokePostId}`} target="_blank" rel="noopener noreferrer">ver bloke</a>
+          </span>
+        ) : block.uploadedWebapp ? (
+          <label className="org__block-upload" onPointerDown={e => e.stopPropagation()}>
+            <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
+            subido a la webapp
+          </label>
+        ) : (
+          <span className="org__block-pendiente-publicar" onPointerDown={e => e.stopPropagation()}>
+            Puesto · pendiente de publicar{' '}
+            <button type="button" className="org__link-btn" onClick={onPublicarEnApp} disabled={busy}>Publicar en la app</button>
+          </span>
+        )
       ) : (
         <button type="button" className="org__link-btn" onPointerDown={e => e.stopPropagation()} onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
       )}
@@ -581,11 +631,45 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
   )
 }
 
+// 13/12 ("bloques de equipación ↔ blokes de la app", punto 4): diálogo de Crear bloke de la
+// app, reutilizado tal cual (mismas validaciones, compresión de vídeo, subida de imágenes),
+// ya relleno a partir del bloque de equipación — a pantalla completa en móvil (ver CSS). Siempre
+// crea (postId null): mientras el bloque de equipación no tenga blokePostId no hay nada que
+// editar todavía, así que reabrir nunca puede duplicar (punto 6).
+function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished }) {
+  const holdsetName = holdsets.find(h => h.id === (block.holdSetIds || [])[0])?.name || ''
+  const { sala, subsala } = salaSubsalaDesdeSubzona(block.subzone)
+  const tipo = block.tipo || 'bloke'
+  const color = tipo === 'trave' ? 'blanco' : tipo === 'intro' ? 'green' : (GRADE_TO_APP_COLOR[block.grade] || 'green')
+  const initial = {
+    postId: null,
+    tipo, color, sala, subsala,
+    equipador: equipadorSlugDesdeNombre(workerName),
+    colorPresa: colorPresaSlugDesdeHoldset(holdsetName),
+    description: '',
+  }
+  const guardar = async (resultado) => {
+    try {
+      await api('PUT', `/equipacion/blocks/${block.id}`, { blokePostId: resultado.postId, uploadedWebapp: true })
+    } finally {
+      onPublished()
+    }
+  }
+  return (
+    <div className="org__modal-overlay" onClick={onClose}>
+      <div className="org__modal-full" onClick={e => e.stopPropagation()}>
+        <button type="button" className="org__modal-close" onClick={onClose}>✕ Cerrar</button>
+        <BlokeEditor initial={initial} onSaved={guardar} />
+      </div>
+    </div>
+  )
+}
+
 function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
   const [subzone, setSubzone] = useState(config.subzones[0])
+  const [tipo, setTipo] = useState('bloke')
   const [grade, setGrade] = useState('VERDE')
   const [holdSetIds, setHoldSetIds] = useState([])
-  const [isTraverse, setIsTraverse] = useState(false)
   // Bloques planificados (Ramiro, 11/11 04:27): la tabla grado→presas que Álvaro llevaba en
   // Notion, para decidir de antemano qué va en cada subzona antes de ponerlo de verdad.
   const [planificado, setPlanificado] = useState(false)
@@ -599,7 +683,7 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
   const submit = async () => {
     setSaving(true); setError(null)
     try {
-      const res = await api('POST', '/equipacion/blocks', { assignmentId, subzone, grade, holdSetIds, isTraverse, done: !planificado })
+      const res = await api('POST', '/equipacion/blocks', { assignmentId, subzone, tipo, grade, holdSetIds, done: !planificado })
       if (res.warning) { window.alert(`⚠ ${res.warning}`) }
       onDone()
     } catch (e) {
@@ -618,14 +702,21 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
         </select>
       </div>
       <div className="org__add-row">
-        <label>Color</label>
-        <select value={grade} onChange={e => setGrade(e.target.value)}>
-          {config.grades.filter(g => g.planificado).map(g => <option key={g.color} value={g.color}>{g.color} ({g.range})</option>)}
+        <label>Tipo</label>
+        <select value={tipo} onChange={e => setTipo(e.target.value)}>
+          <option value="bloke">Bloque</option>
+          <option value="intro">Intro</option>
+          <option value="trave">Travesía</option>
         </select>
       </div>
-      <div className="org__add-row">
-        <label><input type="checkbox" checked={isTraverse} onChange={e => setIsTraverse(e.target.checked)} /> Es travesía</label>
-      </div>
+      {tipo === 'bloke' && (
+        <div className="org__add-row">
+          <label>Color</label>
+          <select value={grade} onChange={e => setGrade(e.target.value)}>
+            {config.grades.filter(g => g.planificado).map(g => <option key={g.color} value={g.color}>{g.color} ({g.range})</option>)}
+          </select>
+        </div>
+      )}
       <div className="org__add-row">
         <label><input type="checkbox" checked={planificado} onChange={e => setPlanificado(e.target.checked)} /> Solo planificado (lo pondré luego)</label>
       </div>
@@ -727,6 +818,9 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // (no restringido por canManage, es trabajo propio, no edición de tareas de otros).
   const [holdsets, setHoldsets] = useState([])
   const [addingBlockFor, setAddingBlockFor] = useState(null)
+  // 13/12 ("bloques de equipación ↔ blokes de la app"): { block, workerName } del bloque que se
+  // está publicando/reabriendo ahora mismo — null = diálogo cerrado.
+  const [publicando, setPublicando] = useState(null)
   useEffect(() => { api('GET', '/equipacion/holdsets').then(r => setHoldsets(r.data || [])).catch(() => {}) }, [])
   // Las semanas de prueba no salen en la lista normal del equipo (cowork las necesita para
   // probar sin dejar residuos) — este botón las enseña aparte para poder gestionarlas.
@@ -1224,6 +1318,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     onChanged={() => openWeek(detail.id)}
                     onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
                     onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
+                    onMarcarPuesto={() => setPublicando({ block: t, workerName: worker?.name || a.workerName })}
+                    onPublicarEnApp={() => setPublicando({ block: t, workerName: worker?.name || a.workerName })}
                   />
                 )
               } else {
@@ -1415,6 +1511,13 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
           <div className="org__danger-zone">
             <button className="org__link-btn org__link-btn--danger" onClick={deleteWeek}>Borrar semana</button>
           </div>
+        )}
+        {publicando && (
+          <PublicarBlokeModal
+            block={publicando.block} workerName={publicando.workerName} holdsets={holdsets}
+            onClose={() => setPublicando(null)}
+            onPublished={() => { setPublicando(null); openWeek(detail.id) }}
+          />
         )}
       </div>
     )
@@ -2769,6 +2872,9 @@ function MisTareasMovil({
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
   const [reasignando, setReasignando] = useState(null) // { taskId, assignmentId, date }
+  // 13/12 ("bloques de equipación ↔ blokes de la app"): { block, workerName } del bloque que se
+  // está publicando/reabriendo ahora mismo — null = diálogo cerrado.
+  const [publicando, setPublicando] = useState(null)
 
   const seccion = a => {
     // `tareas` (solo tareas) sigue usándose para los apartados que son solo de tareas
@@ -2784,6 +2890,8 @@ function MisTareasMovil({
             durationMin={workerById[a.workerId]?.timePerBlockMin}
             onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
             onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
+            onMarcarPuesto={() => setPublicando({ block: t, workerName: workerById[a.workerId]?.name || a.workerName })}
+            onPublicarEnApp={() => setPublicando({ block: t, workerName: workerById[a.workerId]?.name || a.workerName })}
           />
         )
       }
@@ -2972,6 +3080,13 @@ function MisTareasMovil({
             )
           })}
         </div>
+      )}
+      {publicando && (
+        <PublicarBlokeModal
+          block={publicando.block} workerName={publicando.workerName} holdsets={holdsets}
+          onClose={() => setPublicando(null)}
+          onPublished={() => { setPublicando(null); onReload() }}
+        />
       )}
     </div>
   )

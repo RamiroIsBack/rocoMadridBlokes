@@ -1189,6 +1189,26 @@
   display: flex; flex-direction: column; gap: 12px;
 }
 
+/* 13/12 ("bloques de equipación ↔ blokes de la app", punto 4): diálogo de Crear bloke
+   reutilizado para "Publicar en la app" — a pantalla completa en móvil, centrado y con borde en
+   escritorio. .org__modal-overlay es el mismo fondo oscuro que el resto de diálogos. */
+.org__modal-full {
+  background: var(--color-surface); border: 1.5px solid var(--color-border);
+  width: 100%; max-width: 640px; max-height: 90vh; overflow-y: auto; position: relative;
+  padding: 44px 16px 16px;
+}
+.org__modal-close {
+  position: absolute; top: 8px; right: 8px; z-index: 1;
+  background: var(--color-bg); border: 1px solid var(--color-border); border-radius: 6px;
+  padding: 6px 10px; font-size: 0.85rem; color: var(--color-text-primary); cursor: pointer;
+}
+@media (max-width: 600px) {
+  .org__modal-overlay:has(.org__modal-full) { padding: 0; }
+  .org__modal-full { max-width: none; width: 100vw; height: 100vh; max-height: 100vh; border: none; }
+}
+.org__block-publicado { font-size: 0.75rem; color: var(--state-ok, #4ade80); display: flex; align-items: center; gap: 4px; }
+.org__block-pendiente-publicar { font-size: 0.75rem; color: var(--color-text-secondary); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
 .org__zonas-mapa-wrap { position: relative; width: 100%; max-width: 480px; margin: 0 auto; }
 .org__zonas-mapa-img { width: 100%; height: auto; display: block; border-radius: 6px; }
 .org__zonas-mapa-num {

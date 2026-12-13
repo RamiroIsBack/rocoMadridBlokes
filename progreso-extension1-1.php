@@ -22146,6 +22146,14 @@ function progreso_equip_subzones() {
     return array(1, 2, 3, 4, 5, 6, 7, 8);
 }
 
+// 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app", punto 3): NO se toca esta lista —
+// la usa también el módulo de Compe para su propia escala de dificultad (BLANCO = tramo más
+// difícil "7B+/7C", nota "compes"; INTRO = "III"), algo sin relación con "Poner bloques". En
+// equipación esos dos colores ya estaban excluidos del selector de "+ Añadir bloque"
+// (planificado=false) antes de este cambio — lo único nuevo es que INTRO/TRAVE pasan a ser
+// `tipo` de bloque (ver progreso_equip_create_block), igual que en Crear bloke, en vez de un
+// color elegible; progreso_equip_create_block() valida el color de un bloque tipo "bloke" contra
+// su propia lista de 5 colores reales, no contra esta función.
 function progreso_equip_grades() {
     return array(
         array('color' => 'INTRO',    'range' => 'III',      'order' => 0, 'planificado' => false),
@@ -22749,7 +22757,13 @@ function progreso_equip_ensure_tables() {
     // progreso_equip_create_week(). progreso_equip_backfill_pack_bloques_semanas_futuras()
     // aplica esto a las semanas ya creadas que no han empezado (14 y 21/12), igual que hizo v31
     // con blocks_objetivo.
-    $version = '32';
+    // v33 (13/12, Ramiro — "bloques de equipación ↔ blokes de la app"): blocks.tipo
+    // (bloke/intro/trave, igual que Crear bloke — sustituye a is_traverse para elegir el tipo al
+    // añadir un bloque) y blocks.bloke_post_id (enlace al bloke real creado al marcar "puesto",
+    // para editarlo en vez de duplicarlo si se reabre). "Poner travesías" se desactiva (las
+    // travesías pasan a ser bloques tipo TRAVE). progreso_equip_grades() NO cambia (la sigue
+    // usando Compe con su propia escala; ver el comentario de esa función).
+    $version = '33';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22878,6 +22892,8 @@ function progreso_equip_ensure_tables() {
         created_at      datetime            NOT NULL,
         block_date      date                NULL,
         sort_order      smallint(5)         NOT NULL DEFAULT 0,
+        tipo            varchar(10)         NOT NULL DEFAULT 'bloke',
+        bloke_post_id   bigint(20) UNSIGNED NULL,
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id)
     ) {$charset};");
@@ -23098,6 +23114,40 @@ function progreso_equip_ensure_tables() {
         }
         update_option('blokes_equip_pack_bloques_ramiro_13_12', 1, false);
     }
+
+    // 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app"): bloques ya creados con
+    // is_traverse=1 pasan a tipo='trave' (la columna es nueva, por defecto 'bloke' para todos,
+    // así que esto corrige los que de verdad eran travesías) — idempotente, sin option-flag.
+    $wpdb->query(
+        "UPDATE " . progreso_equip_table('blocks') . " SET tipo = 'trave' WHERE is_traverse = 1 AND tipo = 'bloke'"
+    );
+    progreso_equip_migrar_quitar_poner_travesias();
+}
+
+// Migración de una sola vez (13/12, Ramiro): "Poner travesías" desaparece como tarea — las
+// travesías pasan a ser bloques tipo TRAVE (ver progreso_equip_create_block). Se desactiva
+// (nunca se borra, por el histórico) y se quita de las semanas del 14 y 21/12 si no está hecha
+// — el resto de semanas (pasadas o ya hechas) no se tocan.
+function progreso_equip_migrar_quitar_poner_travesias() {
+    if (get_option('blokes_equip_quitar_poner_travesias_13_12')) return;
+    global $wpdb;
+    $wpdb->update(progreso_equip_table('task_types'), array('active' => 0), array('id' => 'poner_travesias'), array('%d'), array('%s'));
+    $tasks_table = progreso_equip_table('tasks');
+    $assignments_table = progreso_equip_table('assignments');
+    $weeks_table = progreso_equip_table('weeks');
+    $week_ids = $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM $weeks_table WHERE start_date IN (%s, %s)", '2026-12-14', '2026-12-21'
+    ));
+    if ($week_ids) {
+        $ph = implode(',', array_fill(0, count($week_ids), '%d'));
+        $wpdb->query($wpdb->prepare(
+            "UPDATE $tasks_table t INNER JOIN $assignments_table a ON a.id = t.assignment_id
+             SET t.status = 'descartada'
+             WHERE t.task_type_id = 'poner_travesias' AND t.done = 0 AND a.week_id IN ($ph)",
+            ...$week_ids
+        ));
+    }
+    update_option('blokes_equip_quitar_poner_travesias_13_12', 1, false);
 }
 
 // Semilla de las 4 zonas por defecto (Ramiro 12/11 09:35: "las zonas son pasillo, salón
@@ -24903,6 +24953,9 @@ function progreso_equip_get_week_detail($request) {
                 // v30: día/orden en la pila, igual que una tarea — progreso_equip_recalcular_
                 // apilado_semana() los calcula/persiste antes de que esta SELECT los lea.
                 'date' => $b['block_date'], 'sortOrder' => intval($b['sort_order']),
+                // 13/12: tipo (bloke/intro/trave) e id del bloke publicado en la webapp (null =
+                // "Puesto · pendiente de publicar").
+                'tipo' => $b['tipo'] ?? 'bloke', 'blokePostId' => isset($b['bloke_post_id']) ? (intval($b['bloke_post_id']) ?: null) : null,
             );
         }
     }
@@ -25415,6 +25468,7 @@ function progreso_equip_get_today($request) {
                 'id' => intval($b['id']), 'subzone' => intval($b['subzone']), 'grade' => $b['grade_color'],
                 'holdSetIds' => array_values(array_filter(array_map('intval', explode(',', $b['hold_set_ids'])))),
                 'isTraverse' => (bool) $b['is_traverse'], 'done' => (bool) $b['done'], 'uploadedWebapp' => (bool) $b['uploaded_webapp'],
+                'tipo' => $b['tipo'] ?? 'bloke', 'blokePostId' => isset($b['bloke_post_id']) ? (intval($b['bloke_post_id']) ?: null) : null,
             );
         }, $blocks),
     )));
@@ -25715,7 +25769,28 @@ function progreso_equip_create_block($request) {
     $grade         = sanitize_text_field((string) $request->get_param('grade'));
     $hold_set_ids  = $request->get_param('holdSetIds');
     $hold_set_ids  = is_array($hold_set_ids) ? array_map('intval', $hold_set_ids) : array();
-    $is_traverse   = (bool) $request->get_param('isTraverse');
+
+    // 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app"): el tipo sustituye a la casilla
+    // "Es travesía" — mismos valores que Crear bloke (bloke/intro/trave). INTRO y TRAVE fuerzan su
+    // grado/color (ya no son colores elegibles de la escala) para no romper lo que lee grade_color
+    // en el resto del código (apilado, histórico, etc.).
+    $tipo = sanitize_text_field((string) $request->get_param('tipo'));
+    if (!in_array($tipo, array('bloke', 'intro', 'trave'), true)) $tipo = 'bloke';
+    if ($tipo === 'intro') {
+        $grade = 'VERDE';
+        $is_traverse = false;
+    } elseif ($tipo === 'trave') {
+        $grade = 'BLANCO';
+        $is_traverse = true;
+    } else {
+        $is_traverse = false;
+        // Lista propia (no progreso_equip_grades(), que también usa Compe con INTRO/BLANCO para
+        // su propia escala — sin relación con los colores elegibles de un bloque real).
+        $colores_validos = array('VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO');
+        if (!in_array($grade, $colores_validos, true)) {
+            return new WP_Error('invalid_data', 'Color de bloque no válido.', array('status' => 400));
+        }
+    }
 
     if (!$assignment_id || !$subzone || !$grade) {
         return new WP_Error('invalid_data', 'Faltan datos del bloque.', array('status' => 400));
@@ -25756,7 +25831,8 @@ function progreso_equip_create_block($request) {
         // nueva. Comparte el mismo espacio de orden que las tareas, para que la pila los mezcle.
         'block_date'      => null,
         'sort_order'      => progreso_equip_siguiente_sort_order($assignment_id),
-    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%s', '%s', '%d'));
+        'tipo'            => $tipo,
+    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%s', '%s', '%d', '%s'));
 
     // v30 ("Cada bloque que se añade descuenta 1 del número de la cabecera"): nunca por debajo
     // de 0 — pasados el objetivo, los bloques de más siguen entrando pero el contador se queda
@@ -25780,9 +25856,45 @@ function progreso_equip_update_block($request) {
     $upd = array(); $fmt = array();
     if ($request->get_param('uploadedWebapp') !== null) { $upd['uploaded_webapp'] = $request->get_param('uploadedWebapp') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('done') !== null)           { $upd['done']            = $request->get_param('done') ? 1 : 0;           $fmt[] = '%d'; }
+    // 13/12 ("bloques de equipación ↔ blokes de la app", punto 6): id del bloke creado/editado en
+    // la webapp — reutilizando este mismo campo se garantiza que reabrir el diálogo nunca crea un
+    // segundo bloke (ver progreso_equip_quizas_completar_subir_webapp más abajo, punto 7).
+    if ($request->get_param('blokePostId') !== null) { $upd['bloke_post_id'] = intval($request->get_param('blokePostId')); $fmt[] = '%d'; }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('blocks'), $upd, array('id' => $id), $fmt, array('%d'));
+    if (isset($upd['uploaded_webapp']) || isset($upd['done'])) {
+        $assignment_id = $wpdb->get_var($wpdb->prepare(
+            "SELECT assignment_id FROM " . progreso_equip_table('blocks') . " WHERE id = %d", $id
+        ));
+        if ($assignment_id) progreso_equip_quizas_completar_subir_webapp(intval($assignment_id));
+    }
     return rest_ensure_response(array('success' => true));
+}
+
+// 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app", punto 7): "Subir bloques a la
+// webapp" se marca hecha sola en cuanto todos los bloques puestos (done=1) de esa persona esa
+// semana están publicados (uploaded_webapp=1) — se llama tras cualquier cambio de done/
+// uploaded_webapp en un bloque. No hace nada si ya no quedan bloques puestos sin publicar o si
+// no hay ninguno puesto todavía.
+function progreso_equip_quizas_completar_subir_webapp($assignment_id) {
+    global $wpdb;
+    $blocks_table = progreso_equip_table('blocks');
+    $total_puestos = (int) $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM $blocks_table WHERE assignment_id = %d AND done = 1", $assignment_id
+    ));
+    if ($total_puestos === 0) return;
+    $sin_publicar = (int) $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM $blocks_table WHERE assignment_id = %d AND done = 1 AND uploaded_webapp = 0", $assignment_id
+    ));
+    if ($sin_publicar > 0) return;
+    $tasks_table = progreso_equip_table('tasks');
+    $task_id = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM $tasks_table WHERE assignment_id = %d AND task_type_id = 'subir_webapp' AND done = 0", $assignment_id
+    ));
+    if (!$task_id) return;
+    $wpdb->update($tasks_table, array(
+        'done' => 1, 'done_at' => current_time('mysql'), 'status' => 'hecha',
+    ), array('id' => intval($task_id)), array('%d', '%s', '%s'), array('%d'));
 }
 
 function progreso_equip_delete_block($request) {

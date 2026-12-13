@@ -28,7 +28,7 @@ const GRADOS = [
   { value: 'duro', label: 'Duro' },
 ]
 
-const COLOR_PRESAS = [
+export const COLOR_PRESAS = [
   { value: 'presas_azules',         label: 'Presas Azules' },
   { value: 'presas_blancas',        label: 'Presas Blancas' },
   { value: 'presas_negras',         label: 'Presas Negras' },
@@ -82,7 +82,7 @@ const SUBSALAS = {
   ],
 }
 
-const EQUIPADORES = [
+export const EQUIPADORES = [
   { value: 'alvaro', label: 'Alvaro' },
   { value: 'sigurd', label: 'Sigurd' },
   { value: 'sara', label: 'Sara' },
