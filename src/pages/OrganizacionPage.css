@@ -870,6 +870,12 @@
 /* 13/12 (probado en vivo a 412 px, Ramiro — "+ TareaQuitar de la semanaeditar horas" pegados,
    sin espacio entre botones al no haber ningún contenedor flex entre ellos). */
 .org__tm-acciones-persona { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 4px 0; }
+/* 13/12 (segunda ronda, probado en vivo — "siguen siendo enlaces de 19 px de alto"): ya no
+   .org__link-btn (texto subrayado sin alto propio) sino un botón de verdad, ≥40 px de alto. */
+.org__tm-accion-btn {
+  min-height: 40px; padding: 8px 14px; background: none; color: var(--color-text-primary);
+  border: 1.5px solid var(--color-border); border-radius: 6px; font-size: 0.85rem; cursor: pointer;
+}
 /* 13/12 (probado en vivo — "▲▼ y − + ✕ siguen siendo muy pequeños para el dedo"): tamaño mínimo
    de 40 px solo en el móvil (el ratón de escritorio no lo necesita, ahí se quedan compactos).
    .org__tile-actions (↑↓✕ del bloque) se oculta con opacity hasta pasar el ratón — sin ratón en

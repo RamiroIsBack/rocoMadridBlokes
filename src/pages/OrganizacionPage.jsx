@@ -2921,6 +2921,9 @@ function MisTareasMovil({
   // 13/12 ("bloques de equipación ↔ blokes de la app"): { block, workerName } del bloque que se
   // está publicando/reabriendo ahora mismo — null = diálogo cerrado.
   const [publicando, setPublicando] = useState(null)
+  // 13/12 (probado en vivo — "Quitar de la semana mejor dentro de un ⋯, para no pulsarlo sin
+  // querer"): assignmentId de la persona cuyo menú está abierto, null = cerrado.
+  const [menuPersonaFor, setMenuPersonaFor] = useState(null)
 
   const seccion = a => {
     // `tareas` (solo tareas) sigue usándose para los apartados que son solo de tareas
@@ -2984,31 +2987,45 @@ function MisTareasMovil({
         {/* 13/12 (probado en vivo a 412 px — "+ TareaQuitar de la semanaeditar horas" pegados):
             sin esto, 3 <button> seguidos fluyen en línea sin espacio (.org__tm-seccion no es
             flex). Agrupados con gap y wrap — cada uno con su propio espacio, aunque toquen 2
-            líneas. */}
+            líneas.
+            13/12 (segunda ronda, probado en vivo — "siguen siendo enlaces de 19 px de alto"):
+            ya no son <button className="org__link-btn"> (enlace subrayado, sin alto propio) sino
+            .org__tm-accion-btn, con min-height 40px. "Quitar de la semana" se saca de aquí a un
+            ⋯ propio de la persona ("mejor dentro de un ⋯, para no pulsarlo sin querer") — sigue
+            llamando a la misma onRemoveAssignment(a), con sus mismos 2 window.confirm() de
+            siempre (detalle de tareas sin hacer + semana siguiente), ninguna lógica nueva. */}
         <div className="org__tm-acciones-persona">
           {canManage && (
-            <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
-          )}
-          {canManage && (
-            <button
-              type="button" className="org__link-btn org__link-btn--danger"
-              disabled={removingAssignmentId === a.id}
-              onClick={() => onRemoveAssignment(a)}
-            >{removingAssignmentId === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
+            <button type="button" className="org__tm-accion-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
           )}
           {isSocio && (
             <button
-              type="button" className="org__link-btn"
+              type="button" className="org__tm-accion-btn"
               onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}
             >editar horas</button>
           )}
           {!isSocio && canManage && (
             <button
-              type="button" className="org__link-btn"
+              type="button" className="org__tm-accion-btn"
               onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}
             >Proponer cambio</button>
           )}
+          {canManage && (
+            <button type="button" className="org__tm-mas" onClick={() => setMenuPersonaFor(a.id)} title="Más acciones">⋯</button>
+          )}
         </div>
+        {menuPersonaFor === a.id && (
+          <div className="org__tm-menu-overlay" onClick={() => setMenuPersonaFor(null)}>
+            <div className="org__tm-menu" onClick={e => e.stopPropagation()}>
+              <button
+                type="button" className="org__tm-menu__quitar"
+                disabled={removingAssignmentId === a.id}
+                onClick={() => { setMenuPersonaFor(null); onRemoveAssignment(a) }}
+              >{removingAssignmentId === a.id ? 'Quitando…' : '✕ Quitar de la semana'}</button>
+              <button type="button" className="org__tm-menu__cancelar" onClick={() => setMenuPersonaFor(null)}>Cancelar</button>
+            </div>
+          </div>
+        )}
         {proponiendoHorasSemanaDe === a.id && (
           <ProponerCambioForm
             kind="horas_semana" targetId={a.id} targetLabel={a.workerName}
