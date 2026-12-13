@@ -22763,7 +22763,11 @@ function progreso_equip_ensure_tables() {
     // para editarlo en vez de duplicarlo si se reabre). "Poner travesías" se desactiva (las
     // travesías pasan a ser bloques tipo TRAVE). progreso_equip_grades() NO cambia (la sigue
     // usando Compe con su propia escala; ver el comentario de esa función).
-    $version = '33';
+    // v34 (13/12, Ramiro, arreglo probado en vivo — "Ana/Edu/Sara sin ninguna tarea del pack"):
+    // sin cambios de esquema — solo para que el bloque gated por
+    // 'blokes_equip_pack_bloques_arreglo_13_12' (ver más abajo, dentro de esta misma función) se
+    // ejecute en este despliegue.
+    $version = '34';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23091,6 +23095,39 @@ function progreso_equip_ensure_tables() {
     progreso_equip_fijar_email_jefe_equipacion();
     progreso_equip_migrar_poner_bloques_a_cabecera();
     progreso_equip_backfill_blocks_objetivo_semanas_futuras();
+
+    // v34 (13/12, Ramiro, arreglo probado en vivo — "Ana (3 bloques), Edu (3) y Sara (2) no
+    // tienen ninguna tarea del pack esta semana"): la migración de abajo
+    // ('blokes_equip_pack_bloques_ramiro_13_12') solo pudo tocar 'balizar' y 'subir_webapp' — los
+    // otros dos ids del pack (cambiar presas de relleno / revisar antigiros) nunca habían
+    // llegado a crearse de verdad en task_types pese al comentario de esa migración ("ya
+    // creados... en Normas"), así que su UPDATE por id no encontró fila que tocar y
+    // progreso_equip_task_types_pack_bloques() exigía los 4 con periodicidad_modo='bloques' a la
+    // vez — con solo 2 de 4 listos, según cómo se interprete esa comprobación el pack entero se
+    // quedaba fuera. Se crean aquí los 2 que faltaban y se reafirma periodicidad_modo/15 min en
+    // los 4, ANTES del backfill de abajo, para que esta misma vez recoja el pack completo.
+    if (!get_option('blokes_equip_pack_bloques_arreglo_13_12')) {
+        $task_types_table = progreso_equip_table('task_types');
+        $pack_seed = array(
+            array('id' => 'cambiar-presas-de-relleno-alrededor-', 'name' => 'Cambiar presas de relleno alrededor del bloque'),
+            array('id' => 'revisar-antigiros-y-recoger-herramie', 'name' => 'Revisar antigiros y recoger herramientas'),
+        );
+        $max_sort = (int) $wpdb->get_var("SELECT MAX(sort_order) FROM {$task_types_table}");
+        foreach ($pack_seed as $i => $t) {
+            if ($wpdb->get_var($wpdb->prepare("SELECT id FROM {$task_types_table} WHERE id = %s", $t['id']))) continue;
+            $wpdb->insert($task_types_table, array(
+                'id' => $t['id'], 'name' => $t['name'], 'params' => '',
+                'lead_only' => 0, 'periodicity_weeks' => 1, 'sort_order' => $max_sort + 1 + $i,
+                'recurring' => 1, 'active' => 1,
+            ), array('%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d'));
+        }
+        foreach (array('balizar', 'cambiar-presas-de-relleno-alrededor-', 'revisar-antigiros-y-recoger-herramie', 'subir_webapp') as $tipo_id) {
+            $wpdb->update($task_types_table,
+                array('periodicidad_modo' => 'bloques', 'tiempo_asignacion_min' => 15),
+                array('id' => $tipo_id), array('%s', '%d'), array('%s'));
+        }
+        update_option('blokes_equip_pack_bloques_arreglo_13_12', 1, false);
+    }
     progreso_equip_backfill_pack_bloques_semanas_futuras();
 
     // Periodicidades reales de Ramiro (1/11 17:20): se habían quedado todas a 1 (cowork

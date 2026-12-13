@@ -1208,6 +1208,11 @@
 }
 .org__block-publicado { font-size: 0.75rem; color: var(--state-ok, #4ade80); display: flex; align-items: center; gap: 4px; }
 .org__block-pendiente-publicar { font-size: 0.75rem; color: var(--color-text-secondary); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* 13/12 (fallo probado en vivo — textos de la tarjeta de bloque montados unos encima de otros):
+   .org__tile-body ya es flex-column; aquí solo se ordena dentro de ese bloque, en líneas. */
+.org__tile-body--bloque { gap: 4px; }
+.org__tile-bloque-linea1 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.org__tile-bloque-estado { margin-top: 2px; }
 
 .org__zonas-mapa-wrap { position: relative; width: 100%; max-width: 480px; margin: 0 auto; }
 .org__zonas-mapa-img { width: 100%; height: auto; display: block; border-radius: 6px; }

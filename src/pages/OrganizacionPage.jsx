@@ -596,32 +596,38 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
       data-piece-id={block.id}
       data-piece-kind="block"
     >
-      <span className="org__block-grade" style={{ background: GRADE_COLOR[badgeKey] || '#ccc', color: textoSobreGrado(badgeKey) }}>{badgeLabel}</span>
-      <div className="org__tile-body">
-        <span className="org__tile-name">{TIPO_BLOQUE_LABEL[tipo]} · subzona {block.subzone}</span>
+      {/* 13/12 (fallo probado en vivo — "textos montados unos encima de otros"): fila en vez de
+          columna apretujaba demasiados textos en el ancho de la tarjeta. Todo en líneas, una
+          debajo de otra: tipo+color (chip), subzona+presas, tiempo grande, y al final el estado. */}
+      <div className="org__tile-body org__tile-body--bloque">
+        <span className="org__tile-bloque-linea1">
+          <span className="org__block-grade" style={{ background: GRADE_COLOR[badgeKey] || '#ccc', color: textoSobreGrado(badgeKey) }}>{badgeLabel}</span>
+          {!block.done && <span className="org__block-planificado-tag">planificado</span>}
+        </span>
+        <span className="org__tile-name">subzona {block.subzone}{holdsetNames ? ` · ${holdsetNames}` : ''}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
-        {holdsetNames && <span className="org__tile-params">{holdsetNames}</span>}
-        {!block.done && <span className="org__block-planificado-tag">planificado</span>}
+        <span className="org__tile-bloque-estado" onPointerDown={e => e.stopPropagation()}>
+          {block.done ? (
+            block.blokePostId ? (
+              <span className="org__block-publicado">
+                Publicado ✓ · <a href={`${WORDPRESS_URL}/?p=${block.blokePostId}`} target="_blank" rel="noopener noreferrer">ver bloke</a>
+              </span>
+            ) : block.uploadedWebapp ? (
+              <label className="org__block-upload">
+                <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
+                subido a la webapp
+              </label>
+            ) : (
+              <span className="org__block-pendiente-publicar">
+                Puesto · pendiente de publicar{' '}
+                <button type="button" className="org__link-btn" onClick={onPublicarEnApp} disabled={busy}>Publicar en la app</button>
+              </span>
+            )
+          ) : (
+            <button type="button" className="org__link-btn" onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
+          )}
+        </span>
       </div>
-      {block.done ? (
-        block.blokePostId ? (
-          <span className="org__block-publicado" onPointerDown={e => e.stopPropagation()}>
-            Publicado ✓ · <a href={`${WORDPRESS_URL}/?p=${block.blokePostId}`} target="_blank" rel="noopener noreferrer">ver bloke</a>
-          </span>
-        ) : block.uploadedWebapp ? (
-          <label className="org__block-upload" onPointerDown={e => e.stopPropagation()}>
-            <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
-            subido a la webapp
-          </label>
-        ) : (
-          <span className="org__block-pendiente-publicar" onPointerDown={e => e.stopPropagation()}>
-            Puesto · pendiente de publicar{' '}
-            <button type="button" className="org__link-btn" onClick={onPublicarEnApp} disabled={busy}>Publicar en la app</button>
-          </span>
-        )
-      ) : (
-        <button type="button" className="org__link-btn" onPointerDown={e => e.stopPropagation()} onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
-      )}
       <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
         <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
         <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
@@ -665,7 +671,7 @@ function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished 
   )
 }
 
-function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
+function AddBlockForm({ config, holdsets, assignmentId, onDone, onCreated, onCancel }) {
   const [subzone, setSubzone] = useState(config.subzones[0])
   const [tipo, setTipo] = useState('bloke')
   const [grade, setGrade] = useState('VERDE')
@@ -685,6 +691,9 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
     try {
       const res = await api('POST', '/equipacion/blocks', { assignmentId, subzone, tipo, grade, holdSetIds, done: !planificado })
       if (res.warning) { window.alert(`⚠ ${res.warning}`) }
+      // 13/12 (fallo probado en vivo): guardar sin "solo planificado" deja el bloque puesto
+      // directamente — debe abrir el mismo diálogo de Crear bloke que al marcarlo con ✓.
+      if (!planificado) onCreated?.({ id: res.id, subzone, tipo, grade, holdSetIds, done: true })
       onDone()
     } catch (e) {
       setError(e.message)
@@ -745,7 +754,7 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCancel }) {
 // contador de horas — cuántos bloques le quedan por CREAR esta semana (null = el apartado no
 // sale, "esta semana no toca poner bloques"). Subir/bajar/quitar el número es solo de Álvaro o
 // un socio; "+ Añadir bloque" sigue abierto a cualquiera, como ya estaba.
-function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged }) {
+function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged, onBlockCreated }) {
   const [busy, setBusy] = useState(false)
   const activar = async () => {
     setBusy(true)
@@ -797,6 +806,7 @@ function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBloc
         <AddBlockForm
           config={config} holdsets={holdsets} assignmentId={a.id}
           onDone={() => { setAddingBlockFor(null); onChanged() }}
+          onCreated={block => onBlockCreated?.(block)}
           onCancel={() => setAddingBlockFor(null)}
         />
       ) : <button type="button" className="org__add-btn" onClick={() => setAddingBlockFor(a.id)}>+ Añadir bloque</button>}
@@ -1420,6 +1430,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                   a={a} worker={worker} canManage={canManage} config={config} holdsets={holdsets}
                   addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
                   onChanged={() => openWeek(detail.id)}
+                  onBlockCreated={block => setPublicando({ block, workerName: worker?.name || a.workerName })}
                 />
                 {canManage && (
                   <button className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
@@ -2933,6 +2944,7 @@ function MisTareasMovil({
           a={a} worker={workerById[a.workerId]} canManage={canManage} config={config} holdsets={holdsets}
           addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
           onChanged={onReload}
+          onBlockCreated={block => setPublicando({ block, workerName: workerById[a.workerId]?.name || a.workerName })}
         />
         {canManage && (
           <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
