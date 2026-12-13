@@ -229,6 +229,14 @@
 }
 .org__holdset-chip:active { transform: translateY(1px); }
 .org__holdset-chip--on { background: #2a2015; color: #f5c842; border-color: #2a2015; }
+/* 13/12 (probado en vivo — "+ Añadir bloque": ~70 chips a la vista, 1.259 px de alto): buscador
+   encima de los chips, que ya salen ordenados con los últimos usados primero (ver
+   holdsetsRecientesGet/Anadir). */
+.org__holdset-buscar {
+  display: block; width: 100%; max-width: 320px; margin: 4px 0 8px;
+  background: var(--color-surface); color: var(--color-text-primary);
+  border: 1px solid var(--color-border); border-radius: 4px; padding: 8px 10px; font-size: 0.85rem;
+}
 /* 23/11 17:15 (bug real: en modo oscuro no se veía cuál juego de presas/equipador estaba
    seleccionado — se pulsaba a ciegas). Activo: dorado relleno + ✓ delante, igual en los dos
    temas (la regla de arriba ya no la pisa el modo oscuro, ver más abajo el :not(--on) añadido a
@@ -859,6 +867,23 @@
 /* 12/12 (fase 2, bloque 6): flechas subir/bajar — alternativa táctil al arrastre del escritorio. */
 .org__tm-orden { display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto; }
 .org__tm-orden .org__tile-icon-btn { padding: 2px 6px; font-size: 0.7rem; }
+/* 13/12 (probado en vivo a 412 px, Ramiro — "+ TareaQuitar de la semanaeditar horas" pegados,
+   sin espacio entre botones al no haber ningún contenedor flex entre ellos). */
+.org__tm-acciones-persona { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 4px 0; }
+/* 13/12 (probado en vivo — "▲▼ y − + ✕ siguen siendo muy pequeños para el dedo"): tamaño mínimo
+   de 40 px solo en el móvil (el ratón de escritorio no lo necesita, ahí se quedan compactos).
+   .org__tile-actions (↑↓✕ del bloque) se oculta con opacity hasta pasar el ratón — sin ratón en
+   el móvil se queda invisible hasta enfocarlo sin querer; aquí se deja siempre visible. */
+@media (max-width: 700px) {
+  .org__tm-orden { gap: 6px; }
+  .org__tm-orden .org__tile-icon-btn,
+  .org__bloques-objetivo-controles .org__tile-icon-btn,
+  .org__tile-actions .org__tile-icon-btn {
+    min-width: 40px; min-height: 40px; padding: 0; font-size: 1rem;
+  }
+  .org__bloques-objetivo-controles { gap: 8px; }
+  .org__tile-actions { opacity: 1; gap: 6px; }
+}
 /* Hoja inferior de acciones (alternativa táctil a lo que en escritorio son botones sueltos/
    arrastre) — "⇄ Reasignar a…" reutiliza el mismo reassignTask() del tablero. */
 .org__tm-menu-overlay {

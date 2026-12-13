@@ -10,6 +10,20 @@ import './OrganizacionPage.css'
 const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
 const WHOAMI_KEY = 'blokes_equip_worker_id'
+// 13/12 (probado en vivo — "al añadir un bloque, los ~70 juegos de presas salen todos a la
+// vista"): últimos usados por este navegador, para ponerlos primero en el buscador de "+ Añadir
+// bloque" — no hay ningún dato de "última vez usado" en el servidor, así que es solo una
+// comodidad local (por navegador), igual que WHOAMI_KEY/FILTRO_EQUIPADORES_KEY.
+const HOLDSETS_RECIENTES_KEY = 'blokes_equip_holdsets_recientes'
+function holdsetsRecientesGet() {
+  try { return JSON.parse(localStorage.getItem(HOLDSETS_RECIENTES_KEY)) || [] } catch { return [] }
+}
+function holdsetsRecientesAnadir(ids) {
+  try {
+    const previos = holdsetsRecientesGet().filter(id => !ids.includes(id))
+    localStorage.setItem(HOLDSETS_RECIENTES_KEY, JSON.stringify([...ids, ...previos].slice(0, 20)))
+  } catch {}
+}
 const DAY_LABEL = { mon: 'Lun', tue: 'Mar', wed: 'Mié', thu: 'Jue', fri: 'Vie', sat: 'Sáb', sun: 'Dom' }
 const DAY_OFFSET = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 }
 const GRADE_COLOR = {
@@ -671,8 +685,12 @@ function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished 
   )
 }
 
-function AddBlockForm({ config, holdsets, assignmentId, onDone, onCreated, onCancel }) {
-  const [subzone, setSubzone] = useState(config.subzones[0])
+function AddBlockForm({ config, holdsets, subzones, assignmentId, onDone, onCreated, onCancel }) {
+  // 13/12 (probado en vivo — "la subzona sale por defecto en la #1, no en las de la semana"):
+  // subzones es la lista de ESTA asignación (a.subzones, p. ej. #3/#4) — config.subzones es la
+  // lista maestra entera (1-8), solo de respaldo si la asignación no tiene ninguna propia.
+  const subzonasElegibles = subzones?.length ? subzones : config.subzones
+  const [subzone, setSubzone] = useState(subzonasElegibles[0])
   const [tipo, setTipo] = useState('bloke')
   const [grade, setGrade] = useState('VERDE')
   const [holdSetIds, setHoldSetIds] = useState([])
@@ -681,6 +699,17 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCreated, onCan
   const [planificado, setPlanificado] = useState(false)
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
+  // 13/12 (probado en vivo — "los ~70 juegos de presas salen todos a la vista, el formulario
+  // mide 1.259 px"): buscador + los usados más recientemente primero (por este navegador).
+  const [buscarHoldset, setBuscarHoldset] = useState('')
+  const [recientes] = useState(holdsetsRecientesGet)
+  const holdsetsOrdenados = useMemo(() => {
+    const orden = new Map(recientes.map((id, i) => [id, i]))
+    return [...holdsets].sort((a, b) => (orden.get(a.id) ?? Infinity) - (orden.get(b.id) ?? Infinity))
+  }, [holdsets, recientes])
+  const holdsetsFiltrados = buscarHoldset.trim()
+    ? holdsetsOrdenados.filter(h => h.name.toLowerCase().includes(buscarHoldset.trim().toLowerCase()))
+    : holdsetsOrdenados
 
   const toggleHoldSet = id => {
     setHoldSetIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
@@ -691,6 +720,7 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCreated, onCan
     try {
       const res = await api('POST', '/equipacion/blocks', { assignmentId, subzone, tipo, grade, holdSetIds, done: !planificado })
       if (res.warning) { window.alert(`⚠ ${res.warning}`) }
+      if (holdSetIds.length) holdsetsRecientesAnadir(holdSetIds)
       // 13/12 (fallo probado en vivo): guardar sin "solo planificado" deja el bloque puesto
       // directamente — debe abrir el mismo diálogo de Crear bloke que al marcarlo con ✓.
       if (!planificado) onCreated?.({ id: res.id, subzone, tipo, grade, holdSetIds, done: true })
@@ -707,7 +737,7 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCreated, onCan
       <div className="org__add-row">
         <label>Subzona</label>
         <select value={subzone} onChange={e => setSubzone(Number(e.target.value))}>
-          {config.subzones.map(s => <option key={s} value={s}>#{s}</option>)}
+          {subzonasElegibles.map(s => <option key={s} value={s}>#{s}</option>)}
         </select>
       </div>
       <div className="org__add-row">
@@ -731,14 +761,19 @@ function AddBlockForm({ config, holdsets, assignmentId, onDone, onCreated, onCan
       </div>
       <div className="org__add-row org__add-row--holdsets">
         <label>Juego(s) de presas</label>
+        <input
+          type="text" className="org__holdset-buscar" placeholder="Buscar juego de presas…"
+          value={buscarHoldset} onChange={e => setBuscarHoldset(e.target.value)}
+        />
         <div className="org__holdset-chips">
-          {holdsets.map(h => (
+          {holdsetsFiltrados.map(h => (
             <button
               key={h.id} type="button"
               className={`org__holdset-chip${holdSetIds.includes(h.id) ? ' org__holdset-chip--on' : ''}`}
               onClick={() => toggleHoldSet(h.id)}
             >{h.name}</button>
           ))}
+          {holdsetsFiltrados.length === 0 && <p className="org__hint">Ningún juego de presas coincide con «{buscarHoldset}».</p>}
         </div>
       </div>
       {error && <p className="org__error">{error}</p>}
@@ -804,7 +839,7 @@ function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBloc
       </p>
       {addingBlockFor === a.id ? (
         <AddBlockForm
-          config={config} holdsets={holdsets} assignmentId={a.id}
+          config={config} holdsets={holdsets} subzones={a.subzones} assignmentId={a.id}
           onDone={() => { setAddingBlockFor(null); onChanged() }}
           onCreated={block => onBlockCreated?.(block)}
           onCancel={() => setAddingBlockFor(null)}
@@ -2946,28 +2981,34 @@ function MisTareasMovil({
           onChanged={onReload}
           onBlockCreated={block => setPublicando({ block, workerName: workerById[a.workerId]?.name || a.workerName })}
         />
-        {canManage && (
-          <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
-        )}
-        {canManage && (
-          <button
-            type="button" className="org__link-btn org__link-btn--danger"
-            disabled={removingAssignmentId === a.id}
-            onClick={() => onRemoveAssignment(a)}
-          >{removingAssignmentId === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
-        )}
-        {isSocio && (
-          <button
-            type="button" className="org__link-btn"
-            onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}
-          >editar horas</button>
-        )}
-        {!isSocio && canManage && (
-          <button
-            type="button" className="org__link-btn"
-            onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}
-          >Proponer cambio</button>
-        )}
+        {/* 13/12 (probado en vivo a 412 px — "+ TareaQuitar de la semanaeditar horas" pegados):
+            sin esto, 3 <button> seguidos fluyen en línea sin espacio (.org__tm-seccion no es
+            flex). Agrupados con gap y wrap — cada uno con su propio espacio, aunque toquen 2
+            líneas. */}
+        <div className="org__tm-acciones-persona">
+          {canManage && (
+            <button type="button" className="org__link-btn" onClick={() => setAddingTaskFor(cur => cur === a.id ? null : a.id)}>+ Tarea</button>
+          )}
+          {canManage && (
+            <button
+              type="button" className="org__link-btn org__link-btn--danger"
+              disabled={removingAssignmentId === a.id}
+              onClick={() => onRemoveAssignment(a)}
+            >{removingAssignmentId === a.id ? 'Quitando…' : 'Quitar de la semana'}</button>
+          )}
+          {isSocio && (
+            <button
+              type="button" className="org__link-btn"
+              onClick={() => { setEditingHoursFor(cur => cur === a.id ? null : a.id); setHoursForDraft(a.workHoursOverride || workerById[a.workerId]?.workHours || { modo: 'dias', dias: {} }) }}
+            >editar horas</button>
+          )}
+          {!isSocio && canManage && (
+            <button
+              type="button" className="org__link-btn"
+              onClick={() => setProponiendoHorasSemanaDe(cur => cur === a.id ? null : a.id)}
+            >Proponer cambio</button>
+          )}
+        </div>
         {proponiendoHorasSemanaDe === a.id && (
           <ProponerCambioForm
             kind="horas_semana" targetId={a.id} targetLabel={a.workerName}
@@ -3084,6 +3125,17 @@ function MisTareasMovil({
                   <span>
                     {a.workerName}{a.isLead ? ' · responsable' : ''} · {a.tasks.length} tarea{a.tasks.length === 1 ? '' : 's'}
                     {nAtrasadas > 0 ? ` · ${nAtrasadas} pendiente${nAtrasadas === 1 ? '' : 's'} de antes` : ''}
+                    {/* 13/12 (probado en vivo — "con el desplegable cerrado no se ven las horas"):
+                        mismo "quedan ±N" de HoursCounterGrande, en rojo si va en negativo, para
+                        verlo sin tener que abrir el acordeón. */}
+                    {a.hoursSummary && (
+                      <>
+                        {' · quedan '}
+                        <span className={`org__hours-counter-num${a.hoursSummary.remainingMin <= 0 ? ' org__hours-counter-num--negativo' : ''}`}>
+                          {formatMinutosRestantes(a.hoursSummary.remainingMin)}
+                        </span>
+                      </>
+                    )}
                   </span>
                   <span className="org__tm-acordeon-flecha">{abierta ? '▾' : '▸'}</span>
                 </button>

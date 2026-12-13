@@ -129,6 +129,16 @@
     font-weight: 500;
 }
 
+/* 13/12 (probado en vivo — "los botones de color siguen desbordando: «Negro» se corta en 360
+   px"): con 5 colores a flex:1 en una sola fila y 30px de margen lateral del formulario no hay
+   sitio. En el móvil, menos margen y una rejilla de 3+2 en vez de 1 fila de 5. */
+@media (max-width: 480px) {
+    .bloke-form { padding: 16px; }
+    .bloke-form__color-toggle { flex-wrap: wrap; }
+    .bloke-form__color-option { flex: 1 1 30%; min-width: 0; padding: 10px 4px; }
+    .bloke-form__color-label { font-size: 0.8rem; white-space: nowrap; }
+}
+
 /* Form Actions */
 .bloke-form__actions {
     display: flex;

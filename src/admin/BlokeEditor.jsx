@@ -83,7 +83,7 @@ const SUBSALAS = {
 }
 
 export const EQUIPADORES = [
-  { value: 'alvaro', label: 'Alvaro' },
+  { value: 'alvaro', label: 'Álvaro' },
   { value: 'sigurd', label: 'Sigurd' },
   { value: 'sara', label: 'Sara' },
   { value: 'lucia', label: 'Lucia' },
