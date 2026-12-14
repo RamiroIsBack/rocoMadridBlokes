@@ -110,10 +110,10 @@ function renderTemporada(categoria, numPruebas) {
           </tr>
         </thead>
         <tbody>
-          {filas.map(f => (
-            <tr key={f.clave}>
+          {filas.map((f, i) => (
+            <tr key={`${f.clave}-${i}`}>
               <td>{f.puesto}{f.empatado ? '=' : ''}</td><td>{f.nombreMostrar}</td>
-              {f.puntosPorPrueba.map((p, i) => <td key={i}>{p}</td>)}
+              {f.puntosPorPrueba.map((p, j) => <td key={j}>{p}</td>)}
               <td><strong>{f.total}</strong></td>
             </tr>
           ))}

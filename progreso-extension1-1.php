@@ -28706,9 +28706,15 @@ function progreso_compe_clasificacion($request) {
             $fila['puesto'] = $puesto_actual;
             unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
+        unset($fila); // 15/12: sin esto, el siguiente foreach "as $fila" (sin &) reescribe el
+        // ÚLTIMO elemento con una copia del penúltimo — bug clásico de PHP (la referencia de
+        // este foreach sigue viva y la reutiliza el próximo). Era la causa real de las filas
+        // duplicadas que reportó Ramiro (el último de cada categoría desaparecía, sustituido
+        // por un clon del penúltimo).
         $conteo_puesto = array();
         foreach ($lista as $fila) { $conteo_puesto[$fila['puesto']] = ($conteo_puesto[$fila['puesto']] ?? 0) + 1; }
         foreach ($lista as &$fila) { $fila['empatado'] = $conteo_puesto[$fila['puesto']] > 1; }
+        unset($fila);
         return $lista;
     };
     $categorias_out = array();
@@ -28798,10 +28804,13 @@ function progreso_compe_clasificacion($request) {
 
 // GET /progreso/v1/compe/clasificacion-temporada — clasificación acumulada de la temporada
 // 2026/27 (nota 23/11 06:50, puntos 5 y 6): cada competición que NO es de prueba (is_test = 0)
-// es una "prueba" numerada por orden de fecha (PRUEBA 1 = la más antigua). Cada persona cuenta
-// por su usuario real — nunca por el nombre escrito, así que un participante rápido o un alumno
-// manual (sin cuenta) no entra aquí: no hay forma fiable de saber que es la misma persona en la
-// siguiente prueba.
+// es una "prueba" numerada por orden de fecha (PRUEBA 1 = la más antigua). Un "user" cuenta por
+// su id de WordPress en todas las pruebas; un rápido o un alumno manual (sin cuenta) cuenta solo
+// en la(s) prueba(s) donde tiene ese id concreto — 15/12 (Ramiro): antes se dejaban fuera del
+// todo para que el acumulado coincidiera con la clasificación de la compe, pero eso los hacía
+// desaparecer del todo. Sin forma fiable de enlazar un mismo rápido/alumno manual entre pruebas
+// distintas (cada vez se les crea un id nuevo), así que si compiten sin cuenta en más de una
+// prueba salen como participantes distintos — limitación conocida, no un bug.
 function progreso_compe_clasificacion_temporada($request) {
     global $wpdb;
     progreso_equip_ensure_tables();
@@ -28824,11 +28833,16 @@ function progreso_compe_clasificacion_temporada($request) {
     }
     $ids_sql = implode(',', array_map('intval', array_column($competiciones, 'id')));
 
+    // 15/12 (Ramiro): también participantes sin cuenta (rápidos/alumnos manuales) — antes se
+    // dejaban fuera (comentario de arriba, "no hay forma fiable de saber que es la misma persona
+    // en la siguiente prueba"), pero eso solo importa para SUMAR entre pruebas; mientras tanto
+    // hay que verse en el acumulado igual que en la clasificación de la compe (mismos puestos),
+    // aunque solo tengan puntos de las pruebas en las que de verdad participaron bajo ese id.
     $filas = $wpdb->get_results(
-        "SELECT r.competition_id, r.participante_id AS user_id, r.top, r.zona, r.created_at, r.updated_at, r.forzado_dentro_tiempo, b.number AS numero
+        "SELECT r.competition_id, r.participante_tipo, r.participante_id, r.top, r.zona, r.created_at, r.updated_at, r.forzado_dentro_tiempo, b.number AS numero
          FROM " . progreso_equip_table('comp_resultados') . " r
          JOIN " . progreso_equip_table('comp_blocks') . " b ON b.id = r.comp_block_id
-         WHERE r.competition_id IN ($ids_sql) AND r.participante_tipo = 'user'
+         WHERE r.competition_id IN ($ids_sql)
            AND r.estado = 'validado' AND (r.top = 1 OR r.zona = 1)",
         ARRAY_A
     );
@@ -28839,69 +28853,106 @@ function progreso_compe_clasificacion_temporada($request) {
     // competiciones a la vez.
     $primeros_por_grupo = array();
     foreach ($filas as $f) {
-        $grupo = intval($f['competition_id']) . ':' . intval($f['user_id']);
+        $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
+        $grupo = intval($f['competition_id']) . ':' . $clave;
         if (!isset($primeros_por_grupo[$grupo]) || $f['created_at'] < $primeros_por_grupo[$grupo]) $primeros_por_grupo[$grupo] = $f['created_at'];
     }
     $ventanas_por_grupo = array();
     foreach ($primeros_por_grupo as $grupo => $primero) $ventanas_por_grupo[$grupo] = progreso_compe_ventana_calcular($primero);
 
-    $por_usuario = array(); // user_id => [ numeroPrueba => puntos ]
+    $por_participante = array(); // clave => [ numeroPrueba => puntos ]
     // Para el desempate de temporada (30/11, mismo criterio que una sola compe, sumado a lo
     // largo de TODAS las pruebas): tops, bloque más difícil encadenado y cuándo llegó a su total.
-    $agregados_por_usuario = array();
+    $agregados_por_participante = array();
     foreach ($filas as $f) {
-        $uid = intval($f['user_id']);
+        $clave = $f['participante_tipo'] . ':' . intval($f['participante_id']);
         $num = $competicion_a_prueba[intval($f['competition_id'])] ?? null;
         if (!$num) continue;
-        $grupo = intval($f['competition_id']) . ':' . $uid;
+        $grupo = intval($f['competition_id']) . ':' . $clave;
         // 2/12 (Ramiro, compe 7): mismo forzado que progreso_compe_marcar_ventanas() — un
         // resultado forzado por un socio cuenta también en la clasificación de TEMPORADA.
         if (!progreso_compe_en_ventana($f['created_at'], $ventanas_por_grupo[$grupo] ?? null) && empty($f['forzado_dentro_tiempo'])) continue;
-        if (!isset($por_usuario[$uid])) $por_usuario[$uid] = array();
-        if (!isset($por_usuario[$uid][$num])) $por_usuario[$uid][$num] = 0;
-        $por_usuario[$uid][$num] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
-        if (!isset($agregados_por_usuario[$uid])) $agregados_por_usuario[$uid] = array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
+        if (!isset($por_participante[$clave])) $por_participante[$clave] = array();
+        if (!isset($por_participante[$clave][$num])) $por_participante[$clave][$num] = 0;
+        $por_participante[$clave][$num] += blokes_compe_puntos_de_resultado(intval($f['top']), intval($f['zona']), intval($f['numero']), $puntos_tabla);
+        if (!isset($agregados_por_participante[$clave])) $agregados_por_participante[$clave] = array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
         if (intval($f['top'])) {
-            $agregados_por_usuario[$uid]['tops']++;
-            $agregados_por_usuario[$uid]['bloqueMasAlto'] = max($agregados_por_usuario[$uid]['bloqueMasAlto'], intval($f['numero']));
+            $agregados_por_participante[$clave]['tops']++;
+            $agregados_por_participante[$clave]['bloqueMasAlto'] = max($agregados_por_participante[$clave]['bloqueMasAlto'], intval($f['numero']));
         }
-        $agregados_por_usuario[$uid]['ultimoTs'] = max($agregados_por_usuario[$uid]['ultimoTs'], strtotime($f['updated_at']));
+        $agregados_por_participante[$clave]['ultimoTs'] = max($agregados_por_participante[$clave]['ultimoTs'], strtotime($f['updated_at']));
     }
 
-    // Categoría de cada usuario: se agrupa con la más reciente que tenga puesta (si cambia de
-    // categoría entre una prueba y la siguiente, cuenta la última — no hay un criterio mejor
-    // sin que Ramiro lo diga, y es el caso raro, no el normal).
+    // Categoría de cada participante (cualquier tipo, no solo "user"): se agrupa con la más
+    // reciente que tenga puesta (si cambia de categoría entre una prueba y la siguiente, cuenta
+    // la última — no hay un criterio mejor sin que Ramiro lo diga, y es el caso raro, no el normal).
     $filas_cat = $wpdb->get_results(
-        "SELECT competition_id, participante_id AS user_id, categoria FROM " . progreso_equip_table('comp_categorias') . "
-         WHERE competition_id IN ($ids_sql) AND participante_tipo = 'user'", ARRAY_A
+        "SELECT competition_id, participante_tipo, participante_id, categoria FROM " . progreso_equip_table('comp_categorias') . "
+         WHERE competition_id IN ($ids_sql)", ARRAY_A
     );
-    $categoria_por_usuario = array();
+    $categoria_por_clave = array();
     foreach ($filas_cat as $fc) {
-        $uid = intval($fc['user_id']);
+        $clave = $fc['participante_tipo'] . ':' . intval($fc['participante_id']);
         $num = $competicion_a_prueba[intval($fc['competition_id'])] ?? 0;
-        if (!isset($categoria_por_usuario[$uid]) || $num >= $categoria_por_usuario[$uid]['num']) {
-            $categoria_por_usuario[$uid] = array('num' => $num, 'categoria' => $fc['categoria']);
+        if (!isset($categoria_por_clave[$clave]) || $num >= $categoria_por_clave[$clave]['num']) {
+            $categoria_por_clave[$clave] = array('num' => $num, 'categoria' => $fc['categoria']);
         }
+    }
+
+    // Nombres de participantes sin cuenta (rápidos/alumnos manuales) que aparezcan en la
+    // temporada — mismo patrón que progreso_compe_clasificacion() (una consulta para todos).
+    $rapido_ids = array(); $placeholder_ids = array();
+    foreach ($filas as $f) {
+        if ($f['participante_tipo'] === 'rapido') $rapido_ids[intval($f['participante_id'])] = true;
+        elseif ($f['participante_tipo'] === 'placeholder') $placeholder_ids[intval($f['participante_id'])] = true;
+    }
+    $nombres_rapidos = array();
+    $rapido_ids = array_keys($rapido_ids);
+    if ($rapido_ids) {
+        $ph = implode(',', array_fill(0, count($rapido_ids), '%d'));
+        $filas_rapidos = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, nombre FROM " . progreso_equip_table('comp_participantes_rapidos') . " WHERE id IN ($ph)", ...$rapido_ids
+        ), ARRAY_A);
+        foreach ($filas_rapidos as $fr) $nombres_rapidos[intval($fr['id'])] = $fr['nombre'];
+    }
+    $nombres_placeholder = array();
+    $placeholder_ids = array_keys($placeholder_ids);
+    if ($placeholder_ids) {
+        $ph = implode(',', array_fill(0, count($placeholder_ids), '%d'));
+        $filas_placeholder = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, nombre FROM " . blokes_placeholder_table() . " WHERE id IN ($ph)", ...$placeholder_ids
+        ), ARRAY_A);
+        foreach ($filas_placeholder as $fp) $nombres_placeholder[intval($fp['id'])] = $fp['nombre'];
     }
 
     $es_multisite = is_multisite();
     if ($es_multisite) switch_to_blog(1);
-    // Mismo formato de nombre que ya usa /compe/clasificacion para un participante tipo "user"
-    // (nombre + inicial del primer apellido + alias entre paréntesis si lo tiene).
-    $nombre_usuario = function($user_id) {
-        $u = get_userdata($user_id);
+    // Mismo recorte que progreso_compe_clasificacion() para un participante sin cuenta: solo
+    // nombre + inicial del siguiente, sin "(sin cuenta)" (eso es cosa de recepción, no de aquí).
+    $acortar_sin_cuenta = function($nombre_completo) {
+        $partes = array_values(array_filter(explode(' ', trim((string) $nombre_completo))));
+        $nombre_corto = $partes[0] ?? 'Alguien';
+        if (isset($partes[1]) && $partes[1] !== '') $nombre_corto .= ' ' . mb_substr($partes[1], 0, 1) . '.';
+        return $nombre_corto;
+    };
+    // Mismo formato de nombre que ya usa /compe/clasificacion para cualquier tipo de participante
+    // (user: nombre + inicial del primer apellido + alias entre paréntesis si lo tiene).
+    $nombre_de = function($tipo, $id) use ($nombres_rapidos, $nombres_placeholder, $acortar_sin_cuenta) {
+        if ($tipo === 'rapido') return $acortar_sin_cuenta($nombres_rapidos[$id] ?? 'Alguien');
+        if ($tipo === 'placeholder') return $acortar_sin_cuenta($nombres_placeholder[$id] ?? 'Alguien');
+        $u = get_userdata($id);
         if (!$u) return 'Alguien';
         $nombre = $u->first_name ?: explode(' ', trim($u->display_name))[0];
         $apellido = trim((string) $u->last_name);
         if ($apellido !== '') $nombre .= ' ' . mb_strtoupper(mb_substr($apellido, 0, 1, 'UTF-8'), 'UTF-8') . '.';
-        $nick = blokes_get_user_nickname($user_id);
+        $nick = blokes_get_user_nickname($id);
         return $nick ? "{$nombre} ({$nick})" : $nombre;
     };
 
     $num_pruebas = count($pruebas);
     $por_categoria = array('masculina' => array(), 'femenina' => array(), 'infantil' => array());
-    foreach ($por_usuario as $uid => $puntosPorPrueba) {
-        $cat = $categoria_por_usuario[$uid]['categoria'] ?? '';
+    foreach ($por_participante as $clave => $puntosPorPrueba) {
+        $cat = $categoria_por_clave[$clave]['categoria'] ?? '';
         if (!isset($por_categoria[$cat])) continue; // sin categoría válida en ninguna prueba: no entra en ninguna liga
         $serie = array();
         $total = 0;
@@ -28910,9 +28961,10 @@ function progreso_compe_clasificacion_temporada($request) {
             $serie[] = $pts;
             $total += $pts;
         }
-        $ag = $agregados_por_usuario[$uid] ?? array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
+        list($tipo, $id) = explode(':', $clave, 2);
+        $ag = $agregados_por_participante[$clave] ?? array('tops' => 0, 'bloqueMasAlto' => 0, 'ultimoTs' => 0);
         $por_categoria[$cat][] = array(
-            'clave' => 'user:' . $uid, 'nombreMostrar' => $nombre_usuario($uid),
+            'clave' => $clave, 'nombreMostrar' => $nombre_de($tipo, intval($id)),
             'puntosPorPrueba' => $serie, 'total' => $total,
             '_tops' => $ag['tops'], '_bloqueMasAlto' => $ag['bloqueMasAlto'], '_ultimoTs' => $ag['ultimoTs'],
         );
@@ -28932,9 +28984,11 @@ function progreso_compe_clasificacion_temporada($request) {
             $fila['puesto'] = $puesto_actual;
             unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
+        unset($fila); // mismo bug/arreglo que en progreso_compe_clasificacion(), ver ese comentario
         $conteo_puesto = array();
         foreach ($lista as $fila) { $conteo_puesto[$fila['puesto']] = ($conteo_puesto[$fila['puesto']] ?? 0) + 1; }
         foreach ($lista as &$fila) { $fila['empatado'] = $conteo_puesto[$fila['puesto']] > 1; }
+        unset($fila);
         return $lista;
     };
     $categorias_out = array();

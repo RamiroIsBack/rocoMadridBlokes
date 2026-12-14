@@ -106,10 +106,10 @@ function CompeTemporadaView({ onVolver }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {cat.clasificacion.map(f => (
-                    <tr key={f.clave}>
+                  {cat.clasificacion.map((f, i) => (
+                    <tr key={`${f.clave}-${i}`}>
                       <td>{f.puesto}{f.empatado ? '=' : ''}</td><td>{f.nombreMostrar}</td>
-                      {f.puntosPorPrueba.map((pts, i) => <td key={i}>{pts}</td>)}
+                      {f.puntosPorPrueba.map((pts, j) => <td key={j}>{pts}</td>)}
                       <td><strong>{f.total}</strong></td>
                     </tr>
                   ))}
@@ -183,8 +183,8 @@ function CompeTerminadaView({ estado }) {
             <table className="compe-temporada-tabla">
               <thead><tr><th>#</th><th>Nombre</th><th>Puntos</th><th>Acumulado</th></tr></thead>
               <tbody>
-                {catActual.clasificacion.map(f => (
-                  <tr key={f.clave}>
+                {catActual.clasificacion.map((f, i) => (
+                  <tr key={`${f.clave}-${i}`}>
                     <td>{f.puesto}{f.empatado ? '=' : ''}</td><td>{f.nombreMostrar}</td><td><strong>{f.puntos}</strong></td>
                     <td>{acumuladoPorClave[f.clave] ?? f.puntos}</td>
                   </tr>
