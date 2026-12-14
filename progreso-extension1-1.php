@@ -28686,26 +28686,29 @@ function progreso_compe_clasificacion($request) {
             'minutosRestantes' => progreso_compe_ventana_minutos_restantes($ventanas_por_clave[$clave] ?? null, $modo_activo),
         );
     }
-    // 23/11 06:50, punto 3 + 30/11 (Ramiro, orden de desempate): más puntos; si empatan, más
-    // tops; si siguen empatados, el bloque más alto en el que hizo top ("más difícil encadenado");
-    // si siguen empatados, quien llegó antes a esa puntuación (antes en el tiempo gana). Solo
-    // comparten puesto si empatan en TODO. Puesto tipo competición (1,1,1,4,5…): el hueco que
-    // deja un empate se nota en el SIGUIENTE puesto distinto, no se rellena.
+    // 23/11 06:50, punto 3 + 30/11, reemplazado 14/12 (Ramiro): el puesto se decide solo por
+    // puntos — quien empata a puntos comparte puesto y el siguiente salta, tipo competición
+    // (1,1,1,4,5…); _tops/_bloqueMasAlto/_ultimoTs ya no desempatan el puesto (se siguen
+    // calculando arriba por si se quieren mostrar como dato, pero no se usan aquí).
     $con_puesto = function($lista) {
+        // Ramiro, 14/12: ranking "deportivo" por puntos únicamente — quien empata a puntos
+        // comparte puesto y el siguiente salta (61-61-61-61 -> 5,5,5,5; luego 9,9...), en vez
+        // del antiguo desempate por _tops/_bloqueMasAlto/_ultimoTs que daba puestos distintos
+        // a quien tenía los mismos puntos. Dentro de un empate, orden alfabético.
         usort($lista, function($a, $b) {
             if ($a['puntos'] !== $b['puntos']) return $b['puntos'] <=> $a['puntos'];
-            if ($a['_tops'] !== $b['_tops']) return $b['_tops'] <=> $a['_tops'];
-            if ($a['_bloqueMasAlto'] !== $b['_bloqueMasAlto']) return $b['_bloqueMasAlto'] <=> $a['_bloqueMasAlto'];
-            return $a['_ultimoTs'] <=> $b['_ultimoTs'];
+            return strcasecmp($a['nombreMostrar'], $b['nombreMostrar']);
         });
-        $puesto_actual = 0; $clave_anterior = null; $vistos = 0;
+        $puesto_actual = 0; $puntos_anterior = null; $vistos = 0;
         foreach ($lista as &$fila) {
             $vistos++;
-            $clave_empate = $fila['puntos'] . '|' . $fila['_tops'] . '|' . $fila['_bloqueMasAlto'] . '|' . $fila['_ultimoTs'];
-            if ($clave_anterior === null || $clave_empate !== $clave_anterior) { $puesto_actual = $vistos; $clave_anterior = $clave_empate; }
+            if ($puntos_anterior === null || $fila['puntos'] !== $puntos_anterior) { $puesto_actual = $vistos; $puntos_anterior = $fila['puntos']; }
             $fila['puesto'] = $puesto_actual;
             unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
+        $conteo_puesto = array();
+        foreach ($lista as $fila) { $conteo_puesto[$fila['puesto']] = ($conteo_puesto[$fila['puesto']] ?? 0) + 1; }
+        foreach ($lista as &$fila) { $fila['empatado'] = $conteo_puesto[$fila['puesto']] > 1; }
         return $lista;
     };
     $categorias_out = array();
@@ -28914,24 +28917,24 @@ function progreso_compe_clasificacion_temporada($request) {
             '_tops' => $ag['tops'], '_bloqueMasAlto' => $ag['bloqueMasAlto'], '_ultimoTs' => $ag['ultimoTs'],
         );
     }
-    // 30/11 (Ramiro): mismo desempate que la clasificación de una sola compe (más tops, bloque
-    // más difícil encadenado, quien llegó antes), sumado a lo largo de TODAS las pruebas — solo
-    // comparten puesto si empatan en todo.
+    // 30/11, reemplazado 14/12 (Ramiro): mismo criterio que la clasificación de una sola compe
+    // — el puesto se decide solo por el total de puntos acumulados; quien empata comparte
+    // puesto y el siguiente salta, tipo competición. Dentro de un empate, orden alfabético.
     $con_puesto = function($lista) {
         usort($lista, function($a, $b) {
             if ($a['total'] !== $b['total']) return $b['total'] <=> $a['total'];
-            if ($a['_tops'] !== $b['_tops']) return $b['_tops'] <=> $a['_tops'];
-            if ($a['_bloqueMasAlto'] !== $b['_bloqueMasAlto']) return $b['_bloqueMasAlto'] <=> $a['_bloqueMasAlto'];
-            return $a['_ultimoTs'] <=> $b['_ultimoTs'];
+            return strcasecmp($a['nombreMostrar'], $b['nombreMostrar']);
         });
-        $puesto_actual = 0; $clave_anterior = null; $vistos = 0;
+        $puesto_actual = 0; $total_anterior = null; $vistos = 0;
         foreach ($lista as &$fila) {
             $vistos++;
-            $clave_empate = $fila['total'] . '|' . $fila['_tops'] . '|' . $fila['_bloqueMasAlto'] . '|' . $fila['_ultimoTs'];
-            if ($clave_anterior === null || $clave_empate !== $clave_anterior) { $puesto_actual = $vistos; $clave_anterior = $clave_empate; }
+            if ($total_anterior === null || $fila['total'] !== $total_anterior) { $puesto_actual = $vistos; $total_anterior = $fila['total']; }
             $fila['puesto'] = $puesto_actual;
             unset($fila['_tops'], $fila['_bloqueMasAlto'], $fila['_ultimoTs']);
         }
+        $conteo_puesto = array();
+        foreach ($lista as $fila) { $conteo_puesto[$fila['puesto']] = ($conteo_puesto[$fila['puesto']] ?? 0) + 1; }
+        foreach ($lista as &$fila) { $fila['empatado'] = $conteo_puesto[$fila['puesto']] > 1; }
         return $lista;
     };
     $categorias_out = array();

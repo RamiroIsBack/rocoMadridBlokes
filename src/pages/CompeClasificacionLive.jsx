@@ -234,7 +234,13 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
   function label(p) {
     return p.nombreMostrar || 'Alguien'
   }
-  function makeRow(p, i, rowH, puesto) {
+  // 14/12 (Ramiro): "misma puntuación → mismo puesto, marcado con =" — el backend ya manda
+  // `empatado` resuelto (2+ en el mismo puesto); aquí solo se pinta el texto, nunca se decide
+  // quién empata.
+  function puestoTexto(puesto, empatado) {
+    return `${puesto}${empatado ? '=' : ''}`
+  }
+  function makeRow(p, i, rowH, puestoLabel) {
     const el = document.createElement('div')
     el.className = 'cl-row' + (i < 3 ? ` r${i + 1}` : '')
     el.dataset.clave = p.clave
@@ -244,7 +250,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
     // 30/11 (Ramiro): "⏱ te quedan X min" junto al nombre de quien tenga la ventana de 2 h
     // abierta — minutosRestantes llega del backend (null en cuanto se cierra, no se enseña nada).
     const ventanaHtml = (p.minutosRestantes != null) ? `<span class="cl-ventana">⏱ ${p.minutosRestantes}′</span>` : ''
-    el.innerHTML = `<span class="cl-pos">${puesto}</span><span class="cl-nm">${label(p)}</span>${ventanaHtml}<span class="cl-tp">${p.puntos}</span>`
+    el.innerHTML = `<span class="cl-pos">${puestoLabel}</span><span class="cl-nm">${label(p)}</span>${ventanaHtml}<span class="cl-tp">${p.puntos}</span>`
     return el
   }
   // Pinta una categoría entera (podio + la página que toque) en su caja — se usa tanto para la
@@ -259,7 +265,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
     const filas = filasVisibles(orden, filasPorPagina, paginaFinal)
     if (box) {
       box.innerHTML = ''
-      filas.forEach((p, i) => box.appendChild(makeRow(p, i, rowH, p.puesto)))
+      filas.forEach((p, i) => box.appendChild(makeRow(p, i, rowH, puestoTexto(p.puesto, p.empatado))))
       if (flip) { box.classList.remove('flip'); void box.offsetWidth; box.classList.add('flip') }
     }
     if (pagEl) pagEl.textContent = totalPaginas > 1 ? `pág. ${paginaFinal}/${totalPaginas}` : ''
@@ -353,7 +359,9 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
     const visibleDespues = filasVisibles(ordenCompletoNuevo, filasPorPagina, paginaDestino)
     const max = visibleDespues.length
 
-    const puestoNuevo = ordenCompletoNuevo[afterFull]?.puesto ?? (afterFull + 1)
+    const filaNueva = ordenCompletoNuevo[afterFull]
+    const puestoNuevo = filaNueva?.puesto ?? (afterFull + 1)
+    const puestoNuevoTexto = puestoTexto(puestoNuevo, filaNueva?.empatado)
     const puntosAntes = ev.puntosTotal - ev.puntosGanados
 
     let before = visibleAntes.findIndex(x => x.clave === ev.clave)
@@ -361,7 +369,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
     if (!row) {
       // No estaba en la página destino (era nuevo, o venía de otra página) — entra con fundido,
       // nunca se intenta animar el salto de página en sí, solo la fila entrando aquí.
-      row = makeRow({ clave: ev.clave, nombreMostrar: ev.nombreMostrar, puntos: puntosAntes }, max, rowH, puestoNuevo)
+      row = makeRow({ clave: ev.clave, nombreMostrar: ev.nombreMostrar, puntos: puntosAntes }, max, rowH, puestoNuevoTexto)
       row.style.opacity = '0'
       box.appendChild(row)
       void row.offsetWidth
@@ -396,7 +404,7 @@ export default function CompeClasificacionLive({ clasif, totalBloques, bloques, 
       el.style.top = (slot * rowH) + 'px'
       el.className = 'cl-row' + (slot < 3 ? ` r${slot + 1}` : '') + (esMovida ? ' moving' : '')
       const posEl = el.querySelector('.cl-pos')
-      if (posEl) posEl.textContent = esMovida ? puestoNuevo : x.puesto
+      if (posEl) posEl.textContent = esMovida ? puestoNuevoTexto : puestoTexto(x.puesto, x.empatado)
       if (i >= max && !esMovida) el.style.opacity = '0'
     })
     hl.style.top = (shown * rowH - 4) + 'px'
