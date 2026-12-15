@@ -1769,6 +1769,15 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/blocks/(?P<id>\d+)', array(
         'methods' => 'DELETE', 'callback' => 'progreso_equip_delete_block', 'permission_callback' => $equip_perm,
     ));
+    // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo"): "📝 Nota" (punto 2) y
+    // "Visto ✓" de la revisión (punto 4) — ver progreso_equip_create_block_nota() y
+    // progreso_equip_marcar_block_log_visto() (esta última comprueba permiso de socio ella misma).
+    register_rest_route('progreso/v1', '/equipacion/blocks/(?P<id>\d+)/nota', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_create_block_nota', 'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/block-log/(?P<id>\d+)/visto', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_marcar_block_log_visto', 'permission_callback' => $equip_perm,
+    ));
 
     register_rest_route('progreso/v1', '/equipacion/competitions', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_competitions', 'permission_callback' => $equip_perm,
@@ -22772,7 +22781,11 @@ function progreso_equip_ensure_tables() {
     // $version, así que dbDelta nunca se ejecutó en producción y las columnas no llegaron a
     // existir — ver el aviso de Ramiro del 15/12. Subir SIEMPRE esta $version al tocar cualquier
     // CREATE TABLE de aquí abajo; si no, dbDelta se salta por completo (early return justo abajo).
-    $version = '35';
+    // v36 (15/12, Ramiro — "Álvaro planifica, el equipador cambia cosas al ponerlo"): blocks.notas
+    // (nota libre, "📝 Nota") y tabla nueva block_log (cambios automáticos al publicar + notas
+    // libres, con "visto" para la revisión de Álvaro) — ver progreso_equip_update_block() y
+    // progreso_equip_log_block_cambio_o_nota() más abajo.
+    $version = '36';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22905,8 +22918,32 @@ function progreso_equip_ensure_tables() {
         sort_order      smallint(5)         NOT NULL DEFAULT 0,
         tipo            varchar(10)         NOT NULL DEFAULT 'bloke',
         bloke_post_id   bigint(20) UNSIGNED NULL,
+        notas           text                NULL,
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id)
+    ) {$charset};");
+
+    // v36 ("Álvaro planifica, el equipador cambia cosas al ponerlo"): un registro por cada cambio
+    // automático detectado al publicar (uno por campo distinto) o por cada nota libre («📝
+    // Nota»). "visto" quita el aviso amarillo de la tarjeta sin borrar el historial (ver
+    // progreso_equip_log_block_cambio_o_nota() y progreso_equip_marcar_block_log_visto()).
+    dbDelta("CREATE TABLE " . progreso_equip_table('block_log') . " (
+        id                  bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        block_id            bigint(20) UNSIGNED NOT NULL,
+        tipo                varchar(10)         NOT NULL DEFAULT 'nota',
+        campo               varchar(30)         NULL,
+        antes               varchar(190)        NULL,
+        despues             varchar(190)        NULL,
+        mensaje             text                NOT NULL,
+        changed_by_user_id  bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+        changed_by_nombre   varchar(190)        NOT NULL DEFAULT '',
+        created_at          datetime            NOT NULL,
+        visto               tinyint(1)          NOT NULL DEFAULT 0,
+        visto_by            varchar(190)        NULL,
+        visto_at            datetime            NULL,
+        PRIMARY KEY (id),
+        KEY por_bloque (block_id),
+        KEY por_visto (visto)
     ) {$charset};");
 
     dbDelta("CREATE TABLE " . progreso_equip_table('competitions') . " (
@@ -25010,6 +25047,26 @@ function progreso_equip_get_week_detail($request) {
             "SELECT * FROM " . progreso_equip_table('blocks') . " WHERE assignment_id IN ($ph) ORDER BY sort_order ASC, id ASC",
             ...$assignment_ids
         ), ARRAY_A);
+        // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 3/4): cambios y
+        // notas SIN VER de todos los bloques de esta semana, en una sola consulta — amarillo en
+        // la tarjeta (punto 3) y el aviso "N cambios por revisar" de la cabecera (punto 4) se
+        // calculan en el frontend a partir de esta misma lista, sin otra llamada.
+        $block_ids = array_map(function($b) { return intval($b['id']); }, $blocks);
+        $log_sin_ver_por_bloque = array();
+        if ($block_ids) {
+            $ph_blocks = implode(',', array_fill(0, count($block_ids), '%d'));
+            $log_rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT id, block_id, tipo, mensaje, changed_by_nombre, created_at FROM " . progreso_equip_table('block_log') . "
+                 WHERE block_id IN ($ph_blocks) AND visto = 0 ORDER BY created_at ASC, id ASC",
+                ...$block_ids
+            ), ARRAY_A);
+            foreach ($log_rows as $l) {
+                $log_sin_ver_por_bloque[intval($l['block_id'])][] = array(
+                    'id' => intval($l['id']), 'tipo' => $l['tipo'], 'mensaje' => $l['mensaje'],
+                    'nombre' => $l['changed_by_nombre'], 'fecha' => $l['created_at'],
+                );
+            }
+        }
         foreach ($blocks as $b) {
             $blocks_by_assignment[intval($b['assignment_id'])][] = array(
                 'id' => intval($b['id']), 'subzone' => intval($b['subzone']), 'grade' => $b['grade_color'],
@@ -25022,6 +25079,8 @@ function progreso_equip_get_week_detail($request) {
                 // "Puesto · pendiente de publicar").
                 'tipo' => $b['tipo'] ?? 'bloke', 'blokePostId' => isset($b['bloke_post_id']) ? (intval($b['bloke_post_id']) ?: null) : null,
                 'pinned' => (bool) $b['pinned'],
+                'notas' => $b['notas'] ?? null,
+                'cambiosSinVer' => $log_sin_ver_por_bloque[intval($b['id'])] ?? array(),
             );
         }
     }
@@ -25948,6 +26007,21 @@ function progreso_equip_update_block($request) {
     // la webapp — reutilizando este mismo campo se garantiza que reabrir el diálogo nunca crea un
     // segundo bloke (ver progreso_equip_quizas_completar_subir_webapp más abajo, punto 7).
     if ($request->get_param('blokePostId') !== null) { $upd['bloke_post_id'] = intval($request->get_param('blokePostId')); $fmt[] = '%d'; }
+    // 15/12 (Ramiro — "Álvaro planifica, el equipador cambia cosas al ponerlo"): al guardar la
+    // ficha de Crear bloke, el frontend ya ha comparado lo publicado (real*) con lo planificado
+    // (subzone/tipo/grade_color/hold_set_ids actuales) y manda los valores reales a persistir +
+    // la lista de diferencias detectadas (ver guardar() en PublicarBlokeModal, OrganizacionPage.jsx
+    // — ahí vive el mapeo sala/subsala/color/colorPresa de la app ↔ escala de equipación, no hay
+    // que duplicarlo aquí). Esto SOLO sobrescribe lo planificado cuando de verdad hubo un cambio.
+    if ($request->get_param('realSubzone') !== null)    { $upd['subzone']     = intval($request->get_param('realSubzone'));   $fmt[] = '%d'; }
+    if ($request->get_param('realTipo') !== null)        { $upd['tipo']        = sanitize_text_field((string) $request->get_param('realTipo')); $fmt[] = '%s'; }
+    if ($request->get_param('realGrade') !== null)       { $upd['grade_color'] = sanitize_text_field((string) $request->get_param('realGrade')); $fmt[] = '%s'; }
+    if ($request->get_param('realHoldSetIds') !== null) {
+        $real_hold_set_ids = $request->get_param('realHoldSetIds');
+        $real_hold_set_ids = is_array($real_hold_set_ids) ? array_map('intval', $real_hold_set_ids) : array();
+        $upd['hold_set_ids'] = implode(',', $real_hold_set_ids);
+        $fmt[] = '%s';
+    }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     // 15/12 (aviso de Ramiro, URGENTE — mismo patrón que progreso_equip_update_task()):
     // $wpdb->update() devuelve false si la consulta falla, no hay que ignorarlo.
@@ -25960,6 +26034,69 @@ function progreso_equip_update_block($request) {
             "SELECT assignment_id FROM " . progreso_equip_table('blocks') . " WHERE id = %d", $id
         ));
         if ($assignment_id) progreso_equip_quizas_completar_subir_webapp(intval($assignment_id));
+    }
+    // "cambios" (lista de {campo, mensaje} ya calculada por el frontend, ver comentario arriba):
+    // un registro de block_log por cada diferencia real detectada, tipo "auto".
+    $cambios = $request->get_param('cambios');
+    if (is_array($cambios)) {
+        foreach ($cambios as $c) {
+            $mensaje = isset($c['mensaje']) ? sanitize_text_field((string) $c['mensaje']) : '';
+            if ($mensaje === '') continue;
+            progreso_equip_log_block_cambio_o_nota($request, $id, 'auto', isset($c['campo']) ? sanitize_text_field((string) $c['campo']) : null, $mensaje);
+        }
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
+// 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo"): un registro en block_log —
+// 'auto' (cambio detectado al publicar, desde progreso_equip_update_block()) o 'nota' (texto
+// libre, desde progreso_equip_create_block_nota() — "📝 Nota"). Queda "sin ver" (visto=0) hasta
+// que Álvaro o un socio lo marca "Visto ✓" en la revisión de la semana.
+function progreso_equip_log_block_cambio_o_nota($request, $block_id, $tipo, $campo, $mensaje) {
+    global $wpdb;
+    $nombre = progreso_equip_actor($request);
+    $user   = wp_get_current_user();
+    $wpdb->insert(progreso_equip_table('block_log'), array(
+        'block_id'           => $block_id,
+        'tipo'               => $tipo,
+        'campo'              => $campo,
+        'mensaje'            => $mensaje,
+        'changed_by_user_id' => ($user && $user->ID) ? $user->ID : 0,
+        'changed_by_nombre'  => $nombre,
+        'created_at'         => current_time('mysql'),
+        'visto'              => 0,
+    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d'));
+    return $wpdb->insert_id;
+}
+
+// POST /equipacion/blocks/{id}/nota — "📝 Nota" (punto 2): texto libre de la persona de esa
+// columna, Álvaro o un socio. Mismo permiso que el resto de este endpoint ($equip_perm, en la
+// ruta) — un bloque ya era editable por cualquier profe/gestión/socio antes de esto.
+function progreso_equip_create_block_nota($request) {
+    $id = intval($request['id']);
+    $texto = trim((string) $request->get_param('texto'));
+    if ($texto === '') return new WP_Error('invalid_data', 'La nota no puede quedar vacía.', array('status' => 400));
+    $log_id = progreso_equip_log_block_cambio_o_nota($request, $id, 'nota', null, sanitize_text_field($texto));
+    return rest_ensure_response(array('success' => true, 'id' => $log_id));
+}
+
+// POST /equipacion/block-log/{id}/visto — "Visto ✓" de la revisión de la semana (punto 4): quita
+// el aviso amarillo de la tarjeta sin borrar el registro (sigue en el historial del bloque, solo
+// con visto=1). Solo Álvaro o un socio revisa (progreso_equip_puede_todo_compe()) — el aviso es
+// para que ÉL decida qué ha mirado, no para que cualquiera lo quite.
+function progreso_equip_marcar_block_log_visto($request) {
+    global $wpdb;
+    if (!progreso_equip_puede_todo_compe()) {
+        return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede marcar la revisión.', array('status' => 403));
+    }
+    $id = intval($request['id']);
+    $resultado = $wpdb->update(progreso_equip_table('block_log'), array(
+        'visto'    => 1,
+        'visto_by' => progreso_equip_actor($request),
+        'visto_at' => current_time('mysql'),
+    ), array('id' => $id), array('%d', '%s', '%s'), array('%d'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
     }
     return rest_ensure_response(array('success' => true));
 }

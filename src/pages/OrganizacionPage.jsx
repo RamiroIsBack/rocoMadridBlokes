@@ -41,6 +41,15 @@ function textoSobreGrado(grado) {
 // color de la app (green/blue/...) — solo tiene sentido para tipo === 'bloke' (intro/trave
 // fuerzan su propio color en la app, igual que en Crear bloke).
 const GRADE_TO_APP_COLOR = { VERDE: 'green', AZUL: 'blue', AMARILLO: 'yellow', ROJO: 'red', NEGRO: 'black', BLANCO: 'blanco' }
+// 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo"): inverso de arriba, para leer
+// lo que de verdad se guardó en Crear bloke (color/sala/subsala/colorPresa) y compararlo con lo
+// planificado en el bloque de equipación (grade/subzone/holdSetIds) — ver guardar() en
+// PublicarBlokeModal, que es donde se usa.
+const APP_COLOR_TO_GRADE = Object.fromEntries(Object.entries(GRADE_TO_APP_COLOR).map(([k, v]) => [v, k]))
+function holdsetIdsDesdeColorPresaSlug(slug, holdsets) {
+  if (!slug) return []
+  return (holdsets || []).filter(h => colorPresaSlugDesdeHoldset(h.name) === slug).map(h => h.id)
+}
 
 // Mismo patrón de normalización que progreso_equip_contar_blokes_reales_semana() en el backend
 // (minúsculas, sin acentos, primera palabra) — para adivinar el slug de equipador/color de
@@ -591,6 +600,20 @@ function BlockPileTile({
   // 15/12 ("fijar a un día"): mismo patrón que TaskTile — "📌" fija el bloque al día elegido (de
   // los que trabaja esta persona esta semana); "Desfijar" lo devuelve al apilado automático.
   const [moviendoDia, setMoviendoDia] = useState(false)
+  // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", puntos 2/3): "📝 Nota" propia
+  // de este bloque — cambiosSinVer (automáticos + notas libres) ya vienen del backend sin ver;
+  // amarillo aquí es solo un aviso rápido al pasar la vista, el "Visto ✓" de verdad vive en la
+  // revisión de la cabecera de semana (punto 4), no en la propia tarjeta.
+  const [escribiendoNota, setEscribiendoNota] = useState(false)
+  const [notaTexto, setNotaTexto] = useState('')
+  const cambiosSinVer = block.cambiosSinVer || []
+  const guardarNota = async () => {
+    const texto = notaTexto.trim()
+    if (!texto) { setEscribiendoNota(false); return }
+    setBusy(true)
+    try { await api('POST', `/equipacion/blocks/${block.id}/nota`, { texto }); setNotaTexto(''); setEscribiendoNota(false); onChanged() }
+    finally { setBusy(false) }
+  }
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
     setBusy(true)
@@ -619,7 +642,7 @@ function BlockPileTile({
   const badgeLabel = tipo === 'bloke' ? block.grade : TIPO_BLOQUE_LABEL[tipo]
   return (
     <div
-      className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}${dragging ? ' org__tile--dragging' : ''}`}
+      className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}${dragging ? ' org__tile--dragging' : ''}${cambiosSinVer.length ? ' org__tile--aviso' : ''}`}
       onPointerDown={onPointerDown}
       data-piece-id={block.id}
       data-piece-kind="block"
@@ -656,8 +679,24 @@ function BlockPileTile({
             <button type="button" className="org__link-btn" onClick={marcarPuesto} disabled={busy}>✓ Marcar puesto</button>
           )}
         </span>
+        {/* 15/12 (punto 3): cambios automáticos y notas libres sin ver, en amarillo — el "Visto ✓"
+            de verdad está en la revisión de la cabecera de semana, no aquí. */}
+        {cambiosSinVer.length > 0 && (
+          <span className="org__block-aviso">
+            ⚠ {cambiosSinVer[cambiosSinVer.length - 1].mensaje}
+            {cambiosSinVer.length > 1 ? ` (+${cambiosSinVer.length - 1} más)` : ''}
+          </span>
+        )}
       </div>
-      {moviendoDia ? (
+      {escribiendoNota ? (
+        <div className="org__block-nota-form" onPointerDown={e => e.stopPropagation()}>
+          <textarea autoFocus value={notaTexto} onChange={e => setNotaTexto(e.target.value)} placeholder="Escribe una nota…" rows={2} />
+          <span className="org__tile-actions">
+            <button type="button" className="org__link-btn" onClick={guardarNota} disabled={busy}>Guardar nota</button>
+            <button type="button" className="org__link-btn" onClick={() => { setEscribiendoNota(false); setNotaTexto('') }} disabled={busy}>Cancelar</button>
+          </span>
+        </div>
+      ) : moviendoDia ? (
         <select
           autoFocus
           onPointerDown={e => e.stopPropagation()}
@@ -677,6 +716,7 @@ function BlockPileTile({
           {block.pinned && (
             <button type="button" className="org__tile-icon-btn org__tile-icon-btn--pinned" onClick={() => onUnpin?.()} disabled={busy || pinning} title="Desfijar (volver al apilado automático)">📌</button>
           )}
+          <button type="button" className="org__tile-icon-btn" onClick={() => setEscribiendoNota(true)} disabled={busy} title="Nota">📝</button>
           <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
         </span>
       )}
@@ -701,9 +741,39 @@ function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished 
     colorPresa: colorPresaSlugDesdeHoldset(holdsetName),
     description: '',
   }
+  // 15/12 (Ramiro — "Álvaro planifica, el equipador cambia cosas al ponerlo", punto 1): al
+  // guardar la ficha, compara lo publicado de verdad (resultado) con lo planificado en este
+  // bloque (block.subzone/tipo/grade/holdSetIds) — si algo no coincide, manda los valores reales
+  // para que el backend los deje guardados como "lo que hay" y registre cada diferencia (quién y
+  // cuándo los pone progreso_equip_log_block_cambio_o_nota() en el servidor).
   const guardar = async (resultado) => {
+    const realSubzone = Number(resultado.subsala) || block.subzone
+    const realTipo = resultado.tipo || tipo
+    const realGrade = realTipo === 'bloke' ? (APP_COLOR_TO_GRADE[resultado.color] || block.grade) : (realTipo === 'trave' ? 'BLANCO' : 'VERDE')
+    const realHoldSetIds = holdsetIdsDesdeColorPresaSlug(resultado.colorPresa, holdsets)
+    const cambios = []
+    if (realSubzone !== block.subzone) {
+      cambios.push({ campo: 'subzone', mensaje: `Cambio: subzona #${realSubzone} (planificado: #${block.subzone}).` })
+    }
+    if (realTipo !== tipo) {
+      cambios.push({ campo: 'tipo', mensaje: `Cambio: tipo ${TIPO_BLOQUE_LABEL[realTipo] || realTipo} (planificado: ${TIPO_BLOQUE_LABEL[tipo]}).` })
+    }
+    if (realGrade !== block.grade) {
+      cambios.push({ campo: 'grade', mensaje: `Cambio: color ${realGrade} (planificado: ${block.grade}).` })
+    }
+    const antesIds = [...(block.holdSetIds || [])].sort((a, b) => a - b)
+    const despuesIds = [...realHoldSetIds].sort((a, b) => a - b)
+    if (despuesIds.length && JSON.stringify(antesIds) !== JSON.stringify(despuesIds)) {
+      const nombresAntes = nombresPresasDeString(antesIds.join(','), holdsets).join(', ') || 'ninguna'
+      const nombresDespues = nombresPresasDeString(despuesIds.join(','), holdsets).join(', ') || 'ninguna'
+      cambios.push({ campo: 'holdSetIds', mensaje: `Cambio: presas ${nombresDespues} (planificado: ${nombresAntes}).` })
+    }
     try {
-      await api('PUT', `/equipacion/blocks/${block.id}`, { blokePostId: resultado.postId, uploadedWebapp: true })
+      await api('PUT', `/equipacion/blocks/${block.id}`, {
+        blokePostId: resultado.postId, uploadedWebapp: true,
+        realSubzone, realTipo, realGrade, realHoldSetIds,
+        ...(cambios.length ? { cambios } : {}),
+      })
     } finally {
       onPublished()
     }
@@ -899,6 +969,9 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // 13/12 ("bloques de equipación ↔ blokes de la app"): { block, workerName } del bloque que se
   // está publicando/reabriendo ahora mismo — null = diálogo cerrado.
   const [publicando, setPublicando] = useState(null)
+  // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 4): revisión de
+  // cambios/notas sin ver de toda la semana — abre/cierra la lista de la cabecera.
+  const [verRevision, setVerRevision] = useState(false)
   useEffect(() => { api('GET', '/equipacion/holdsets').then(r => setHoldsets(r.data || [])).catch(() => {}) }, [])
   // Las semanas de prueba no salen en la lista normal del equipo (cowork las necesita para
   // probar sin dejar residuos) — este botón las enseña aparte para poder gestionarlas.
@@ -968,6 +1041,18 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   const nombresEquipo = useMemo(() => (detail?.assignments || []).map(a => a.workerName).sort(), [detail])
   const filtroEquip = useFiltroEquipadores(nombresEquipo, myName)
   const boardRef = useRef(null)
+  // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 4): cambios/notas sin
+  // ver de todos los bloques de la semana abierta, para el aviso "N cambios por revisar" de la
+  // cabecera — ya vienen del propio detail (get_week_detail), no hace falta otra llamada.
+  const cambiosPendientes = useMemo(() => (
+    (detail?.assignments || []).flatMap(a => (a.blocks || []).flatMap(b => (b.cambiosSinVer || []).map(c => ({
+      ...c, workerName: a.workerName, blockId: b.id, subzone: b.subzone,
+    }))))
+  ), [detail])
+  const marcarVisto = async logId => {
+    try { await api('POST', `/equipacion/block-log/${logId}/visto`) } catch { showToast('No se ha podido marcar como visto.') }
+    await openWeek(detail.id)
+  }
 
   // Tarea propuesta por el sistema, pero fijada "se puede mover si se
   // quiere" — cambiar de persona o de día, siempre dentro de esta semana.
@@ -1319,6 +1404,29 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
           ))}
         </div>
         <h3 className="org__section-title">Semana del {weekLabel(detail.startDate)} — subzonas {detail.subzones.map(s => `#${s}`).join(', ')}</h3>
+        {/* 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 4): solo Álvaro
+            o un socio revisa — lo que está en la pared manda, no hace falta aprobar nada, solo
+            verlo. */}
+        {canManage && cambiosPendientes.length > 0 && (
+          <div className="org__revision-aviso">
+            <button type="button" className="org__link-btn org__revision-aviso-btn" onClick={() => setVerRevision(v => !v)}>
+              ⚠ {cambiosPendientes.length} {cambiosPendientes.length === 1 ? 'cambio' : 'cambios'} por revisar
+            </button>
+            {verRevision && (
+              <ul className="org__revision-lista">
+                {cambiosPendientes.map(c => (
+                  <li key={c.id} className="org__revision-item">
+                    <span className="org__revision-texto">
+                      <strong>{c.workerName}</strong> · subzona {c.subzone}: {c.mensaje}
+                      <span className="org__revision-meta"> — {c.nombre}, {fmtFechaHora(c.fecha)}</span>
+                    </span>
+                    <button type="button" className="org__link-btn" onClick={() => marcarVisto(c.id)}>Visto ✓</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         {canManage && (
           <p className="org__hint">
             Zona: {cambiandoZona ? (

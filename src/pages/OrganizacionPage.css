@@ -1276,3 +1276,38 @@
   padding: 6px 8px; border: 1.5px solid var(--color-border); background: var(--color-bg);
   color: var(--color-text-primary); font-size: 0.85rem; min-width: 140px;
 }
+
+/* 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 3): amarillo en la
+   tarjeta del bloque mientras tenga algún cambio automático o nota sin ver — "Visto ✓" (en la
+   revisión de la cabecera) es lo único que lo quita. */
+.org__tile--bloque.org__tile--aviso {
+  background: color-mix(in srgb, var(--state-warn) 16%, transparent);
+  border: 1.5px solid var(--state-warn);
+}
+.org__block-aviso {
+  font-size: 0.78rem; font-weight: 700; color: var(--state-warn);
+  background: color-mix(in srgb, var(--state-warn) 20%, transparent);
+  padding: 3px 6px; border-radius: 6px;
+}
+.org__block-nota-form { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.org__block-nota-form textarea {
+  width: 100%; resize: vertical; font: inherit; padding: 6px 8px;
+  border: 1.5px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text-primary);
+}
+
+/* 15/12, punto 4: aviso "N cambios por revisar" en la cabecera de la semana (solo Álvaro/socio) —
+   abre la lista completa, cada entrada con su propio "Visto ✓". */
+.org__revision-aviso { margin: 6px 0; }
+.org__revision-aviso-btn {
+  font-weight: 700; color: var(--state-warn);
+  background: color-mix(in srgb, var(--state-warn) 16%, transparent);
+  border: 1px solid var(--state-warn); border-radius: var(--radius-sm); padding: 4px 10px;
+}
+.org__revision-lista { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.org__revision-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 6px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--state-warn) 10%, transparent);
+}
+.org__revision-texto { font-size: 0.85rem; color: var(--color-text-primary); }
+.org__revision-meta { color: var(--color-text-secondary); font-size: 0.78rem; }
