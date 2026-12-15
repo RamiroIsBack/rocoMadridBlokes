@@ -716,6 +716,11 @@
   color: var(--color-text-secondary); margin: 0 0 4px; border-bottom: 1px solid var(--color-border); padding-bottom: 3px;
 }
 .org__day-group-vacio { font-size: 0.72rem; margin: 0 0 6px; }
+/* 15/12 ("fijar una tarea o bloque a un día"): un día solo se pasa de horas por piezas FIJADAS
+   (lo que no está fijado nunca supera la capacidad, el apilado las reparte en otro día) — el
+   aviso es que el día se ponga en rojo, nunca mover la pieza fijada. */
+.org__day-group-title--sobrecargada { color: #ef4444; border-bottom-color: #ef4444; }
+.org__day-group-exceso { font-weight: 800; }
 
 .org__tile {
   display: flex;
@@ -823,6 +828,9 @@
 }
 .org__tile-icon-btn:disabled { opacity: 0.6; cursor: default; }
 .org__tile-icon-btn--danger { color: #a33d33; border-color: #c8928c; }
+/* 15/12 ("fijar a un día"): 📌 ya fijada — mismo icono que "fijar", pero con fondo propio para
+   que se note que es "desfijar" (quitar la chincheta) y no "fijar" otra vez. */
+.org__tile-icon-btn--pinned { background: #fde68a; border-color: #d4a017; }
 
 .org__task-rastro { font-size: 0.66rem; color: var(--color-text-secondary); font-style: italic; }
 .org__task--retrasada { border-color: #c8961e; background: #fdf0d8; }

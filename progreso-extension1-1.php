@@ -22846,6 +22846,7 @@ function progreso_equip_ensure_tables() {
         params           text                NULL,
         done             tinyint(1)          NOT NULL DEFAULT 0,
         done_at          datetime            NULL,
+        pinned           tinyint(1)          NOT NULL DEFAULT 0,
         status            varchar(20)         NOT NULL DEFAULT 'pendiente',
         original_date     date                NULL,
         postponed_count   tinyint(3)          NOT NULL DEFAULT 0,
@@ -22892,6 +22893,7 @@ function progreso_equip_ensure_tables() {
         hold_set_ids    varchar(100)        NOT NULL DEFAULT '',
         is_traverse     tinyint(1)          NOT NULL DEFAULT 0,
         done            tinyint(1)          NOT NULL DEFAULT 0,
+        pinned          tinyint(1)          NOT NULL DEFAULT 0,
         uploaded_webapp tinyint(1)          NOT NULL DEFAULT 0,
         created_at      datetime            NOT NULL,
         block_date      date                NULL,
@@ -23782,30 +23784,34 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         $objetivo_restante_min = ($a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : 0) * $tiempo_bloque;
 
         $tasks = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, task_type_id, task_date, done, competition_id, sort_order FROM " . progreso_equip_table('tasks') . "
+            "SELECT id, task_type_id, task_date, done, competition_id, sort_order, pinned FROM " . progreso_equip_table('tasks') . "
              WHERE assignment_id = %d AND status != 'descartada' AND moved_to_task_id IS NULL",
             $assignment_id
         ), ARRAY_A);
         $blocks = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, block_date, done, sort_order FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d",
+            "SELECT id, block_date, done, sort_order, pinned FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d",
             $assignment_id
         ), ARRAY_A);
 
         // Tareas y bloques comparten la misma cola de orden (sort_order) — se mezclan en una
         // sola pila, cada uno con su propia duración (la tarea, la de su tipo; el bloque, el
         // tiempo por bloque del equipador).
+        // 15/12 (NOTAS_PARA_CODE_tareas_movil.md, "fijar una tarea o bloque a un día"): "pinned"
+        // cuenta como "congelada" igual que una ya hecha o de compe — nunca se mueve sola, solo
+        // resta de la capacidad del día en el que está (si eso hace que el día se pase de horas,
+        // se queda en rojo, pero la pieza fijada no se desplaza).
         $piezas = array();
         foreach ($tasks as $t) {
             $piezas[] = array(
                 'kind' => 'task', 'id' => intval($t['id']), 'sort' => intval($t['sort_order']),
                 'dur' => progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo),
-                'congelada' => !empty($t['competition_id']) || $t['done'], 'fecha_actual' => $t['task_date'],
+                'congelada' => !empty($t['competition_id']) || $t['done'] || !empty($t['pinned']), 'fecha_actual' => $t['task_date'],
             );
         }
         foreach ($blocks as $b) {
             $piezas[] = array(
                 'kind' => 'block', 'id' => intval($b['id']), 'sort' => intval($b['sort_order']),
-                'dur' => $tiempo_bloque, 'congelada' => (bool) $b['done'], 'fecha_actual' => $b['block_date'],
+                'dur' => $tiempo_bloque, 'congelada' => (bool) $b['done'] || !empty($b['pinned']), 'fecha_actual' => $b['block_date'],
             );
         }
         usort($piezas, function($x, $y) { return $x['sort'] <=> $y['sort'] ?: $x['id'] <=> $y['id']; });
@@ -24976,6 +24982,9 @@ function progreso_equip_get_week_detail($request) {
                 // mandaba, aunque la columna ya existe desde que se generan los planes de compe.
                 'competitionId' => $t['competition_id'] ? intval($t['competition_id']) : null,
                 'sortOrder' => intval($t['sort_order']),
+                // 15/12 ("fijar a un día"): fijada al día en el que está — el apilado automático
+                // ya no la mueve (ver progreso_equip_recalcular_apilado_semana()).
+                'pinned' => (bool) $t['pinned'],
             );
         }
         $blocks = $wpdb->get_results($wpdb->prepare(
@@ -24993,6 +25002,7 @@ function progreso_equip_get_week_detail($request) {
                 // 13/12: tipo (bloke/intro/trave) e id del bloke publicado en la webapp (null =
                 // "Puesto · pendiente de publicar").
                 'tipo' => $b['tipo'] ?? 'bloke', 'blokePostId' => isset($b['bloke_post_id']) ? (intval($b['bloke_post_id']) ?: null) : null,
+                'pinned' => (bool) $b['pinned'],
             );
         }
     }
@@ -25524,7 +25534,7 @@ function progreso_equip_update_task($request) {
     // pero editarla, moverla de persona, cambiarle el día, el texto o la subzona es solo de
     // Álvaro o un socio — esos campos SÍ llegan por este mismo endpoint, así que el filtro va
     // aquí dentro, no en el permission_callback de la ruta (que tiene que dejar pasar "done").
-    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona', 'objetivo');
+    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona', 'objetivo', 'pinned');
     foreach ($campos_restringidos as $campo) {
         if ($request->get_param($campo) !== null && !progreso_equip_puede_todo_compe()) {
             return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede editar, mover o cambiar de día una tarea.', array('status' => 403));
@@ -25549,6 +25559,14 @@ function progreso_equip_update_task($request) {
         if (!$date || !strtotime($date)) return new WP_Error('invalid_data', 'Fecha no válida.', array('status' => 400));
         $upd['task_date'] = date('Y-m-d', strtotime($date));
         $fmt[] = '%s';
+    }
+    // 15/12 (NOTAS_PARA_CODE_tareas_movil.md, "fijar a un día"): "📌 Mover a…" manda date+pinned
+    // a la vez (fija al día elegido); "Desfijar" manda solo pinned:false (vuelve al apilado
+    // automático desde donde ya esté). progreso_equip_recalcular_apilado_semana() es quien de
+    // verdad respeta esto — aquí solo se guarda la columna.
+    if ($request->get_param('pinned') !== null) {
+        $upd['pinned'] = $request->get_param('pinned') ? 1 : 0;
+        $fmt[] = '%d';
     }
     if ($request->get_param('assignmentId') !== null) {
         // Antes exigía que la asignación destino fuera de la MISMA semana que la tarea — pensado
@@ -25893,6 +25911,15 @@ function progreso_equip_update_block($request) {
     $upd = array(); $fmt = array();
     if ($request->get_param('uploadedWebapp') !== null) { $upd['uploaded_webapp'] = $request->get_param('uploadedWebapp') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('done') !== null)           { $upd['done']            = $request->get_param('done') ? 1 : 0;           $fmt[] = '%d'; }
+    // 15/12 ("fijar a un día"): mismo patrón que progreso_equip_update_task() — "📌 Mover a…"
+    // manda date+pinned juntos, "Desfijar" solo pinned:false.
+    if ($request->get_param('date') !== null) {
+        $date = sanitize_text_field((string) $request->get_param('date'));
+        if (!$date || !strtotime($date)) return new WP_Error('invalid_data', 'Fecha no válida.', array('status' => 400));
+        $upd['block_date'] = date('Y-m-d', strtotime($date));
+        $fmt[] = '%s';
+    }
+    if ($request->get_param('pinned') !== null) { $upd['pinned'] = $request->get_param('pinned') ? 1 : 0; $fmt[] = '%d'; }
     // 13/12 ("bloques de equipación ↔ blokes de la app", punto 6): id del bloke creado/editado en
     // la webapp — reutilizando este mismo campo se garantiza que reabrir el diálogo nunca crea un
     // segundo bloke (ver progreso_equip_quizas_completar_subir_webapp más abajo, punto 7).

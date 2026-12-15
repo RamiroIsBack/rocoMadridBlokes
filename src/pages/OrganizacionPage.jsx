@@ -96,6 +96,14 @@ function addDays(dateStr, n) {
   dt.setDate(dt.getDate() + n)
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
 }
+// 15/12 (NOTAS_PARA_CODE_tareas_movil.md, "fijar una tarea o bloque a un día"): días reales de
+// la semana abierta para los días de trabajo de una persona (`effectiveDays`, códigos mon/tue/…)
+// — lo que ofrece "📌 Mover a…" en el ⋯ de cada tarea/bloque (escritorio y móvil).
+function diasDeLaSemana(dayCodes, weekStart) {
+  return (dayCodes || [])
+    .map(code => ({ code, date: addDays(weekStart, DAY_OFFSET[code]), label: DAY_LABEL[code] }))
+    .sort((a, b) => a.date.localeCompare(b.date))
+}
 const DOW_LABEL = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 function dayLabel(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number)
@@ -575,8 +583,14 @@ function MiParteCompesHoy({ config }) {
 // ratón, para no tocar el arrastre de tareas que ya está probado y en producción.
 const TIPO_BLOQUE_LABEL = { bloke: 'Bloque', intro: 'Intro', trave: 'Travesía' }
 
-function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown, onMarcarPuesto, onPublicarEnApp }) {
+function BlockPileTile({
+  block, holdsets, durationMin, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown, onMarcarPuesto, onPublicarEnApp,
+  diasSemana, onPinDay, onUnpin, pinning,
+}) {
   const [busy, setBusy] = useState(false)
+  // 15/12 ("fijar a un día"): mismo patrón que TaskTile — "📌" fija el bloque al día elegido (de
+  // los que trabaja esta persona esta semana); "Desfijar" lo devuelve al apilado automático.
+  const [moviendoDia, setMoviendoDia] = useState(false)
   const holdsetNames = (block.holdSetIds || []).map(id => holdsets.find(h => h.id === id)?.name || `#${id}`).join(', ')
   const toggleUploaded = async () => {
     setBusy(true)
@@ -617,6 +631,7 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
         <span className="org__tile-bloque-linea1">
           <span className="org__block-grade" style={{ background: GRADE_COLOR[badgeKey] || '#ccc', color: textoSobreGrado(badgeKey) }}>{badgeLabel}</span>
           {!block.done && <span className="org__block-planificado-tag">planificado</span>}
+          {block.pinned && <span className="org__block-planificado-tag" title="Fijado a este día: el apilado automático no lo mueve">📌 fijado</span>}
         </span>
         <span className="org__tile-name">subzona {block.subzone}{holdsetNames ? ` · ${holdsetNames}` : ''}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
@@ -642,11 +657,29 @@ function BlockPileTile({ block, holdsets, durationMin, onChanged, onMoveUp, onMo
           )}
         </span>
       </div>
-      <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
-        <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
-        <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
-        <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
-      </span>
+      {moviendoDia ? (
+        <select
+          autoFocus
+          onPointerDown={e => e.stopPropagation()}
+          onChange={e => { setMoviendoDia(false); if (e.target.value) onPinDay?.(e.target.value) }}
+          onBlur={() => setMoviendoDia(false)}
+        >
+          <option value="">— mover a… —</option>
+          {(diasSemana || []).map(d => <option key={d.date} value={d.date}>{d.label}</option>)}
+        </select>
+      ) : (
+        <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
+          <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
+          <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
+          {!block.pinned && (diasSemana || []).length > 0 && (
+            <button type="button" className="org__tile-icon-btn" onClick={() => setMoviendoDia(true)} disabled={busy || pinning} title="Fijar a un día">📌</button>
+          )}
+          {block.pinned && (
+            <button type="button" className="org__tile-icon-btn org__tile-icon-btn--pinned" onClick={() => onUnpin?.()} disabled={busy || pinning} title="Desfijar (volver al apilado automático)">📌</button>
+          )}
+          <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
+        </span>
+      )}
     </div>
   )
 }
@@ -983,6 +1016,36 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     await openWeek(detail.id)
   }
   const moverTarea = (assignmentId, taskId, delta) => moverPieza(assignmentId, 'task', taskId, delta)
+  // "📌 Mover a…"/"Desfijar" (NOTAS_PARA_CODE_tareas_movil.md, "fijar una tarea o bloque a un
+  // día"): fijar manda la fecha elegida junto con pinned:true en la misma llamada; desfijar solo
+  // quita pinned, sin tocar la fecha — progreso_equip_recalcular_apilado_semana() es quien de
+  // verdad respeta la fijación (una pieza fijada nunca se mueve sola, solo resta de la
+  // capacidad del día en el que está).
+  const [pinningId, setPinningId] = useState(null)
+  const pinTask = async (taskId, date) => {
+    setPinningId(taskId)
+    try { await api('PUT', `/equipacion/tasks/${taskId}`, { date, pinned: true }) } catch { showToast('No se ha podido fijar la tarea.') }
+    await openWeek(detail.id)
+    setPinningId(null)
+  }
+  const unpinTask = async taskId => {
+    setPinningId(taskId)
+    try { await api('PUT', `/equipacion/tasks/${taskId}`, { pinned: false }) } catch { showToast('No se ha podido desfijar la tarea.') }
+    await openWeek(detail.id)
+    setPinningId(null)
+  }
+  const pinBlock = async (blockId, date) => {
+    setPinningId(blockId)
+    try { await api('PUT', `/equipacion/blocks/${blockId}`, { date, pinned: true }) } catch { showToast('No se ha podido fijar el bloque.') }
+    await openWeek(detail.id)
+    setPinningId(null)
+  }
+  const unpinBlock = async blockId => {
+    setPinningId(blockId)
+    try { await api('PUT', `/equipacion/blocks/${blockId}`, { pinned: false }) } catch { showToast('No se ha podido desfijar el bloque.') }
+    await openWeek(detail.id)
+    setPinningId(null)
+  }
   const toggleTaskDone = async (taskId, done) => {
     setDetail(d => ({
       ...d,
@@ -1193,9 +1256,20 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     if (!col) return
     const targetAssignmentId = Number(col.dataset.assignmentId)
     if (targetAssignmentId === info.assignmentId) {
-      // Misma persona: soltar encima de otra tarjeta reordena (bloque 6) — delante o detrás
-      // según la mitad de la tarjeta donde se suelta — la fecha la decide sola el apilado la
-      // próxima vez que se lea la semana, nunca se fuerza aquí.
+      // 15/12 ("fijar a un día"): soltar en el grupo de OTRO día de la misma persona la fija a
+      // ese día (mismo resultado que "📌 Mover a…" del ⋯, solo que arrastrando) — solo pasa
+      // cuando el tablero está agrupado por días (org__day-group con data-date); si no hay
+      // agrupación (horas en modo "total", sin días) no hay ningún día al que fijar.
+      const dayEl = el?.closest('[data-date]')
+      const targetDate = dayEl?.dataset.date
+      if (targetDate && targetDate !== info.date) {
+        if (info.kind === 'block') await pinBlock(info.id, targetDate)
+        else await pinTask(info.id, targetDate)
+        return
+      }
+      // Mismo día (o sin agrupar por día): soltar encima de otra tarjeta reordena (bloque 6) —
+      // delante o detrás según la mitad de la tarjeta donde se suelta — la fecha la decide sola
+      // el apilado la próxima vez que se lea la semana, nunca se fuerza aquí.
       const targetTile = el?.closest('[data-piece-id]')
       const targetPieceId = targetTile ? Number(targetTile.dataset.pieceId) : null
       const targetPieceKind = targetTile?.dataset.pieceKind || null
@@ -1312,10 +1386,16 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             moverPieza={moverPieza}
             proponiendoHorasSemanaDe={proponiendoHorasSemanaDe}
             setProponiendoHorasSemanaDe={setProponiendoHorasSemanaDe}
+            weekStart={detail.startDate}
+            onPinTask={pinTask}
+            onUnpinTask={unpinTask}
+            onPinBlock={pinBlock}
+            onUnpinBlock={unpinBlock}
+            pinningId={pinningId}
           />
         ) : (
         <>
-        <p className="org__hint">Arrastra una tarjeta a otra persona para reasignarla.</p>
+        <p className="org__hint">Arrastra una tarjeta a otra persona para reasignarla, o a otro día de la misma persona para fijarla ahí (📌).</p>
         {/* 17/11 punto B.3: aviso de tareas arrastradas (postponedCount > 0 y sin hacer) + filtro
             Todas/Pendientes/Retrasadas, para encontrarlas sin tener que mirar columna a columna. */}
         {(() => {
@@ -1347,6 +1427,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
           {detail.assignments.filter(a => filtroEquip.estaSeleccionado(a.workerName)).map(a => {
             const worker = workerById[a.workerId]
             const effectiveDays = a.workDays?.length ? a.workDays : (worker?.workDays || [])
+            const diasSemana = diasDeLaSemana(effectiveDays, detail.startDate)
             const tareasOrdenadas = piezasAssignment(a)
               .filter(t => filtroTablero === 'todas' ? true : filtroTablero === 'pendientes' ? !t.done : tareaEsRetrasada(t, todayS))
               .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
@@ -1365,6 +1446,10 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
                     onMarcarPuesto={() => setPublicando({ block: t, workerName: worker?.name || a.workerName })}
                     onPublicarEnApp={() => setPublicando({ block: t, workerName: worker?.name || a.workerName })}
+                    diasSemana={diasSemana}
+                    onPinDay={date => pinBlock(t.id, date)}
+                    onUnpin={() => unpinBlock(t.id)}
+                    pinning={pinningId === t.id}
                   />
                 )
               } else {
@@ -1388,6 +1473,10 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     onToggleDone={toggleTaskDone}
                     onPostpone={postponeTask}
                     canManage={canManage}
+                    diasSemana={diasSemana}
+                    onPinDay={date => pinTask(t.id, date)}
+                    onUnpin={() => unpinTask(t.id)}
+                    pinning={pinningId === t.id}
                     onEdit={() => setEditingTask(t.id)}
                     onDelete={deleteTask}
                     deleting={deletingTask === t.id}
@@ -1482,8 +1571,12 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                   <>
                     {grupos.dias.map(dia => (
                       <div key={dia.date} className="org__day-group" data-date={dia.date}>
-                        <p className="org__day-group-title">
+                        <p className={`org__day-group-title${dia.remainingMin < 0 ? ' org__day-group-title--sobrecargada' : ''}`}>
                           {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
+                          {/* 15/12: solo puede pasarse de horas por tareas/bloques FIJADOS (lo demás
+                              se reparte solo sin superar la capacidad) — nunca se mueven, así que
+                              el aviso es el día en rojo, no un reparto distinto. */}
+                          {dia.remainingMin < 0 && <span className="org__day-group-exceso"> · excede en {formatMinutosRestantes(Math.abs(dia.remainingMin))}</span>}
                         </p>
                         {dia.tareas.map(renderTarea)}
                         {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
@@ -2633,12 +2726,17 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
 // histórico de lo que se fue quedando atrás.
 function TaskTile({
   task, typeName, durationMin, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
-  otherAssignments, onReassign,
+  otherAssignments, onReassign, diasSemana, onPinDay, onUnpin, pinning,
 }) {
   // 17/11 punto B.5: "se mantiene el arrastre con ratón. Además, Reasignar a… en el ⋯, para que
   // el móvil y el ordenador hagan lo mismo" — alternativa de un clic al arrastre (que sigue
   // intacto), mismo reassignTask() de siempre.
   const [reasignando, setReasignando] = useState(false)
+  // 15/12 ("fijar a un día"): "📌 Mover a…" es la alternativa a arrastrar (que de momento solo
+  // mueve de persona, nunca de día dentro de la misma persona — eso queda para una ronda más,
+  // tal como se dejó anotado en la nota) — fija la tarea al día elegido, de los que trabaja esta
+  // persona esta semana. El apilado automático nunca mueve una tarea fijada.
+  const [moviendoDia, setMoviendoDia] = useState(false)
   // "objetivo" ya sale dentro de typeName (taskFullLabel, "Poner bloques · N bloques · Xh") —
   // no se repite aquí.
   const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo').map(([k, v]) => `${k}: ${v}`).join(' · ')
@@ -2698,6 +2796,7 @@ function TaskTile({
         {params && <span className="org__tile-params">{params}</span>}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
+        {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
       {/* 17/11 punto B.2: "tarjeta de una línea... iconos pequeños que aparecen al pasar el
@@ -2714,6 +2813,16 @@ function TaskTile({
         >
           <option value="">— reasignar a… —</option>
           {(otherAssignments || []).map(o => <option key={o.id} value={o.id}>{o.workerName}</option>)}
+        </select>
+      ) : canManage && moviendoDia ? (
+        <select
+          autoFocus
+          onPointerDown={e => e.stopPropagation()}
+          onChange={e => { setMoviendoDia(false); if (e.target.value) onPinDay(e.target.value) }}
+          onBlur={() => setMoviendoDia(false)}
+        >
+          <option value="">— mover a… —</option>
+          {(diasSemana || []).map(d => <option key={d.date} value={d.date}>{d.label}</option>)}
         </select>
       ) : (canPostpone || (canManage && !movedAway) || (canManage && onDuplicate) || canManage) && (
         <span className="org__tile-actions">
@@ -2739,6 +2848,22 @@ function TaskTile({
               onPointerDown={e => e.stopPropagation()}
               onClick={onEdit} title="Editar"
             >✎</button>
+          )}
+          {canManage && !task.pinned && (diasSemana || []).length > 0 && (
+            <button
+              type="button" className="org__tile-icon-btn"
+              onPointerDown={e => e.stopPropagation()}
+              onClick={() => setMoviendoDia(true)}
+              disabled={pinning} title="Fijar a un día"
+            >📌</button>
+          )}
+          {canManage && task.pinned && (
+            <button
+              type="button" className="org__tile-icon-btn org__tile-icon-btn--pinned"
+              onPointerDown={e => e.stopPropagation()}
+              onClick={onUnpin}
+              disabled={pinning} title="Desfijar (volver al apilado automático)"
+            >📌</button>
           )}
           {canManage && onDuplicate && (
             <button
@@ -2807,7 +2932,7 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 function TaskLineaMovil({
   task, typeName, durationMin, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
-  onMoveUp, onMoveDown,
+  onMoveUp, onMoveDown, diasSemana, pinning, onPinDay, onUnpin,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const rastro = rastroTarea(task)
@@ -2840,6 +2965,7 @@ function TaskLineaMovil({
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
+        {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
       {/* 12/12 (fase 2, bloque 6): flechas arriba/abajo — alternativa táctil al arrastre del
@@ -2863,6 +2989,9 @@ function TaskLineaMovil({
           onDuplicate={() => { onDuplicateOpen(); setMenuOpen(false) }}
           onReassign={() => { onReassignOpen(); setMenuOpen(false) }}
           onConfirmDelete={() => { onDelete(task.id, true); setMenuOpen(false) }}
+          pinned={task.pinned} diasSemana={diasSemana} pinning={pinning}
+          onPinDay={date => { onPinDay(date); setMenuOpen(false) }}
+          onUnpin={() => { onUnpin(); setMenuOpen(false) }}
         />
       )}
     </div>
@@ -2874,8 +3003,15 @@ function TaskLineaMovil({
 // para que a Ana/Edu/Sara (que solo pueden marcar hecha) nunca se les quede el ⋯ vacío con solo
 // "Cancelar". "Quitar" confirma DENTRO de la propia hoja («¿Quitar? Sí/No») en vez del
 // window.confirm() nativo, mejor en el móvil.
-function TaskActionsMenu({ onClose, done, onToggleDone, canPostpone, postponing, canManage, movedAway, deleting, onPostpone, onEdit, onDuplicate, onReassign, onConfirmDelete }) {
+// 15/12 ("fijar a un día"): "📌 Mover a…" abre una sub-hoja con los días de la persona (mismo
+// patrón que la sub-hoja de "¿Quitar?"); con la tarea ya fijada, el mismo sitio pasa a ser
+// "📌 Desfijar" directo (sin sub-hoja, no hace falta elegir nada para volver al automático).
+function TaskActionsMenu({
+  onClose, done, onToggleDone, canPostpone, postponing, canManage, movedAway, deleting, onPostpone, onEdit, onDuplicate, onReassign, onConfirmDelete,
+  pinned, diasSemana, pinning, onPinDay, onUnpin,
+}) {
   const [confirmandoQuitar, setConfirmandoQuitar] = useState(false)
+  const [moviendoDia, setMoviendoDia] = useState(false)
   if (confirmandoQuitar) {
     return (
       <div className="org__tm-menu-overlay" onClick={onClose}>
@@ -2887,12 +3023,27 @@ function TaskActionsMenu({ onClose, done, onToggleDone, canPostpone, postponing,
       </div>
     )
   }
+  if (moviendoDia) {
+    return (
+      <div className="org__tm-menu-overlay" onClick={onClose}>
+        <div className="org__tm-menu" onClick={e => e.stopPropagation()}>
+          <p className="org__hint">Mover a…</p>
+          {(diasSemana || []).map(d => (
+            <button key={d.date} type="button" onClick={() => onPinDay(d.date)} disabled={pinning}>{d.label}</button>
+          ))}
+          <button type="button" className="org__tm-menu__cancelar" onClick={() => setMoviendoDia(false)}>Cancelar</button>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="org__tm-menu-overlay" onClick={onClose}>
       <div className="org__tm-menu" onClick={e => e.stopPropagation()}>
         <button type="button" onClick={onToggleDone}>{done ? '☐ Desmarcar hecha' : '✓ Marcar hecha'}</button>
         {canPostpone && <button type="button" onClick={onPostpone} disabled={postponing}>→ Semana siguiente</button>}
         {canManage && !movedAway && <button type="button" onClick={onEdit}>✎ Editar</button>}
+        {canManage && !pinned && (diasSemana || []).length > 0 && <button type="button" onClick={() => setMoviendoDia(true)}>📌 Mover a…</button>}
+        {canManage && pinned && <button type="button" onClick={onUnpin} disabled={pinning}>📌 Desfijar</button>}
         {canManage && <button type="button" onClick={onDuplicate}>⧉ Duplicar a…</button>}
         {canManage && <button type="button" onClick={onReassign}>⇄ Reasignar a…</button>}
         {canManage && <button type="button" className="org__tm-menu__quitar" onClick={() => setConfirmandoQuitar(true)}>✕ Quitar</button>}
@@ -2914,6 +3065,7 @@ function MisTareasMovil({
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
   moverTarea, moverPieza, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
+  weekStart, onPinTask, onUnpinTask, onPinBlock, onUnpinBlock, pinningId,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -2931,6 +3083,10 @@ function MisTareasMovil({
     const tareas = ordenarTareasMovil(a.tasks, todayS)
     const piezas = ordenarPiezasMovil(piezasAssignment(a), todayS)
     const grupos = agruparPorDia(piezas, a.hoursSummary)
+    // 15/12 ("fijar a un día"): días reales de trabajo de esta persona esta semana, para el
+    // "📌 Mover a…" del ⋯ — mismo cálculo que el tablero de escritorio.
+    const effectiveDays = a.workDays?.length ? a.workDays : (workerById[a.workerId]?.workDays || [])
+    const diasSemana = diasDeLaSemana(effectiveDays, weekStart)
     const renderLinea = t => {
       if (t.kind === 'block') {
         return (
@@ -2941,6 +3097,10 @@ function MisTareasMovil({
             onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
             onMarcarPuesto={() => setPublicando({ block: t, workerName: workerById[a.workerId]?.name || a.workerName })}
             onPublicarEnApp={() => setPublicando({ block: t, workerName: workerById[a.workerId]?.name || a.workerName })}
+            diasSemana={diasSemana}
+            onPinDay={date => onPinBlock(t.id, date)}
+            onUnpin={() => onUnpinBlock(t.id)}
+            pinning={pinningId === t.id}
           />
         )
       }
@@ -2972,6 +3132,10 @@ function MisTareasMovil({
           movedAway={tareaMovida(t)}
           onMoveUp={idx > 0 ? () => moverTarea(a.id, t.id, -1) : null}
           onMoveDown={idx >= 0 && idx < tareas.length - 1 ? () => moverTarea(a.id, t.id, 1) : null}
+          diasSemana={diasSemana}
+          pinning={pinningId === t.id}
+          onPinDay={date => onPinTask(t.id, date)}
+          onUnpin={() => onUnpinTask(t.id)}
         />
       )
     }
@@ -3055,8 +3219,9 @@ function MisTareasMovil({
           <>
             {grupos.dias.map(dia => (
               <div key={dia.date} className="org__day-group">
-                <p className="org__day-group-title">
+                <p className={`org__day-group-title${dia.remainingMin < 0 ? ' org__day-group-title--sobrecargada' : ''}`}>
                   {DAY_LABEL[dia.code]} · {formatWorkHours({ modo: 'dias', dias: { [dia.code]: dia.capacityMin } })}
+                  {dia.remainingMin < 0 && <span className="org__day-group-exceso"> · excede en {formatMinutosRestantes(Math.abs(dia.remainingMin))}</span>}
                 </p>
                 {dia.tareas.map(renderLinea)}
                 {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
