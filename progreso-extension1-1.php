@@ -22767,7 +22767,12 @@ function progreso_equip_ensure_tables() {
     // sin cambios de esquema — solo para que el bloque gated por
     // 'blokes_equip_pack_bloques_arreglo_13_12' (ver más abajo, dentro de esta misma función) se
     // ejecute en este despliegue.
-    $version = '34';
+    // v35 (15/12, Ramiro — "fijar una tarea o bloque a un día"): tasks.pinned y blocks.pinned
+    // (columnas nuevas vía dbDelta). FALLO EN 614ab27: se añadieron las columnas sin subir esta
+    // $version, así que dbDelta nunca se ejecutó en producción y las columnas no llegaron a
+    // existir — ver el aviso de Ramiro del 15/12. Subir SIEMPRE esta $version al tocar cualquier
+    // CREATE TABLE de aquí abajo; si no, dbDelta se salta por completo (early return justo abajo).
+    $version = '35';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23783,15 +23788,22 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         // su propio día (ver $piezas más abajo).
         $objetivo_restante_min = ($a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : 0) * $tiempo_bloque;
 
+        // 15/12 (aviso de Ramiro, URGENTE — 614ab27 en producción con la columna "pinned" sin
+        // crear: estas dos consultas fallaban en silencio, $wpdb->get_results() devolvía null,
+        // $tasks/$blocks quedaban vacíos y el resto de la función seguía calculando como si nadie
+        // tuviera ninguna tarea/bloque — "quedan 10h de 10h" con tareas asignadas, sin ningún
+        // error visible). Un fallo de SQL aquí tiene que parar el cálculo, no devolver horas a 0.
         $tasks = $wpdb->get_results($wpdb->prepare(
             "SELECT id, task_type_id, task_date, done, competition_id, sort_order, pinned FROM " . progreso_equip_table('tasks') . "
              WHERE assignment_id = %d AND status != 'descartada' AND moved_to_task_id IS NULL",
             $assignment_id
         ), ARRAY_A);
+        if ($wpdb->last_error) throw new Exception('Error SQL leyendo tareas (apilado): ' . $wpdb->last_error);
         $blocks = $wpdb->get_results($wpdb->prepare(
             "SELECT id, block_date, done, sort_order, pinned FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d",
             $assignment_id
         ), ARRAY_A);
+        if ($wpdb->last_error) throw new Exception('Error SQL leyendo bloques (apilado): ' . $wpdb->last_error);
 
         // Tareas y bloques comparten la misma cola de orden (sort_order) — se mezclan en una
         // sola pila, cada uno con su propia duración (la tarea, la de su tipo; el bloque, el
@@ -24942,7 +24954,14 @@ function progreso_equip_get_week_detail($request) {
     // 12/12 (fase 2, bloque 4/5): antes de leer las tareas, recalcula en qué día cae cada una
     // (apilado por orden sobre las horas efectivas) para quien ya tiene horas puestas — persiste
     // la fecha que resulte, así que la SELECT de abajo ya la lee actualizada.
-    $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
+    // 15/12 (aviso de Ramiro, URGENTE): si el cálculo falla por un error de SQL (p. ej. falta una
+    // columna por un despliegue a medias), no se puede devolver 200 con horas a 0 en silencio —
+    // mejor un 500 explícito que una semana que parece vacía.
+    try {
+        $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
+    } catch (Exception $e) {
+        return new WP_Error('apilado_error', 'No se ha podido calcular el reparto de horas: ' . $e->getMessage(), array('status' => 500));
+    }
 
     $assignment_ids = array_map(function($a) { return intval($a['id']); }, $assignments);
     $tasks_by_assignment  = array();
@@ -25633,7 +25652,12 @@ function progreso_equip_update_task($request) {
         $upd['updated_by'] = progreso_equip_actor($request); $fmt[] = '%s';
         $upd['updated_at'] = current_time('mysql');           $fmt[] = '%s';
     }
-    $wpdb->update(progreso_equip_table('tasks'), $upd, array('id' => $id), $fmt, array('%d'));
+    // 15/12 (aviso de Ramiro, URGENTE — 614ab27: PUT devolvía 200 sin guardar nada porque faltaba
+    // una columna; $wpdb->update() devuelve false si la consulta falla, no hay que ignorarlo).
+    $resultado = $wpdb->update(progreso_equip_table('tasks'), $upd, array('id' => $id), $fmt, array('%d'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar la tarea: ' . $wpdb->last_error, array('status' => 500));
+    }
     return rest_ensure_response(array('success' => true));
 }
 
@@ -25925,7 +25949,12 @@ function progreso_equip_update_block($request) {
     // segundo bloke (ver progreso_equip_quizas_completar_subir_webapp más abajo, punto 7).
     if ($request->get_param('blokePostId') !== null) { $upd['bloke_post_id'] = intval($request->get_param('blokePostId')); $fmt[] = '%d'; }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
-    $wpdb->update(progreso_equip_table('blocks'), $upd, array('id' => $id), $fmt, array('%d'));
+    // 15/12 (aviso de Ramiro, URGENTE — mismo patrón que progreso_equip_update_task()):
+    // $wpdb->update() devuelve false si la consulta falla, no hay que ignorarlo.
+    $resultado = $wpdb->update(progreso_equip_table('blocks'), $upd, array('id' => $id), $fmt, array('%d'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar el bloque: ' . $wpdb->last_error, array('status' => 500));
+    }
     if (isset($upd['uploaded_webapp']) || isset($upd['done'])) {
         $assignment_id = $wpdb->get_var($wpdb->prepare(
             "SELECT assignment_id FROM " . progreso_equip_table('blocks') . " WHERE id = %d", $id
