@@ -22204,7 +22204,9 @@ function progreso_equip_task_type_fila($r) {
         // 13/12 (Ramiro, "pack de tareas de equipar"): 'bloques' = no se reparte por
         // periodicidad, solo acompaña a quien tenga "Poner bloques" > 0 esa semana — ver
         // progreso_equip_task_types_pack_bloques().
-        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe', 'bloques'), true) ? $r['periodicidad_modo'] : 'semanas',
+        // 15/12 (Ramiro, "Diaria"): 'diaria' = una tarea por cada día de trabajo de la persona
+        // preferida esa semana (ya fijada a ese día) — ver progreso_equip_create_week(), paso 3.5.
+        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe', 'bloques', 'diaria'), true) ? $r['periodicidad_modo'] : 'semanas',
         // 5/12 (Ramiro): zona de la rotación semanal a la que está atado este tipo (null =
         // cualquiera) — distinto de subzone (1-8 dentro de una semana ya asignada).
         'zonaId' => isset($r['zona_id']) && $r['zona_id'] !== null ? intval($r['zona_id']) : null,
@@ -22247,7 +22249,7 @@ function progreso_equip_create_task_type($request) {
     // 11/12 (bloque 1): tiempo por asignación, en pasos de 15 min (mínimo 15) — y periodicidad
     // "semana de compe y la siguiente" como alternativa a cada N semanas.
     $tiempo_asignacion = max(15, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 15) * 15);
-    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe', 'bloques'), true) ? $request->get_param('periodicidadModo') : 'semanas';
+    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe', 'bloques', 'diaria'), true) ? $request->get_param('periodicidadModo') : 'semanas';
     $insertado = $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
@@ -22295,7 +22297,7 @@ function progreso_equip_update_task_type($request) {
     }
     if ($request->get_param('periodicidadModo') !== null) {
         $pm = $request->get_param('periodicidadModo');
-        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe', 'bloques'), true) ? $pm : 'semanas';
+        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe', 'bloques', 'diaria'), true) ? $pm : 'semanas';
         $fmt[] = '%s';
     }
     if ($request->get_param('leadOnly') !== null) { $upd['lead_only'] = $request->get_param('leadOnly') ? 1 : 0; $fmt[] = '%d'; }
@@ -22785,7 +22787,13 @@ function progreso_equip_ensure_tables() {
     // (nota libre, "📝 Nota") y tabla nueva block_log (cambios automáticos al publicar + notas
     // libres, con "visto" para la revisión de Álvaro) — ver progreso_equip_update_block() y
     // progreso_equip_log_block_cambio_o_nota() más abajo.
-    $version = '36';
+    // v37 (15/12, Ramiro — "Diaria", nevera/Luis): sin cambios de esquema — solo para que el
+    // bloque gated por 'blokes_equip_diaria_nevera_ramiro_15_12' (más abajo, dentro de esta misma
+    // función) se ejecute en este despliegue. Esta función entera hace un early return si
+    // get_option('blokes_equip_tables_version') ya es igual a $version — así que CUALQUIER
+    // migración de datos nueva (no solo un CREATE TABLE) también necesita subir esta $version
+    // para llegar a ejecutarse, aunque no toque ninguna tabla.
+    $version = '37';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23194,6 +23202,27 @@ function progreso_equip_ensure_tables() {
             $wpdb->update(progreso_equip_table('task_types'), array('periodicidad_modo' => 'bloques'), array('id' => $tipo_id), array('%s'), array('%s'));
         }
         update_option('blokes_equip_pack_bloques_ramiro_13_12', 1, false);
+    }
+
+    // 15/12 (Ramiro, "Diaria" — primer uso): «Reponer la nevera e inventario de bebidas» pasa a
+    // periodicidad 'diaria' (una tarea por cada día de trabajo de Luis, fijada a ese día — ver
+    // progreso_equip_create_week(), paso 3.5). Se asegura además que Luis esté en preferredWorkers
+    // (si por lo que sea no lo estuviera ya) — sin esto la tarea "diaria" no tendría a quién
+    // repartirse. Una sola vez: si alguien lo cambia después desde Normas, esto no lo vuelve a pisar.
+    if (!get_option('blokes_equip_diaria_nevera_ramiro_15_12')) {
+        $tipo_id = 'reponer-la-nevera-e-inventario-de-be';
+        $fila = $wpdb->get_row($wpdb->prepare(
+            "SELECT preferred_workers FROM " . progreso_equip_table('task_types') . " WHERE id = %s", $tipo_id
+        ), ARRAY_A);
+        if ($fila) {
+            $preferred = array_values(array_filter(array_map('intval', explode(',', $fila['preferred_workers'] ?? ''))));
+            $luis_id = $wpdb->get_var("SELECT id FROM " . progreso_equip_table('workers') . " WHERE name LIKE 'Luis%' ORDER BY id ASC LIMIT 1");
+            if ($luis_id && !in_array(intval($luis_id), $preferred, true)) $preferred[] = intval($luis_id);
+            $wpdb->update(progreso_equip_table('task_types'), array(
+                'periodicidad_modo' => 'diaria', 'preferred_workers' => implode(',', $preferred),
+            ), array('id' => $tipo_id), array('%s', '%s'), array('%s'));
+        }
+        update_option('blokes_equip_diaria_nevera_ramiro_15_12', 1, false);
     }
 
     // 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app"): bloques ya creados con
@@ -24818,6 +24847,10 @@ function progreso_equip_create_week($request) {
         // 13/12: el pack de tareas de equipar (periodicidadModo 'bloques') nunca se reparte por
         // periodicidad normal — ya se añadió directamente a quien tiene bloques, más arriba.
         if (($type['periodicidadModo'] ?? 'semanas') === 'bloques') continue;
+        // 15/12 (Ramiro, "Diaria"): tampoco se reparte como una tarea suelta más — se crea una
+        // POR CADA DÍA de trabajo de la persona preferida (paso 3.5, más abajo), no una sola para
+        // toda la semana.
+        if (($type['periodicidadModo'] ?? 'semanas') === 'diaria') continue;
         // 5/12 (Ramiro): tarea atada a una zona de la rotación (p. ej. "Revisar arañas" solo en
         // la semana de la Cueva) — si el tipo tiene zonaId puesto, solo se propone sola cuando
         // la zona de ESTA semana ($zona_sugerida_id, calculada más arriba) es esa misma; nunca
@@ -24932,6 +24965,43 @@ function progreso_equip_create_week($request) {
                 'original_worker_id' => $info['worker']['id'],
                 'sort_order'         => $banda + $i,
             ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d', '%d'));
+        }
+    }
+
+    // 3.5 (Ramiro, 15/12, "Diaria" — primer uso: «Reponer la nevera e inventario de bebidas»,
+    // preferido Luis): una tarea por cada día de trabajo de la persona preferida esa semana, ya
+    // FIJADA a ese día (pinned=1 — el apilado automático nunca la mueve, igual que cualquier otra
+    // pieza fijada). Si hay varios preferidos presentes, cada uno recibe la suya en sus propios
+    // días (normalmente solo hay uno, como en este primer uso). Comprueba que no exista ya una
+    // tarea de este tipo ese mismo día para esa persona antes de crearla — por si esto llega a
+    // ejecutarse más de una vez para la misma semana, nunca duplica lo que ya esté puesto (a mano
+    // o de antes).
+    foreach ($task_types as $type) {
+        if (empty($type['recurring']) || ($type['periodicidadModo'] ?? 'semanas') !== 'diaria') continue;
+        $preferidos_aqui = array_values(array_intersect($type['preferredWorkers'], $eligible_worker_ids));
+        foreach ($preferidos_aqui as $wid) {
+            $info = $crew[$wid];
+            if (empty($info['dates'])) continue;
+            $existentes = $wpdb->get_col($wpdb->prepare(
+                "SELECT task_date FROM {$tasks_table} WHERE assignment_id = %d AND task_type_id = %s AND task_date IS NOT NULL",
+                $info['assignment_id'], $type['id']
+            ));
+            $existentes = array_flip($existentes);
+            foreach ($info['dates'] as $date) {
+                if (isset($existentes[$date])) continue;
+                $wpdb->insert($tasks_table, array(
+                    'assignment_id'      => $info['assignment_id'],
+                    'task_type_id'       => $type['id'],
+                    'task_date'          => $date,
+                    'params'             => wp_json_encode(new stdClass()),
+                    'done'               => 0,
+                    'pinned'             => 1,
+                    'status'             => 'pendiente',
+                    'original_date'      => $date,
+                    'original_worker_id' => $info['worker']['id'],
+                    'sort_order'         => 300,
+                ), array('%d', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%d', '%d'));
+            }
         }
     }
 

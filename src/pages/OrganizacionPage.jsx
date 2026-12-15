@@ -3508,7 +3508,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           <span className="org__task-name">{t.name}</span>
           {t.description && <span className="org__task-params">{t.description}</span>}
           <span className="org__task-params">
-            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : t.periodicidadModo === 'bloques' ? 'con los bloques (al equipar)' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
+            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : t.periodicidadModo === 'bloques' ? 'con los bloques (al equipar)' : t.periodicidadModo === 'diaria' ? 'diaria (todos los días de trabajo de la persona preferida)' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
             {t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}
             {' · '}{t.tiempoAsignacionMin ?? 30} min por asignación{t.durationMin ? ` de ${t.durationMin} min totales` : ''}
             {t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}
@@ -3646,6 +3646,7 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
           <option value="semanas">Cada N semanas</option>
           <option value="compe">Semana de compe y la siguiente</option>
           <option value="bloques">Con los bloques (al equipar)</option>
+          <option value="diaria">Diaria (todos los días de la persona preferida)</option>
         </select>
       </div>
       {(form.periodicidadModo || 'semanas') === 'semanas' && (
@@ -3655,6 +3656,9 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
       )}
       {form.periodicidadModo === 'bloques' && (
         <p className="org__hint">Solo se propone, una vez por semana, a quien tenga «Poner bloques» activado esa semana — el reparto normal nunca se la asigna a nadie más.</p>
+      )}
+      {form.periodicidadModo === 'diaria' && (
+        <p className="org__hint">Al crear cada semana, se crea una tarea por cada día que trabaje la persona preferida (más abajo) — ya fijada a ese día (📌). Hace falta al menos una persona preferida.</p>
       )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
@@ -3736,6 +3740,7 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
           <option value="semanas">Cada N semanas</option>
           <option value="compe">Semana de compe y la siguiente</option>
           <option value="bloques">Con los bloques (al equipar)</option>
+          <option value="diaria">Diaria (todos los días de la persona preferida)</option>
         </select>
       </div>
       {(form.periodicidadModo || 'semanas') === 'semanas' && (
@@ -3745,6 +3750,9 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
       )}
       {form.periodicidadModo === 'bloques' && (
         <p className="org__hint">Solo se propone, una vez por semana, a quien tenga «Poner bloques» activado esa semana — el reparto normal nunca se la asigna a nadie más.</p>
+      )}
+      {form.periodicidadModo === 'diaria' && (
+        <p className="org__hint">Al crear cada semana, se crea una tarea por cada día que trabaje la persona preferida (más abajo) — ya fijada a ese día (📌). Hace falta al menos una persona preferida.</p>
       )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
