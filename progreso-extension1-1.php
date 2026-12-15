@@ -24087,7 +24087,7 @@ function progreso_equip_get_weeks($request = null) {
     $assignments_table = progreso_equip_table('assignments');
     // Calendario de semanas (Ramiro 12/11 09:31): cada tarjeta de la tira necesita hechas/total
     // y si hay festivo o compe esa semana, sin tener que pedir el detalle entero.
-    return rest_ensure_response(array('success' => true, 'data' => array_map(function($r) use ($wpdb, $tasks_table, $assignments_table) {
+    $data = array_map(function($r) use ($wpdb, $tasks_table, $assignments_table) {
         $week_id = intval($r['id']);
         // 17/11 11:25 (cowork): una «descartada» (progreso_equip_cerrar_arrastradas() / Quitar en
         // una arrastrada) no es una tarea de esta semana de cara al equipo — nunca cuenta aquí,
@@ -24111,7 +24111,25 @@ function progreso_equip_get_weeks($request = null) {
             'tasksHechas' => $hechas, 'tasksTotal' => $total,
             'tieneFestivo' => $tiene_festivo, 'tieneCompe' => progreso_equip_semana_es_de_compe($r['start_date']),
         );
-    }, $rows)));
+    }, $rows);
+    // 15/12 (Ramiro — "Organización tarda 10-15s en cargar"): al abrir la página, el frontend
+    // pedía esta lista y LUEGO (con la respuesta ya en mano) el detalle de la semana de hoy — dos
+    // viajes de ida y vuelta en serie solo para la pantalla inicial. Aquí va ya embebido el
+    // detalle de esa misma semana (mondayOf(hoy), igual que calcula el frontend) para que
+    // SemanaView la pinte sin ese segundo viaje — si por lo que sea no existe todavía (no la ha
+    // creado progreso_equip_autocrear_semanas()) o falla el apilado, se deja en null y el
+    // frontend cae al camino de siempre (GET /equipacion/weeks/{id}).
+    $detalle_actual = null;
+    if (!$solo_prueba) {
+        $monday_hoy = progreso_equip_monday_of(current_time('Y-m-d'));
+        $fila_actual = null;
+        foreach ($rows as $r) { if ($r['start_date'] === $monday_hoy) { $fila_actual = $r; break; } }
+        if ($fila_actual) {
+            try { $detalle_actual = progreso_equip_build_week_detail(intval($fila_actual['id'])); }
+            catch (Exception $e) { $detalle_actual = null; }
+        }
+    }
+    return rest_ensure_response(array('success' => true, 'data' => $data, 'detalleActual' => $detalle_actual));
 }
 
 // Histórico: semanas pasadas (incluidas las archivadas), con cuántas tareas
@@ -24971,13 +24989,16 @@ function progreso_equip_contar_blokes_reales_semana($week_start, $nombres_por_as
     return $out;
 }
 
-function progreso_equip_get_week_detail($request) {
+// 15/12 (Ramiro — "Organización tarda 10-15s en cargar"): lógica de progreso_equip_get_week_detail()
+// separada de su endpoint para poder construir el detalle de la semana ACTUAL embebido en el
+// listado (GET /equipacion/weeks, ver progreso_equip_get_weeks() más abajo) y ahorrarle al
+// frontend el segundo viaje de ida y vuelta (lista → detalle) solo para la apertura inicial de la
+// página. $week_id es lo único que necesita; null = semana no encontrada; lanza Exception si el
+// apilado falla (mismo caso que ya manejaba el endpoint, ver comentario 15/12 de ahí abajo).
+function progreso_equip_build_week_detail($week_id) {
     global $wpdb;
-    progreso_equip_ensure_tables();
-    progreso_equip_sweep_overdue_into_current_week();
-    $week_id = intval($request['id']);
     $week = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id), ARRAY_A);
-    if (!$week) return new WP_Error('not_found', 'Semana no encontrada.', array('status' => 404));
+    if (!$week) return null;
 
     // 11/12: quitada de la semana (removed_at) ya no es una columna activa — sigue intacta
     // para Ver histórico, pero no debe salir aquí (ni en "+Persona", que se calcula a partir
@@ -24993,12 +25014,9 @@ function progreso_equip_get_week_detail($request) {
     // la fecha que resulte, así que la SELECT de abajo ya la lee actualizada.
     // 15/12 (aviso de Ramiro, URGENTE): si el cálculo falla por un error de SQL (p. ej. falta una
     // columna por un despliegue a medias), no se puede devolver 200 con horas a 0 en silencio —
-    // mejor un 500 explícito que una semana que parece vacía.
-    try {
-        $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
-    } catch (Exception $e) {
-        return new WP_Error('apilado_error', 'No se ha podido calcular el reparto de horas: ' . $e->getMessage(), array('status' => 500));
-    }
+    // se deja subir la Exception, cada llamador decide qué hacer (progreso_equip_get_week_detail()
+    // la convierte en 500; el listado simplemente no embebe el detalle de esa semana).
+    $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
 
     $assignment_ids = array_map(function($a) { return intval($a['id']); }, $assignments);
     $tasks_by_assignment  = array();
@@ -25109,13 +25127,28 @@ function progreso_equip_get_week_detail($request) {
         );
     }, $assignments);
 
-    return rest_ensure_response(array('success' => true, 'data' => array(
+    return array(
         'id' => intval($week['id']), 'startDate' => $week['start_date'],
         'subzones' => array_values(array_filter(array_map('intval', explode(',', $week['subzones'])))),
         'notes' => $week['notes'], 'isTest' => (bool) $week['is_test'], 'isAuto' => (bool) $week['auto'], 'assignments' => $out_assignments,
         'zonaId' => $week['zona_id'] !== null ? intval($week['zona_id']) : null,
         'zonaSugeridaId' => $week['zona_sugerida_id'] !== null ? intval($week['zona_sugerida_id']) : null,
-    )));
+    );
+}
+
+// GET /equipacion/weeks/{id} — endpoint de siempre, ahora un envoltorio fino sobre
+// progreso_equip_build_week_detail() (ver comentario 15/12 ahí arriba).
+function progreso_equip_get_week_detail($request) {
+    progreso_equip_ensure_tables();
+    progreso_equip_sweep_overdue_into_current_week();
+    $week_id = intval($request['id']);
+    try {
+        $data = progreso_equip_build_week_detail($week_id);
+    } catch (Exception $e) {
+        return new WP_Error('apilado_error', 'No se ha podido calcular el reparto de horas: ' . $e->getMessage(), array('status' => 500));
+    }
+    if ($data === null) return new WP_Error('not_found', 'Semana no encontrada.', array('status' => 404));
+    return rest_ensure_response(array('success' => true, 'data' => $data));
 }
 
 // PUT /equipacion/assignments/{id} — cambiar los días de trabajo de ESTA semana (vacaciones o

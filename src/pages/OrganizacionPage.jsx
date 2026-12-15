@@ -367,6 +367,12 @@ export default function OrganizacionPage() {
   const reloadConfig = useCallback(() => {
     return api('GET', '/equipacion/config').then(r => setConfig(r.data)).catch(() => {})
   }, [])
+  // 15/12 (Ramiro — "Organización tarda 10-15s en cargar", competitions pedido dos veces):
+  // CompeResumenHoy y MiParteCompesHoy pedían cada una su propia copia de /equipacion/competitions
+  // — una sola vez aquí, las dos la reciben como prop (sus propias llamadas a .../plan, que sí
+  // dependen de cuáles sean, se quedan igual que estaban).
+  const [competitions, setCompetitions] = useState([])
+  useEffect(() => { api('GET', '/equipacion/competitions').then(r => setCompetitions(r.data || [])).catch(() => {}) }, [])
 
   useEffect(() => {
     Promise.all([api('GET', '/equipacion/config'), api('GET', '/equipacion/workers')])
@@ -445,11 +451,11 @@ export default function OrganizacionPage() {
           <button className={`org__switch-btn${view === 'compe' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'compe'} onClick={() => setView('compe')}>Compe</button>
         </div>
 
-        <CompeResumenHoy workerId={workerId} onGoToCompe={() => setView('compe')} />
+        <CompeResumenHoy workerId={workerId} competitions={competitions} onGoToCompe={() => setView('compe')} />
 
         {/* 17/11 punto A.6: "Compe de hoy" tiene que salir ARRIBA, no al final de los 5000 px de
             Semana — antes se pintaba después de SemanaView, con ningún motivo técnico para eso. */}
-        {view === 'semana' && <MiParteCompesHoy config={config} />}
+        {view === 'semana' && <MiParteCompesHoy config={config} competitions={competitions} />}
 
         {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} />}
         {view === 'normas' && <NormasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
@@ -486,26 +492,21 @@ export default function OrganizacionPage() {
 // antelación), para que se note que existe sin tener que ir a la pestaña Compe a buscarla
 // (Ramiro, 4/11 05:48: "no pude ver la compe que creamos" — abría siempre en Hoy y ahí no se veía
 // nada de ella).
-function CompeResumenHoy({ workerId, onGoToCompe }) {
-  const [comp, setComp] = useState(null)
+function CompeResumenHoy({ workerId, competitions, onGoToCompe }) {
   // Si hay "quién soy" elegido, cuenta solo lo suyo ("tu parte"); si no (Hoy ya no obliga a
   // elegir, Ramiro 5/11), cuenta lo de todo el equipo — nunca se queda sin número.
   const [pendientes, setPendientes] = useState(null)
+  // 15/12 ("competitions pedido dos veces"): la lista ya la pide OrganizacionPage una sola vez y
+  // la pasa como prop — aquí solo se busca la que está en curso y se pide SU plan.
+  const hoy = todayStr()
+  const comp = useMemo(() => (competitions || []).find(c => hoy <= c.compEndDate) || null, [competitions, hoy])
   useEffect(() => {
-    api('GET', '/equipacion/competitions').then(r => {
-      // Desde que se crea la compe, no solo desde que empiezan sus tareas (cowork, 4/11 07:20:
-      // Ramiro no la veía porque la tarjeta no salía hasta tasksStartDate).
-      const hoy = todayStr()
-      const enCurso = (r.data || []).find(c => hoy <= c.compEndDate)
-      setComp(enCurso || null)
-      if (enCurso) {
-        api('GET', `/equipacion/competitions/${enCurso.id}/plan`).then(p => {
-          const tareas = workerId ? (p.data?.tasks || []).filter(t => String(t.workerId) === String(workerId)) : (p.data?.tasks || [])
-          setPendientes(tareas.filter(t => !t.done).length)
-        }).catch(() => {})
-      }
+    if (!comp) { setPendientes(null); return }
+    api('GET', `/equipacion/competitions/${comp.id}/plan`).then(p => {
+      const tareas = workerId ? (p.data?.tasks || []).filter(t => String(t.workerId) === String(workerId)) : (p.data?.tasks || [])
+      setPendientes(tareas.filter(t => !t.done).length)
     }).catch(() => {})
-  }, [workerId])
+  }, [comp, workerId])
   if (!comp) return null
   const faltan = daysUntil(comp.compDate)
   const estadoFechas = faltan > 0 ? `Faltan ${faltan} día${faltan === 1 ? '' : 's'}` : faltan === 0 ? 'Es hoy' : 'En curso'
@@ -527,16 +528,13 @@ function CompeResumenHoy({ workerId, onGoToCompe }) {
 // de arriba). Antes era "Mi parte" (solo de la persona elegida, sin filtrar por fecha); ahora
 // muestra a todo el equipo, solo lo de hoy — el resto de días de la compe se ve en la pestaña
 // Compe → Plan.
-function MiParteCompesHoy({ config }) {
-  const [competitions, setCompetitions] = useState([])
+function MiParteCompesHoy({ config, competitions }) {
   const [plans, setPlans] = useState({})
   const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypes || []).map(t => [t.id, t])), [config])
   const showToast = useToast()
   const today = todayStr()
 
-  useEffect(() => {
-    api('GET', '/equipacion/competitions').then(r => setCompetitions(r.data || [])).catch(() => {})
-  }, [])
+  // 15/12 ("competitions pedido dos veces"): ya no se pide aquí — viene de OrganizacionPage.
   useEffect(() => {
     competitions.forEach(c => {
       api('GET', `/equipacion/competitions/${c.id}/plan`).then(r => setPlans(p => ({ ...p, [c.id]: r.data }))).catch(() => {})
@@ -1005,8 +1003,16 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     setShowCreate(true)
   }
 
+  // 15/12 (Ramiro — "Organización tarda 10-15s en cargar"): el listado ya trae embebido el
+  // detalle de la semana de hoy (detalleActual, ver progreso_equip_get_weeks() en el backend) —
+  // se guarda aparte y solo se consume UNA vez, en el efecto de abajo, para no pisar una semana
+  // distinta que ya esté abierta la próxima vez que se recargue el listado (crear semana, +
+  // Persona, etc. también llaman a reloadWeeks()).
+  const [detalleActualPrefetch, setDetalleActualPrefetch] = useState(null)
   const reloadWeeks = useCallback(() => {
-    api('GET', `/equipacion/weeks${showTest ? '?test=1' : ''}`).then(r => setWeeks(r.data || [])).catch(() => showToast('No se ha podido cargar la lista de semanas.'))
+    api('GET', `/equipacion/weeks${showTest ? '?test=1' : ''}`)
+      .then(r => { setWeeks(r.data || []); setDetalleActualPrefetch(r.detalleActual || null) })
+      .catch(() => showToast('No se ha podido cargar la lista de semanas.'))
   }, [showTest, showToast])
   useEffect(() => { reloadWeeks() }, [reloadWeeks])
 
@@ -1015,7 +1021,12 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   useEffect(() => {
     if (detail || showCreate) return
     const w = weeks.find(x => x.startDate === selectedDate)
-    if (w) openWeek(w.id)
+    if (!w) return
+    // Mismos datos que pediría openWeek(w.id), ya en la respuesta del listado — se pinta sin el
+    // segundo viaje de ida y vuelta. Si no coincide (semana distinta, o no vino embebida), cae al
+    // camino de siempre.
+    if (detalleActualPrefetch && detalleActualPrefetch.id === w.id) { setDetail(detalleActualPrefetch); return }
+    openWeek(w.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weeks, selectedDate])
 
