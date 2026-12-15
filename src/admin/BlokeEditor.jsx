@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react'
-import { useWordPressAuth } from '../hooks/useWordPressAuth'
 import { getAdminHeaders } from '../hooks/useWordPressPosts'
 import ImageUploader from './ImageUploader'
 import './BlokeForm.css'
@@ -167,8 +166,6 @@ export default function BlokeEditor({ initial, onSaved, onDelete }) {
     setConfirmDialog(null)
   }, [initial?.postId])
 
-  const { getAuthHeader } = useWordPressAuth()
-
   const set = (patch) => setCampos(prev => ({ ...prev, ...patch }))
 
   const handleTipoChange = (newTipo) => {
@@ -321,7 +318,7 @@ export default function BlokeEditor({ initial, onSaved, onDelete }) {
       } else {
         response = await fetch(`${WORDPRESS_URL}/wp-json/blokes/v1/create`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+          headers: { 'Content-Type': 'application/json', ...getAdminHeaders() },
           body: JSON.stringify({
             title: campos.title.slice(0, 35),
             categories: campos.selectedCategories.map(id => parseInt(id)),
