@@ -25014,7 +25014,7 @@ function progreso_equip_create_week($request) {
 // del trabajador es "Álvaro". Mismo límite que ya tiene Crear bloke: si hay dos personas que
 // normalizan igual (p. ej. "Álvaro" y "Álvaro V."), Crear bloke tampoco las distingue — no es
 // algo que esta cuenta pueda arreglar por su cuenta.
-function progreso_equip_contar_blokes_reales_semana($week_start, $nombres_por_assignment) {
+function progreso_equip_contar_blokes_reales_semana($week_start, $nombres_por_assignment, $excluir_post_ids = array()) {
     if (!$nombres_por_assignment) return array();
     $fin = date('Y-m-d', strtotime($week_start) + 6 * 86400);
     global $wpdb;
@@ -25029,6 +25029,10 @@ function progreso_equip_contar_blokes_reales_semana($week_start, $nombres_por_as
         "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'blokes' AND post_status IN ('publish', 'draft')
          AND DATE(post_date) BETWEEN %s AND %s", $week_start, $fin
     ));
+    // 16/12 (bug "se cuenta doble"): un bloke ya enlazado a un bloque planificado (bloke_post_id)
+    // ya se cuenta como "puesto aquí" (block.done) en el frontend — contarlo también aquí duplica
+    // el total ("3 puestos (2 aquí + 1 en Crear bloke)" cuando en realidad son 2).
+    if ($excluir_post_ids) $post_ids = array_values(array_diff(array_map('intval', $post_ids), $excluir_post_ids));
     $rows = array();
     foreach ($post_ids as $post_id) {
         $equipador = get_field('bloke_equipador', intval($post_id));
@@ -25091,6 +25095,7 @@ function progreso_equip_build_week_detail($week_id) {
     $assignment_ids = array_map(function($a) { return intval($a['id']); }, $assignments);
     $tasks_by_assignment  = array();
     $blocks_by_assignment = array();
+    $bloke_post_ids_ya_enlazados = array();
     if ($assignment_ids) {
         $ph = implode(',', array_fill(0, count($assignment_ids), '%d'));
         // 17/11 11:25 (cowork): una «descartada» ya no es una tarea de esta semana de cara al
@@ -25135,6 +25140,12 @@ function progreso_equip_build_week_detail($week_id) {
             "SELECT * FROM " . progreso_equip_table('blocks') . " WHERE assignment_id IN ($ph) ORDER BY sort_order ASC, id ASC",
             ...$assignment_ids
         ), ARRAY_A);
+        // 16/12 (bug "se cuenta doble"): bloke ya enlazado a un bloque planificado (bloke_post_id)
+        // — se excluye del conteo de "en Crear bloke" más abajo, que si no lo contaba otra vez
+        // (ya sumado en $puestosAqui del frontend al venir de un block.done=true).
+        $bloke_post_ids_ya_enlazados = array_values(array_unique(array_filter(array_map(
+            function($b) { return intval($b['bloke_post_id']); }, $blocks
+        ))));
         // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 3/4): cambios y
         // notas SIN VER de todos los bloques de esta semana, en una sola consulta — amarillo en
         // la tarjeta (punto 3) y el aviso "N cambios por revisar" de la cabecera (punto 4) se
@@ -25178,7 +25189,7 @@ function progreso_equip_build_week_detail($week_id) {
     // app). Se suman aparte, nunca se mezclan con `blocks` (que sigue siendo solo lo planeado).
     $nombres_por_assignment = array();
     foreach ($assignments as $a) $nombres_por_assignment[intval($a['id'])] = $a['worker_name'];
-    $reales_por_assignment = progreso_equip_contar_blokes_reales_semana($week['start_date'], $nombres_por_assignment);
+    $reales_por_assignment = progreso_equip_contar_blokes_reales_semana($week['start_date'], $nombres_por_assignment, $bloke_post_ids_ya_enlazados);
 
     $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment, $hours_summary_por_assignment) {
         $id = intval($a['id']);
