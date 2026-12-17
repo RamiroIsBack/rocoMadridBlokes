@@ -74,6 +74,11 @@ function salaSubsalaDesdeSubzona(subzone) {
   return { sala: 'cueva', subsala: '8' }
 }
 
+const SALA_LABEL = { entrada: 'Entrada', sala_grande: 'Sala Grande', cueva: 'Cueva' }
+// 17/12 ("cuadrícula de arañas por panel"): letra de columna de un panel (A, B, C… hasta Z —
+// progreso_equip_create_panel() del backend ya tope a 26 columnas por lo mismo).
+const letraColumna = i => String.fromCharCode(65 + i)
+
 function getAuthHeaders() {
   const nonce = window.blokesSiteData?.clubNonce || window.blokesSiteData?.nonce || ''
   return nonce ? { 'X-WP-Nonce': nonce } : {}
@@ -373,6 +378,13 @@ export default function OrganizacionPage() {
   // dependen de cuáles sean, se quedan igual que estaban).
   const [competitions, setCompetitions] = useState([])
   useEffect(() => { api('GET', '/equipacion/competitions').then(r => setCompetitions(r.data || [])).catch(() => {}) }, [])
+  // 17/12 ("cuadrícula de arañas por panel", punto 4): resumen para Álvaro/socios — una sola
+  // carga aquí arriba, igual que competitions; PanelesModal (abierta desde una tarea) trae su
+  // propia copia fresca y no toca esta, así que tras revisar/poner una araña el número de aquí
+  // no se actualiza solo hasta volver a entrar o cambiar de vista (igual que el resto de
+  // contadores de esta página, que tampoco llevan socket).
+  const [panels, setPanels] = useState([])
+  useEffect(() => { api('GET', '/equipacion/panels').then(r => setPanels(r.data || [])).catch(() => {}) }, [])
 
   useEffect(() => {
     Promise.all([api('GET', '/equipacion/config'), api('GET', '/equipacion/workers')])
@@ -450,6 +462,8 @@ export default function OrganizacionPage() {
           <button className={`org__switch-btn${view === 'normas' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'normas'} onClick={() => setView('normas')}>Normas</button>
           <button className={`org__switch-btn${view === 'compe' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'compe'} onClick={() => setView('compe')}>Compe</button>
         </div>
+
+        {canManage && <PanelesResumen panels={panels} />}
 
         <CompeResumenHoy workerId={workerId} competitions={competitions} onGoToCompe={() => setView('compe')} />
 
@@ -782,6 +796,192 @@ function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished 
         <button type="button" className="org__modal-close" onClick={onClose}>✕ Cerrar</button>
         <BlokeEditor initial={initial} onSaved={guardar} />
       </div>
+    </div>
+  )
+}
+
+// 17/12 ("cuadrícula de arañas por panel"): abierta desde la tarjeta de "Revisar las arañas
+// faltantes de cada panel" (modo 'revisar') o de "Poner arañas faltantes" (modo 'poner') — mismo
+// selector zona→subzona→panel y misma cuadrícula en los dos casos, solo cambia qué hace tocar una
+// casilla. Autónomo (carga su propio /equipacion/panels): ni SemanaView ni MisTareasMovil tienen
+// que saber nada de paneles, igual que PublicarBlokeModal con los blokes.
+function PanelesModal({ modo, onClose }) {
+  const [panels, setPanels] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [subzone, setSubzone] = useState('')
+  const [numeroSel, setNumeroSel] = useState('')
+  const [nuevoNumero, setNuevoNumero] = useState('')
+  const [nuevoCols, setNuevoCols] = useState('6')
+  const [nuevoRows, setNuevoRows] = useState('6')
+  const [marcadas, setMarcadas] = useState(() => new Set())
+  const [guardando, setGuardando] = useState(false)
+  const [creando, setCreando] = useState(false)
+  const [guardadoOk, setGuardadoOk] = useState(false)
+
+  const cargar = useCallback(() => {
+    setLoading(true)
+    api('GET', '/equipacion/panels')
+      .then(r => setPanels(r.data || []))
+      .catch(e => setError(e.message))
+      .finally(() => setLoading(false))
+  }, [])
+  useEffect(() => { cargar() }, [cargar])
+
+  const panelesDeSubzone = subzone ? panels.filter(p => p.subzone === Number(subzone)) : []
+  const panel = numeroSel && numeroSel !== '__nuevo__' ? panelesDeSubzone.find(p => p.numero === Number(numeroSel)) : null
+
+  // Al cambiar de panel, la cuadrícula de "revisar" arranca con lo que ya está abierto (rojo) —
+  // nunca con lo marcado en el panel anterior.
+  useEffect(() => {
+    setMarcadas(new Set((panel?.faltantes || []).map(f => f.coord)))
+    setGuardadoOk(false)
+  }, [panel?.id])
+
+  const toggleCoord = coord => {
+    if (modo !== 'revisar') return
+    setMarcadas(prev => {
+      const next = new Set(prev)
+      if (next.has(coord)) next.delete(coord); else next.add(coord)
+      return next
+    })
+  }
+
+  const crearPanel = async () => {
+    if (!nuevoNumero.trim()) { setError('Falta el número de panel.'); return }
+    setCreando(true); setError(null)
+    try {
+      await api('POST', '/equipacion/panels', {
+        subzone: Number(subzone), numero: Number(nuevoNumero),
+        cols: Number(nuevoCols) || 6, rows: Number(nuevoRows) || 6,
+      })
+      const r = await api('GET', '/equipacion/panels')
+      setPanels(r.data || [])
+      setNumeroSel(nuevoNumero)
+      setNuevoNumero('')
+    } catch (e) { setError(e.message) } finally { setCreando(false) }
+  }
+
+  const guardarPanel = async () => {
+    if (!panel) return
+    setGuardando(true); setError(null); setGuardadoOk(false)
+    try {
+      await api('POST', `/equipacion/panels/${panel.id}/guardar`, { coords: [...marcadas] })
+      await cargar()
+      setGuardadoOk(true)
+    } catch (e) { setError(e.message) } finally { setGuardando(false) }
+  }
+
+  const ponerSpider = async spider => {
+    setError(null)
+    try {
+      await api('POST', `/equipacion/panel-spiders/${spider.id}/puesta`)
+      cargar()
+    } catch (e) { setError(e.message) }
+  }
+
+  return (
+    <div className="org__modal-overlay" onClick={onClose}>
+      <div className="org__modal org__modal--paneles" onClick={e => e.stopPropagation()}>
+        <button type="button" className="org__modal-close" onClick={onClose}>✕ Cerrar</button>
+        <h3>{modo === 'revisar' ? 'Revisar arañas por panel' : 'Poner arañas faltantes'}</h3>
+        {error && <p className="org__error">{error}</p>}
+        {loading ? <p>Cargando…</p> : (
+          <>
+            <div className="org__panel-selector">
+              <select value={subzone} onChange={e => { setSubzone(e.target.value); setNumeroSel('') }}>
+                <option value="">— zona / subzona —</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map(n => (
+                  <option key={n} value={n}>{SALA_LABEL[salaSubsalaDesdeSubzona(n).sala]} · {n}</option>
+                ))}
+              </select>
+              <select value={numeroSel} onChange={e => setNumeroSel(e.target.value)} disabled={!subzone}>
+                <option value="">— panel —</option>
+                {panelesDeSubzone.map(p => (
+                  <option key={p.id} value={p.numero}>
+                    panel {p.numero} ({p.faltantes.length ? `${p.faltantes.length} pendiente${p.faltantes.length === 1 ? '' : 's'}` : 'sin pendientes'})
+                  </option>
+                ))}
+                {modo === 'revisar' && <option value="__nuevo__">+ Nuevo panel…</option>}
+              </select>
+            </div>
+
+            {numeroSel === '__nuevo__' && (
+              <div className="org__panel-crear">
+                <label>Nº de panel <input type="number" min="1" value={nuevoNumero} onChange={e => setNuevoNumero(e.target.value)} /></label>
+                <label>Columnas <input type="number" min="1" max="26" value={nuevoCols} onChange={e => setNuevoCols(e.target.value)} /></label>
+                <label>Filas <input type="number" min="1" max="60" value={nuevoRows} onChange={e => setNuevoRows(e.target.value)} /></label>
+                <button type="button" className="org__btn" onClick={crearPanel} disabled={creando}>{creando ? 'Creando…' : 'Crear panel'}</button>
+              </div>
+            )}
+
+            {panel && (
+              <>
+                <p className="org__hint">
+                  {panel.lastRevisadoAt ? `Último revisado: ${fmtFechaHora(panel.lastRevisadoAt)} · ${panel.lastRevisadoBy}` : 'Todavía sin revisar.'}
+                </p>
+                <div className="org__panel-grid-wrap">
+                  <div className="org__panel-grid" style={{ gridTemplateColumns: `32px repeat(${panel.cols}, 44px)` }}>
+                    <div className="org__panel-grid-cell org__panel-grid-cell--head" />
+                    {Array.from({ length: panel.cols }).map((_, c) => (
+                      <div key={`h${c}`} className="org__panel-grid-cell org__panel-grid-cell--head">{letraColumna(c)}</div>
+                    ))}
+                    {Array.from({ length: panel.rows }).map((_, r) => (
+                      <Fragment key={`row${r}`}>
+                        <div className="org__panel-grid-cell org__panel-grid-cell--head">{r + 1}</div>
+                        {Array.from({ length: panel.cols }).map((_, c) => {
+                          const coord = `${letraColumna(c)}${r + 1}`
+                          const spider = (panel.faltantes || []).find(f => f.coord === coord)
+                          const marcada = modo === 'revisar' ? marcadas.has(coord) : !!spider
+                          return (
+                            <button
+                              key={coord} type="button"
+                              className={`org__panel-cell${marcada ? ' org__panel-cell--roja' : ''}`}
+                              onClick={() => (modo === 'revisar' ? toggleCoord(coord) : (spider && ponerSpider(spider)))}
+                              disabled={modo === 'poner' && !spider}
+                              title={coord}
+                            >{marcada ? '🕷' : ''}</button>
+                          )
+                        })}
+                      </Fragment>
+                    ))}
+                  </div>
+                </div>
+                {modo === 'revisar' ? (
+                  <div className="org__panel-acciones">
+                    <button type="button" className="org__btn" onClick={guardarPanel} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar panel'}</button>
+                    {guardadoOk && <span className="org__hint">Guardado ✓</span>}
+                  </div>
+                ) : (
+                  <p className="org__hint">{(panel.faltantes || []).length ? 'Toca cada araña roja al ponerla.' : 'Sin arañas pendientes en este panel.'}</p>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// 17/12 ("cuadrícula de arañas por panel", punto 4): total de arañas faltantes por sala, para
+// Álvaro/socios — agrupa por subzone→sala (salaSubsalaDesdeSubzona(), la misma de Crear bloke) a
+// partir del mismo /equipacion/panels que trae ya embebidas las pendientes de cada panel. Oculto
+// del todo si no hay ninguna pendiente, para no ocupar sitio en el caso normal.
+function PanelesResumen({ panels }) {
+  const porSala = {}
+  for (const p of panels) {
+    const n = (p.faltantes || []).length
+    if (!n) continue
+    const sala = salaSubsalaDesdeSubzona(p.subzone).sala
+    porSala[sala] = (porSala[sala] || 0) + n
+  }
+  const salas = ['entrada', 'sala_grande', 'cueva'].filter(s => porSala[s])
+  if (!salas.length) return null
+  return (
+    <div className="org__paneles-resumen">
+      <span className="org__hint">🕸 Arañas faltantes:</span>
+      {salas.map(s => <span key={s} className="org__paneles-resumen-item">{SALA_LABEL[s]} {porSala[s]}</span>)}
     </div>
   )
 }
@@ -2856,6 +3056,13 @@ function TaskTile({
   // tal como se dejó anotado en la nota) — fija la tarea al día elegido, de los que trabaja esta
   // persona esta semana. El apilado automático nunca mueve una tarea fijada.
   const [moviendoDia, setMoviendoDia] = useState(false)
+  // 17/12 ("cuadrícula de arañas por panel"): estas dos tareas abren PanelesModal en vez de
+  // hacer nada con el checkbox normal — revisar/poner son la acción principal, no un extra en el
+  // ⋯. "revisar-las-aranas-faltantes-de-cada" es el id real de Normas (Ramiro, Luis ya la tiene
+  // creada); "poner-aranas-faltantes" lo crea la migración v38 de progreso_equip_ensure_tables().
+  const esRevisarPaneles = task.taskTypeId === 'revisar-las-aranas-faltantes-de-cada'
+  const esPonerAranas = task.taskTypeId === 'poner-aranas-faltantes'
+  const [paneles, setPaneles] = useState(false)
   // "objetivo" ya sale dentro de typeName (taskFullLabel, "Poner bloques · N bloques · Xh") —
   // no se repite aquí.
   const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo').map(([k, v]) => `${k}: ${v}`).join(' · ')
@@ -2943,8 +3150,16 @@ function TaskTile({
           <option value="">— mover a… —</option>
           {(diasSemana || []).map(d => <option key={d.date} value={d.date}>{d.label}</option>)}
         </select>
-      ) : (canPostpone || (canManage && !movedAway) || (canManage && onDuplicate) || canManage) && (
+      ) : (canPostpone || (canManage && !movedAway) || (canManage && onDuplicate) || canManage || esRevisarPaneles || esPonerAranas) && (
         <span className="org__tile-actions">
+          {(esRevisarPaneles || esPonerAranas) && (
+            <button
+              type="button" className="org__tile-icon-btn"
+              onPointerDown={e => e.stopPropagation()}
+              onClick={() => setPaneles(true)}
+              title={esRevisarPaneles ? 'Revisar paneles' : 'Poner arañas faltantes'}
+            >🕸</button>
+          )}
           {canPostpone && (
             <button
               type="button" className="org__tile-icon-btn"
@@ -3002,6 +3217,7 @@ function TaskTile({
           )}
         </span>
       )}
+      {paneles && <PanelesModal modo={esRevisarPaneles ? 'revisar' : 'poner'} onClose={() => setPaneles(false)} />}
     </div>
   )
 }
@@ -3054,6 +3270,11 @@ function TaskLineaMovil({
   onMoveUp, onMoveDown, diasSemana, pinning, onPinDay, onUnpin,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  // 17/12 ("cuadrícula de arañas por panel", "móvil primero, la hace Luis con el dedo"): botón
+  // directo en la línea, no escondido en el ⋯ — es la acción principal de estas dos tareas.
+  const esRevisarPaneles = task.taskTypeId === 'revisar-las-aranas-faltantes-de-cada'
+  const esPonerAranas = task.taskTypeId === 'poner-aranas-faltantes'
+  const [paneles, setPaneles] = useState(false)
   const rastro = rastroTarea(task)
   // 11/12: el borde de "retrasada" (amarillo) es solo para movedAway, igual que en el
   // tablero de escritorio — el isRetrasada que llega de tareaEsRetrasada() es más amplio
@@ -3095,6 +3316,9 @@ function TaskLineaMovil({
           <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={!onMoveDown} title="Bajar">▼</button>
         </span>
       )}
+      {(esRevisarPaneles || esPonerAranas) && (
+        <button type="button" className="org__tile-icon-btn" onClick={() => setPaneles(true)} title={esRevisarPaneles ? 'Revisar paneles' : 'Poner arañas faltantes'}>🕸</button>
+      )}
       <button type="button" className="org__tm-mas" onClick={() => setMenuOpen(true)} aria-label="Acciones">⋯</button>
       {menuOpen && (
         <TaskActionsMenu
@@ -3113,6 +3337,7 @@ function TaskLineaMovil({
           onUnpin={() => { onUnpin(); setMenuOpen(false) }}
         />
       )}
+      {paneles && <PanelesModal modo={esRevisarPaneles ? 'revisar' : 'poner'} onClose={() => setPaneles(false)} />}
     </div>
   )
 }

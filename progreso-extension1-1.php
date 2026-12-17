@@ -1779,6 +1779,22 @@ add_action('rest_api_init', function() {
         'methods' => 'POST', 'callback' => 'progreso_equip_marcar_block_log_visto', 'permission_callback' => $equip_perm,
     ));
 
+    // 17/12 ("cuadrícula de arañas por panel"): mismo $equip_perm que bloques/tareas — cualquier
+    // equipador (Luis incluido) revisa paneles o pone arañas, no hace falta ser jefe/socio.
+    register_rest_route('progreso/v1', '/equipacion/panels', array(
+        array('methods' => 'GET',  'callback' => 'progreso_equip_get_panels',    'permission_callback' => $equip_perm),
+        array('methods' => 'POST', 'callback' => 'progreso_equip_create_panel',  'permission_callback' => $equip_perm),
+    ));
+    register_rest_route('progreso/v1', '/equipacion/panels/(?P<id>\d+)', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_panel', 'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/panels/(?P<id>\d+)/guardar', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_guardar_panel', 'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/panel-spiders/(?P<id>\d+)/puesta', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_marcar_spider_puesta', 'permission_callback' => $equip_perm,
+    ));
+
     register_rest_route('progreso/v1', '/equipacion/competitions', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_competitions', 'permission_callback' => $equip_perm,
     ));
@@ -22793,7 +22809,9 @@ function progreso_equip_ensure_tables() {
     // get_option('blokes_equip_tables_version') ya es igual a $version — así que CUALQUIER
     // migración de datos nueva (no solo un CREATE TABLE) también necesita subir esta $version
     // para llegar a ejecutarse, aunque no toque ninguna tabla.
-    $version = '37';
+    // v38 (17/12, Ramiro — "cuadrícula de arañas por panel"): tablas nuevas panels y
+    // panel_spiders — ver más abajo y progreso_equip_get_panels()/progreso_equip_guardar_panel().
+    $version = '38';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -22952,6 +22970,39 @@ function progreso_equip_ensure_tables() {
         PRIMARY KEY (id),
         KEY por_bloque (block_id),
         KEY por_visto (visto)
+    ) {$charset};");
+
+    // v38 (17/12, Ramiro — "cuadrícula de arañas por panel"): ficha de panel (zona ya la da
+    // subzone, igual que en Crear bloke — salaSubsalaDesdeSubzona()) con su cuadrícula
+    // columnas×filas, configurable por panel porque no todos miden lo mismo. panel_spiders
+    // guarda cada casilla marcada como "araña faltante" con su ciclo de vida completo (cuándo se
+    // detectó, quién, y cuándo se puso si se llega a arreglar) — no se borra nunca, así que
+    // "N arañas pendientes" es solo un COUNT(estado='faltante') y el historial sale solo.
+    dbDelta("CREATE TABLE " . progreso_equip_table('panels') . " (
+        id                 bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        subzone            tinyint(3)  UNSIGNED NOT NULL,
+        numero             tinyint(3)  UNSIGNED NOT NULL,
+        cols               tinyint(3)  UNSIGNED NOT NULL DEFAULT 6,
+        rows               tinyint(3)  UNSIGNED NOT NULL DEFAULT 6,
+        last_revisado_by   varchar(190) NULL,
+        last_revisado_at   datetime     NULL,
+        created_at         datetime    NOT NULL,
+        PRIMARY KEY (id),
+        UNIQUE KEY subzona_panel (subzone, numero)
+    ) {$charset};");
+
+    dbDelta("CREATE TABLE " . progreso_equip_table('panel_spiders') . " (
+        id             bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        panel_id       bigint(20) UNSIGNED NOT NULL,
+        coord          varchar(10)         NOT NULL,
+        estado         varchar(10)         NOT NULL DEFAULT 'faltante',
+        detected_by    varchar(190)        NOT NULL DEFAULT '',
+        detected_at    datetime            NOT NULL,
+        fixed_by       varchar(190)        NULL,
+        fixed_at       datetime            NULL,
+        PRIMARY KEY (id),
+        KEY por_panel (panel_id),
+        KEY por_estado (estado)
     ) {$charset};");
 
     dbDelta("CREATE TABLE " . progreso_equip_table('competitions') . " (
@@ -23223,6 +23274,22 @@ function progreso_equip_ensure_tables() {
             ), array('id' => $tipo_id), array('%s', '%s'), array('%s'));
         }
         update_option('blokes_equip_diaria_nevera_ramiro_15_12', 1, false);
+    }
+
+    // 17/12 (Ramiro, "cuadrícula de arañas por panel", punto 3): la tarea que CONSUME lo que
+    // detecta "Revisar las arañas faltantes de cada panel" — se crea en Normas si no existe
+    // (nunca se pisa si alguien la cambia después). Sin persona preferida: Álvaro la asigna a
+    // quien toque esa semana, como cualquier otro tipo recién creado.
+    if (!$wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('task_types') . " WHERE id = %s", 'poner-aranas-faltantes'
+    ))) {
+        $max_sort = (int) $wpdb->get_var("SELECT MAX(sort_order) FROM " . progreso_equip_table('task_types'));
+        $wpdb->insert(progreso_equip_table('task_types'), array(
+            'id' => 'poner-aranas-faltantes', 'name' => 'Poner arañas faltantes',
+            'description' => 'Por panel: las casillas marcadas como "araña faltante" en la revisión — tócalas al ponerlas.',
+            'params' => '', 'recurring' => 1, 'active' => 1, 'sort_order' => $max_sort + 1,
+            'tiempo_asignacion_min' => 20, 'periodicidad_modo' => 'semanas', 'periodicity_weeks' => 1,
+        ), array('%s', '%s', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%d'));
     }
 
     // 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app"): bloques ya creados con
@@ -26209,6 +26276,156 @@ function progreso_equip_marcar_block_log_visto($request) {
         'visto_by' => progreso_equip_actor($request),
         'visto_at' => current_time('mysql'),
     ), array('id' => $id), array('%d', '%s', '%s'), array('%d'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
+// 17/12 (Ramiro, "cuadrícula de arañas por panel"): ficha de panel = zona (la da subzone, igual
+// que Crear bloke) + número de panel; cuadrícula columnas×letras / filas×números, configurable
+// porque no todos los paneles miden lo mismo. Una fila por panel, nunca se borra.
+function progreso_equip_panel_a_array($panel, $faltantes_por_panel) {
+    $id = intval($panel['id']);
+    return array(
+        'id' => $id, 'subzone' => intval($panel['subzone']), 'numero' => intval($panel['numero']),
+        'cols' => intval($panel['cols']), 'rows' => intval($panel['rows']),
+        'lastRevisadoBy' => $panel['last_revisado_by'], 'lastRevisadoAt' => $panel['last_revisado_at'],
+        'faltantes' => $faltantes_por_panel[$id] ?? array(),
+    );
+}
+
+// GET /equipacion/panels — catálogo completo (pocas filas, se trae entero de una vez, igual que
+// holdsets/zonas) con las arañas pendientes YA embebidas: evita un viaje aparte por panel tanto
+// para pintar la cuadrícula (rojas) como para el resumen de Organización (punto 4, calculado en
+// el frontend a partir de este mismo listado, agrupando por subzone).
+function progreso_equip_get_panels() {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $panels = $wpdb->get_results(
+        "SELECT * FROM " . progreso_equip_table('panels') . " ORDER BY subzone ASC, numero ASC", ARRAY_A
+    );
+    $faltantes_por_panel = array();
+    if ($panels) {
+        $rows = $wpdb->get_results(
+            "SELECT id, panel_id, coord, detected_by, detected_at FROM " . progreso_equip_table('panel_spiders') . "
+             WHERE estado = 'faltante' ORDER BY coord ASC", ARRAY_A
+        );
+        foreach ($rows as $r) {
+            $faltantes_por_panel[intval($r['panel_id'])][] = array(
+                'id' => intval($r['id']), 'coord' => $r['coord'],
+                'detectedBy' => $r['detected_by'], 'detectedAt' => $r['detected_at'],
+            );
+        }
+    }
+    $data = array_map(function($p) use ($faltantes_por_panel) { return progreso_equip_panel_a_array($p, $faltantes_por_panel); }, $panels);
+    return rest_ensure_response(array('success' => true, 'data' => $data));
+}
+
+// POST /equipacion/panels — "ficha de panel" nueva (punto 1), creada al vuelo desde el selector
+// zona→subzona→panel de la revisión en cuanto se elige un número que todavía no existe.
+function progreso_equip_create_panel($request) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $subzone = intval($request->get_param('subzone'));
+    $numero = intval($request->get_param('numero'));
+    $cols = max(1, min(26, intval($request->get_param('cols')) ?: 6));
+    $rows = max(1, min(60, intval($request->get_param('rows')) ?: 6));
+    if ($subzone < 1 || $subzone > 8 || $numero < 1) {
+        return new WP_Error('invalid_data', 'Zona/subzona o número de panel no válidos.', array('status' => 400));
+    }
+    $existe = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('panels') . " WHERE subzone = %d AND numero = %d", $subzone, $numero
+    ));
+    if ($existe) return new WP_Error('duplicate', 'Ese panel ya existe.', array('status' => 409));
+    $insertado = $wpdb->insert(progreso_equip_table('panels'), array(
+        'subzone' => $subzone, 'numero' => $numero, 'cols' => $cols, 'rows' => $rows,
+        'created_at' => current_time('mysql'),
+    ), array('%d', '%d', '%d', '%d', '%s'));
+    if ($insertado === false) {
+        return new WP_Error('db_error', 'No se ha podido crear el panel: ' . $wpdb->last_error, array('status' => 500));
+    }
+    return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
+}
+
+// PUT /equipacion/panels/{id} — tamaño de la cuadrícula editable (punto 1: "configurable", por si
+// se midió mal la primera vez). No toca las coordenadas ya guardadas aunque dejen de caber en la
+// cuadrícula nueva — se quedan en su historial igual, solo no se verán ya en la rejilla.
+function progreso_equip_update_panel($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $cols = $request->get_param('cols');
+    $rows = $request->get_param('rows');
+    $upd = array(); $fmt = array();
+    if ($cols !== null && $cols !== '') { $upd['cols'] = max(1, min(26, intval($cols))); $fmt[] = '%d'; }
+    if ($rows !== null && $rows !== '') { $upd['rows'] = max(1, min(60, intval($rows))); $fmt[] = '%d'; }
+    if (!$upd) return rest_ensure_response(array('success' => true));
+    $resultado = $wpdb->update(progreso_equip_table('panels'), $upd, array('id' => $id), $fmt, array('%d'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
+// POST /equipacion/panels/{id}/guardar — "Guardar panel" de la revisión (punto 2): manda la
+// cuadrícula completa marcada AHORA mismo; aquí se compara contra lo que ya estaba abierto
+// ('faltante') y se guarda solo la diferencia, sin perder nunca el detected_at/by original de lo
+// que ya estaba. Lo que estaba marcado y deja de estarlo se da por resuelto en esta misma
+// revisión (fixed_at/by = este guardado) — "lo que está en la pared manda", igual que los cambios
+// automáticos de bloques (15/12).
+function progreso_equip_guardar_panel($request) {
+    global $wpdb;
+    $panel_id = intval($request['id']);
+    $panel = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . progreso_equip_table('panels') . " WHERE id = %d", $panel_id), ARRAY_A);
+    if (!$panel) return new WP_Error('not_found', 'Panel no encontrado.', array('status' => 404));
+
+    $coords_in = $request->get_param('coords');
+    $coords_in = is_array($coords_in) ? $coords_in : array();
+    $nuevas = array();
+    foreach ($coords_in as $c) {
+        $c = strtoupper(trim((string) $c));
+        if (preg_match('/^[A-Z]\d{1,2}$/', $c)) $nuevas[$c] = true;
+    }
+
+    $abiertas = $wpdb->get_results($wpdb->prepare(
+        "SELECT id, coord FROM " . progreso_equip_table('panel_spiders') . " WHERE panel_id = %d AND estado = 'faltante'", $panel_id
+    ), ARRAY_A);
+    $abiertas_por_coord = array();
+    foreach ($abiertas as $a) $abiertas_por_coord[$a['coord']] = intval($a['id']);
+
+    $actor = progreso_equip_actor($request);
+    $ahora = current_time('mysql');
+
+    foreach ($nuevas as $coord => $_) {
+        if (isset($abiertas_por_coord[$coord])) continue;
+        $wpdb->insert(progreso_equip_table('panel_spiders'), array(
+            'panel_id' => $panel_id, 'coord' => $coord, 'estado' => 'faltante',
+            'detected_by' => $actor, 'detected_at' => $ahora,
+        ), array('%d', '%s', '%s', '%s', '%s'));
+    }
+    foreach ($abiertas_por_coord as $coord => $spider_id) {
+        if (isset($nuevas[$coord])) continue;
+        $wpdb->update(progreso_equip_table('panel_spiders'), array(
+            'estado' => 'puesta', 'fixed_by' => $actor, 'fixed_at' => $ahora,
+        ), array('id' => $spider_id), array('%s', '%s', '%s'), array('%d'));
+    }
+    $wpdb->update(progreso_equip_table('panels'), array(
+        'last_revisado_by' => $actor, 'last_revisado_at' => $ahora,
+    ), array('id' => $panel_id), array('%s', '%s'), array('%d'));
+
+    return rest_ensure_response(array('success' => true));
+}
+
+// POST /equipacion/panel-spiders/{id}/puesta — "Poner arañas faltantes" (punto 3): se toca cada
+// casilla roja al ponerla de verdad — una por una, nada de guardado en bloque como en la revisión
+// (ahí es "esto es lo que veo ahora mismo"; aquí es "esta ya está puesta"). Idempotente: si ya
+// estaba puesta, no la vuelve a tocar (no pisa el fixed_at/by de la primera vez que se resolvió).
+function progreso_equip_marcar_spider_puesta($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $resultado = $wpdb->update(progreso_equip_table('panel_spiders'), array(
+        'estado' => 'puesta', 'fixed_by' => progreso_equip_actor($request), 'fixed_at' => current_time('mysql'),
+    ), array('id' => $id, 'estado' => 'faltante'), array('%s', '%s', '%s'), array('%d', '%s'));
     if ($resultado === false) {
         return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
     }
