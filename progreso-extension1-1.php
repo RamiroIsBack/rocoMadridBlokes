@@ -1650,6 +1650,13 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/normas/checklist', array(
         'methods' => 'PUT', 'callback' => 'progreso_equip_update_checklist', 'permission_callback' => $equip_socio_perm,
     ));
+    // 19/12 (Ramiro, para Estadísticas "Equipación por semanas"): objetivo semanal del equipo
+    // (blokes/travesías/intros), un número fijo que los socios pueden cambiar — no se calcula a
+    // partir de las subzonas de la semana porque varía mucho de una zona a otra (ver mensaje de
+    // Ramiro del 19/12).
+    register_rest_route('progreso/v1', '/equipacion/normas/objetivo', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_objetivo_equipo', 'permission_callback' => $equip_socio_perm,
+    ));
 
     // 12/12 (bloque 0, "Proponer cambio"): cualquiera con acceso a Organización puede proponer;
     // solo un socio ve todas y las acepta/rechaza de verdad.
@@ -1822,6 +1829,13 @@ add_action('rest_api_init', function() {
     ));
     register_rest_route('progreso/v1', '/equipacion/panel-spiders/(?P<id>\d+)/puesta', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_marcar_spider_puesta', 'permission_callback' => $equip_perm,
+    ));
+
+    // 19/12 (Ramiro, Estadísticas "Equipación por semanas"): agregados por semana (hecho real,
+    // publicado en blog 1, vs planificado en blocks) — lectura normal, igual que el resto de
+    // Organización/Estadísticas.
+    register_rest_route('progreso/v1', '/equipacion/stats/semanas', array(
+        'methods' => 'GET', 'callback' => 'progreso_equip_stats_equipacion_semanal', 'permission_callback' => $equip_perm,
     ));
 
     register_rest_route('progreso/v1', '/equipacion/competitions', array(
@@ -22701,6 +22715,44 @@ function progreso_equip_update_checklist($request) {
     return rest_ensure_response(array('success' => true, 'items' => progreso_equip_checklist($tipo)));
 }
 
+// Objetivo semanal del equipo (Estadísticas "Equipación por semanas") — una sola fila (id=1),
+// editable solo por un socio desde Normas; no se calcula a partir de las subzonas de la semana
+// (ver aviso de Ramiro del 19/12, varía demasiado de una zona a otra).
+function progreso_equip_objetivo_equipo() {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $row = $wpdb->get_row("SELECT * FROM " . progreso_equip_table('equip_objetivos') . " WHERE id = 1", ARRAY_A);
+    if (!$row) return array('blokesSemana' => 10, 'traveSemana' => 1, 'introSemana' => 1);
+    return array(
+        'blokesSemana' => intval($row['blokes_semana']),
+        'traveSemana'  => intval($row['trave_semana']),
+        'introSemana'  => intval($row['intro_semana']),
+    );
+}
+
+// PUT /equipacion/normas/objetivo — sustituye los tres números (siempre la fila id=1).
+function progreso_equip_update_objetivo_equipo($request) {
+    global $wpdb;
+    $table = progreso_equip_table('equip_objetivos');
+    $blokes = max(0, intval($request->get_param('blokesSemana')));
+    $trave = max(0, intval($request->get_param('traveSemana')));
+    $intro = max(0, intval($request->get_param('introSemana')));
+    $existe = $wpdb->get_var("SELECT id FROM {$table} WHERE id = 1");
+    if ($existe) {
+        $resultado = $wpdb->update($table, array(
+            'blokes_semana' => $blokes, 'trave_semana' => $trave, 'intro_semana' => $intro,
+        ), array('id' => 1), array('%d', '%d', '%d'), array('%d'));
+    } else {
+        $resultado = $wpdb->insert($table, array(
+            'id' => 1, 'blokes_semana' => $blokes, 'trave_semana' => $trave, 'intro_semana' => $intro,
+        ), array('%d', '%d', '%d', '%d'));
+    }
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar el objetivo: ' . $wpdb->last_error, array('status' => 500));
+    }
+    return rest_ensure_response(array('success' => true, 'objetivoEquipo' => progreso_equip_objetivo_equipo()));
+}
+
 function progreso_equip_get_config() {
     // Al abrir Organización: asegura que la semana actual y la siguiente existan solas (paso 3
     // del encargo del 28/10), sin esperar al cron diario. (De paso dispara
@@ -22716,6 +22768,7 @@ function progreso_equip_get_config() {
         'rules'        => progreso_equip_rules(),
         'checklistMensual' => progreso_equip_checklist('mensual'),
         'checklistSemanal' => progreso_equip_checklist('semanal'),
+        'objetivoEquipo' => progreso_equip_objetivo_equipo(),
         // Ramiro 12/11 11:35: para que el frontend solo PINTE los botones de editar/mover/
         // quitar tareas con la sesión real (nunca con el selector local de "quién soy").
         // 23/11 15:53: incluye también a Eva (gestión), no solo jefe/socio.
@@ -23003,7 +23056,12 @@ function progreso_equip_ensure_tables() {
     // estaba fijo en código (progreso_equip_subzones()/grades()/rules() pasan a leer de aquí; el
     // array de colores/orden de grades() NO se toca — ver el aviso de la propia función). Semillas
     // con los valores actuales en progreso_equip_seed_subzonas_if_empty() y compañía, más abajo.
-    $version = '39';
+    // v40 (19/12, Ramiro — bug URGENTE en producción, Estadísticas): la tabla panels nunca llegó
+    // a crearse (columna `rows` reservada en MySQL 8) — se renombra a filas/columnas, ver el aviso
+    // junto al CREATE TABLE de panels más abajo. Aprovechando la subida de versión, tabla nueva
+    // equip_objetivos (objetivo semanal del equipo: blokes/travesías/intros — editable solo por
+    // socios desde Normas, ver progreso_equip_objetivo_equipo()).
+    $version = '40';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23170,12 +23228,18 @@ function progreso_equip_ensure_tables() {
     // guarda cada casilla marcada como "araña faltante" con su ciclo de vida completo (cuándo se
     // detectó, quién, y cuándo se puso si se llega a arreglar) — no se borra nunca, así que
     // "N arañas pendientes" es solo un COUNT(estado='faltante') y el historial sale solo.
+    // v40 (19/12, Ramiro — bug URGENTE en producción): `rows` es palabra reservada en MySQL 8
+    // (ROWS), así que el CREATE TABLE de más abajo fallaba en silencio (dbDelta no lanza
+    // excepción) y la tabla nunca llegó a existir — de ahí el 500 al crear un panel. Se renombra
+    // a `filas` (y `cols` a `columnas`, por coherencia) solo en la columna de la base de datos;
+    // la API sigue hablando de "cols"/"rows" en JSON (ver progreso_equip_panel_fila()) para no
+    // tener que tocar el frontend ya escrito.
     dbDelta("CREATE TABLE " . progreso_equip_table('panels') . " (
         id                 bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
         subzone            tinyint(3)  UNSIGNED NOT NULL,
         numero             tinyint(3)  UNSIGNED NOT NULL,
-        cols               tinyint(3)  UNSIGNED NOT NULL DEFAULT 6,
-        rows               tinyint(3)  UNSIGNED NOT NULL DEFAULT 6,
+        columnas           tinyint(3)  UNSIGNED NOT NULL DEFAULT 6,
+        filas              tinyint(3)  UNSIGNED NOT NULL DEFAULT 6,
         last_revisado_by   varchar(190) NULL,
         last_revisado_at   datetime     NULL,
         created_at         datetime    NOT NULL,
@@ -23433,6 +23497,17 @@ function progreso_equip_ensure_tables() {
         KEY por_tipo (tipo)
     ) {$charset};");
 
+    // v40 (19/12, Ramiro, Estadísticas): objetivo semanal del equipo — una sola fila (id=1), un
+    // número fijo que los socios pueden cambiar desde Normas; no se calcula a partir de las
+    // subzonas de la semana (varía mucho de una zona a otra, ver aviso del propio Ramiro).
+    dbDelta("CREATE TABLE " . progreso_equip_table('equip_objetivos') . " (
+        id             tinyint(1)   NOT NULL DEFAULT 1,
+        blokes_semana  smallint(5)  UNSIGNED NOT NULL DEFAULT 10,
+        trave_semana   smallint(5)  UNSIGNED NOT NULL DEFAULT 1,
+        intro_semana   smallint(5)  UNSIGNED NOT NULL DEFAULT 1,
+        PRIMARY KEY (id)
+    ) {$charset};");
+
     update_option('blokes_equip_tables_version', $version);
     progreso_equip_seed_if_empty();
     progreso_equip_seed_zonas_if_empty();
@@ -23441,6 +23516,7 @@ function progreso_equip_ensure_tables() {
     progreso_equip_seed_grades_campos_if_empty();
     progreso_equip_seed_rules_if_empty();
     progreso_equip_seed_checklist_if_empty();
+    progreso_equip_seed_objetivo_equipo_if_empty();
     progreso_equip_seed_comp_task_types_if_missing();
     progreso_equip_marcar_eventuales_ramiro_1();
     progreso_equip_limpiar_retrasadas_global();
@@ -23702,6 +23778,17 @@ function progreso_equip_seed_checklist_if_empty() {
             ), array('%s', '%s', '%d', '%s'));
         }
     }
+}
+
+// Semilla del objetivo semanal del equipo — valores actuales del checklist ("10 blokes + trave +
+// intro a la semana").
+function progreso_equip_seed_objetivo_equipo_if_empty() {
+    global $wpdb;
+    $table = progreso_equip_table('equip_objetivos');
+    if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
+    $wpdb->insert($table, array(
+        'id' => 1, 'blokes_semana' => 10, 'trave_semana' => 1, 'intro_semana' => 1,
+    ), array('%d', '%d', '%d', '%d'));
 }
 
 // Semilla del catálogo de tareas — mismo orden de trabajo natural que
@@ -25487,6 +25574,186 @@ function progreso_equip_contar_blokes_reales_semana($week_start, $nombres_por_as
     return $out;
 }
 
+// bloke_tipo/bloke_color (BlokeEditor.jsx, ACF del blog 1) → una de las 7 claves de
+// progreso_equip_grades()/blocks.grade_color (INTRO/VERDE/AZUL/AMARILLO/ROJO/NEGRO/BLANCO). INTRO
+// y TRAVE(BLANCO) dependen solo del tipo; el resto (bloke normal) depende del color guardado.
+function progreso_equip_color_key_desde_bloke($tipo, $color_raw) {
+    if ($tipo === 'intro') return 'INTRO';
+    if ($tipo === 'trave') return 'BLANCO';
+    $mapa = array('green' => 'VERDE', 'blue' => 'AZUL', 'yellow' => 'AMARILLO', 'red' => 'ROJO', 'black' => 'NEGRO');
+    return $mapa[(string) $color_raw] ?? null;
+}
+
+// 19/12 (Ramiro, Estadísticas "Equipación por semanas"): GET /equipacion/stats/semanas — por cada
+// semana (lunes-domingo) del rango pedido, por persona: lo HECHO (blokes reales publicados en
+// blog 1, mismo deduplicado que progreso_equip_contar_blokes_reales_semana — excluye los ya
+// enlazados vía bloke_post_id) y lo PLANIFICADO (blocks de su asignación esa semana), ambos
+// desglosados por color (que ya determina el tipo — ver progreso_equip_color_key_desde_bloke).
+// El filtrado por tipo/equipador/color (punto 2 del encargo) lo hace el frontend sobre estos
+// datos ya desglosados — no hace falta ida y vuelta al servidor por cada combinación de filtros.
+function progreso_equip_stats_equipacion_semanal($request) {
+    global $wpdb;
+    $desde_in = sanitize_text_field((string) $request->get_param('desde'));
+    $hasta_in = sanitize_text_field((string) $request->get_param('hasta'));
+    if (!$desde_in || !$hasta_in || !strtotime($desde_in) || !strtotime($hasta_in)) {
+        return new WP_Error('invalid_data', 'Faltan fechas desde/hasta (YYYY-MM-DD).', array('status' => 400));
+    }
+    $lunes = function($fecha) {
+        $d = new DateTime($fecha);
+        $dow = (int) $d->format('N'); // 1=lunes..7=domingo
+        if ($dow > 1) $d->modify('-' . ($dow - 1) . ' days');
+        return $d->format('Y-m-d');
+    };
+    $desde = $lunes($desde_in);
+    $hasta_lunes = $lunes($hasta_in);
+
+    $semanas = array();
+    $cursor = $desde;
+    while (strtotime($cursor) <= strtotime($hasta_lunes)) {
+        $semanas[] = $cursor;
+        $cursor = date('Y-m-d', strtotime($cursor) + 7 * 86400);
+    }
+    $claves_color = array('INTRO', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO');
+    $vacio_colores = array_fill_keys($claves_color, 0);
+    if (!$semanas) {
+        return rest_ensure_response(array('success' => true, 'weeks' => array(), 'objetivoEquipo' => progreso_equip_objetivo_equipo()));
+    }
+    $ultima_semana = end($semanas);
+    $rango_fin = date('Y-m-d', strtotime($ultima_semana) + 6 * 86400);
+
+    $weeks_table = progreso_equip_table('weeks');
+    $assign_table = progreso_equip_table('assignments');
+    $blocks_table = progreso_equip_table('blocks');
+    $workers_table = progreso_equip_table('workers');
+
+    // --- Planificado + objetivo de cada persona: a partir de assignments/blocks (semanas reales,
+    // no de prueba). ---
+    $filas_asig = $wpdb->get_results($wpdb->prepare(
+        "SELECT a.id as assignment_id, a.worker_id, a.blocks_objetivo, w.start_date, wk.name as worker_name
+         FROM {$assign_table} a
+         JOIN {$weeks_table} w ON w.id = a.week_id
+         JOIN {$workers_table} wk ON wk.id = a.worker_id
+         WHERE a.removed_at IS NULL AND w.is_test = 0 AND w.start_date BETWEEN %s AND %s
+         ORDER BY w.start_date ASC, wk.name ASC",
+        $desde, $ultima_semana
+    ), ARRAY_A);
+
+    $planificado_por_semana_assig = array();
+    $objetivo_por_semana_assig = array();
+    $nombre_por_semana_assig = array();
+    $worker_id_por_assig = array();
+    $assig_ids_por_semana = array();
+    $semana_por_assig = array();
+    foreach ($filas_asig as $f) {
+        $ws = $f['start_date'];
+        $aid = intval($f['assignment_id']);
+        $objetivo_por_semana_assig[$ws][$aid] = $f['blocks_objetivo'] !== null ? intval($f['blocks_objetivo']) : null;
+        $nombre_por_semana_assig[$ws][$aid] = $f['worker_name'];
+        $worker_id_por_assig[$aid] = intval($f['worker_id']);
+        $assig_ids_por_semana[$ws][] = $aid;
+        $planificado_por_semana_assig[$ws][$aid] = $vacio_colores;
+        $semana_por_assig[$aid] = $ws;
+    }
+    $todos_assig_ids = array_keys($worker_id_por_assig);
+    if ($todos_assig_ids) {
+        $ph = implode(',', array_fill(0, count($todos_assig_ids), '%d'));
+        $filas_blocks = $wpdb->get_results($wpdb->prepare(
+            "SELECT assignment_id, grade_color, COUNT(*) as n FROM {$blocks_table} WHERE assignment_id IN ($ph) GROUP BY assignment_id, grade_color",
+            ...$todos_assig_ids
+        ), ARRAY_A);
+        foreach ($filas_blocks as $fb) {
+            $aid = intval($fb['assignment_id']);
+            $color = strtoupper((string) $fb['grade_color']);
+            $ws = $semana_por_assig[$aid] ?? null;
+            if ($ws === null || !in_array($color, $claves_color, true)) continue;
+            $planificado_por_semana_assig[$ws][$aid][$color] += intval($fb['n']);
+        }
+    }
+
+    // --- Hecho: blokes reales publicados (blog 1), con el mismo criterio de deduplicado que
+    // progreso_equip_contar_blokes_reales_semana — generalizado a varias semanas de una vez. ---
+    $excluir_post_ids = array_values(array_filter(array_map('intval', $wpdb->get_col(
+        "SELECT bloke_post_id FROM {$blocks_table} WHERE bloke_post_id IS NOT NULL"
+    ))));
+    $normaliza = function($s) {
+        $s = strtolower(remove_accents(trim((string) $s)));
+        $s = preg_replace('/[^a-z0-9\s]/', '', $s);
+        $partes = preg_split('/\s+/', trim($s));
+        return $partes[0] ?? '';
+    };
+    switch_to_blog(1);
+    $post_ids = $wpdb->get_col($wpdb->prepare(
+        "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'blokes' AND post_status IN ('publish', 'draft') AND DATE(post_date) BETWEEN %s AND %s",
+        $desde, $rango_fin
+    ));
+    if ($excluir_post_ids) $post_ids = array_values(array_diff(array_map('intval', $post_ids), $excluir_post_ids));
+    $hecho_por_semana_clave = array();
+    $nombre_mostrado_por_clave = array();
+    foreach ($post_ids as $post_id) {
+        $post_id = intval($post_id);
+        $fecha = get_post_field('post_date', $post_id);
+        if (!$fecha) continue;
+        $ws = $lunes(substr($fecha, 0, 10));
+        $tipo = (string) (get_field('bloke_tipo', $post_id) ?: 'bloke');
+        $color_raw = (string) (get_field('bloke_color', $post_id) ?: '');
+        $color = progreso_equip_color_key_desde_bloke($tipo, $color_raw);
+        if (!$color) continue;
+        $equipador = (string) (get_field('bloke_equipador', $post_id) ?: '');
+        $clave = $normaliza($equipador);
+        if ($clave === '') $clave = '(sin_equipador)';
+        if (!isset($nombre_mostrado_por_clave[$clave])) $nombre_mostrado_por_clave[$clave] = $equipador !== '' ? $equipador : 'Sin equipador';
+        if (!isset($hecho_por_semana_clave[$ws][$clave])) $hecho_por_semana_clave[$ws][$clave] = $vacio_colores;
+        $hecho_por_semana_clave[$ws][$clave][$color]++;
+    }
+    restore_current_blog();
+
+    // --- Ensambla la salida: una fila por persona asignada esa semana, más (si publicó sin
+    // asignación esa semana, p. ej. eventual) una fila aparte solo con lo hecho. ---
+    $semanas_out = array();
+    foreach ($semanas as $ws) {
+        $personas = array();
+        $claves_usadas = array();
+        foreach (($assig_ids_por_semana[$ws] ?? array()) as $aid) {
+            $nombre = $nombre_por_semana_assig[$ws][$aid];
+            $clave = $normaliza($nombre);
+            if ($clave === '') $clave = '(sin_equipador)';
+            $claves_usadas[$clave] = true;
+            $personas[] = array(
+                'workerId' => $worker_id_por_assig[$aid],
+                'workerName' => $nombre,
+                'objetivo' => $objetivo_por_semana_assig[$ws][$aid],
+                'hecho' => $hecho_por_semana_clave[$ws][$clave] ?? $vacio_colores,
+                'planificado' => $planificado_por_semana_assig[$ws][$aid] ?? $vacio_colores,
+            );
+        }
+        foreach (($hecho_por_semana_clave[$ws] ?? array()) as $clave => $colores) {
+            if (isset($claves_usadas[$clave])) continue;
+            $personas[] = array(
+                'workerId' => null,
+                'workerName' => $nombre_mostrado_por_clave[$clave] ?? $clave,
+                'objetivo' => null,
+                'hecho' => $colores,
+                'planificado' => $vacio_colores,
+            );
+        }
+        $total_hecho = $vacio_colores;
+        $total_planificado = $vacio_colores;
+        foreach ($personas as $p) {
+            foreach ($claves_color as $ck) {
+                $total_hecho[$ck] += $p['hecho'][$ck];
+                $total_planificado[$ck] += $p['planificado'][$ck];
+            }
+        }
+        $semanas_out[] = array(
+            'weekStart' => $ws,
+            'porPersona' => $personas,
+            'totalEquipo' => array('hecho' => $total_hecho, 'planificado' => $total_planificado),
+        );
+    }
+
+    return rest_ensure_response(array('success' => true, 'weeks' => $semanas_out, 'objetivoEquipo' => progreso_equip_objetivo_equipo()));
+}
+
 // 15/12 (Ramiro — "Organización tarda 10-15s en cargar"): lógica de progreso_equip_get_week_detail()
 // separada de su endpoint para poder construir el detalle de la semana ACTUAL embebido en el
 // listado (GET /equipacion/weeks, ver progreso_equip_get_weeks() más abajo) y ahorrarle al
@@ -26646,7 +26913,7 @@ function progreso_equip_panel_a_array($panel, $faltantes_por_panel) {
     $id = intval($panel['id']);
     return array(
         'id' => $id, 'subzone' => intval($panel['subzone']), 'numero' => intval($panel['numero']),
-        'cols' => intval($panel['cols']), 'rows' => intval($panel['rows']),
+        'cols' => intval($panel['columnas']), 'rows' => intval($panel['filas']),
         'lastRevisadoBy' => $panel['last_revisado_by'], 'lastRevisadoAt' => $panel['last_revisado_at'],
         'faltantes' => $faltantes_por_panel[$id] ?? array(),
     );
@@ -26696,7 +26963,7 @@ function progreso_equip_create_panel($request) {
     ));
     if ($existe) return new WP_Error('duplicate', 'Ese panel ya existe.', array('status' => 409));
     $insertado = $wpdb->insert(progreso_equip_table('panels'), array(
-        'subzone' => $subzone, 'numero' => $numero, 'cols' => $cols, 'rows' => $rows,
+        'subzone' => $subzone, 'numero' => $numero, 'columnas' => $cols, 'filas' => $rows,
         'created_at' => current_time('mysql'),
     ), array('%d', '%d', '%d', '%d', '%s'));
     if ($insertado === false) {
@@ -26714,8 +26981,8 @@ function progreso_equip_update_panel($request) {
     $cols = $request->get_param('cols');
     $rows = $request->get_param('rows');
     $upd = array(); $fmt = array();
-    if ($cols !== null && $cols !== '') { $upd['cols'] = max(1, min(26, intval($cols))); $fmt[] = '%d'; }
-    if ($rows !== null && $rows !== '') { $upd['rows'] = max(1, min(60, intval($rows))); $fmt[] = '%d'; }
+    if ($cols !== null && $cols !== '') { $upd['columnas'] = max(1, min(26, intval($cols))); $fmt[] = '%d'; }
+    if ($rows !== null && $rows !== '') { $upd['filas'] = max(1, min(60, intval($rows))); $fmt[] = '%d'; }
     if (!$upd) return rest_ensure_response(array('success' => true));
     $resultado = $wpdb->update(progreso_equip_table('panels'), $upd, array('id' => $id), $fmt, array('%d'));
     if ($resultado === false) {
@@ -26731,8 +26998,12 @@ function progreso_equip_update_panel($request) {
 function progreso_equip_delete_panel($request) {
     global $wpdb;
     $id = intval($request['id']);
-    $wpdb->delete(progreso_equip_table('panel_spiders'), array('panel_id' => $id), array('%d'));
-    $wpdb->delete(progreso_equip_table('panels'), array('id' => $id), array('%d'));
+    if ($wpdb->delete(progreso_equip_table('panel_spiders'), array('panel_id' => $id), array('%d')) === false) {
+        return new WP_Error('db_error', 'No se ha podido borrar el historial de arañas: ' . $wpdb->last_error, array('status' => 500));
+    }
+    if ($wpdb->delete(progreso_equip_table('panels'), array('id' => $id), array('%d')) === false) {
+        return new WP_Error('db_error', 'No se ha podido borrar el panel: ' . $wpdb->last_error, array('status' => 500));
+    }
     return rest_ensure_response(array('success' => true));
 }
 
@@ -26754,19 +27025,29 @@ function progreso_equip_reordenar_panels_subzona($request) {
     $existentes = array_map('intval', $wpdb->get_col($wpdb->prepare("SELECT id FROM {$table} WHERE subzone = %d", $subzone)));
     $tocados = array_values(array_filter(array_map(function($p) { return intval($p['id'] ?? 0); }, $in)));
 
+    // 19/12 (Ramiro, bug "responde correcto sin guardar nada"): cada $wpdb->insert/update/delete
+    // de aquí abajo se comprueba — false es un fallo real de la query (p. ej. tabla inexistente o
+    // columna que ya no existe); 0 filas afectadas es resultado normal (nada que borrar/cambiar) y
+    // no debe tratarse como error.
     // Paso 0: borrar primero los que se quitan de la lista — si no, un panel nuevo (o uno que
     // sube de puesto) puede chocar con la UNIQUE KEY (subzone, numero) de uno que todavía no se
     // ha borrado (probado mentalmente con el caso "quitar el 1, insertar uno nuevo delante").
     $sobran = array_diff($existentes, $tocados);
     foreach ($sobran as $id) {
-        $wpdb->delete(progreso_equip_table('panel_spiders'), array('panel_id' => $id), array('%d'));
-        $wpdb->delete($table, array('id' => $id), array('%d'));
+        if ($wpdb->delete(progreso_equip_table('panel_spiders'), array('panel_id' => $id), array('%d')) === false) {
+            return new WP_Error('db_error', 'No se ha podido borrar el historial de arañas del panel ' . $id . ': ' . $wpdb->last_error, array('status' => 500));
+        }
+        if ($wpdb->delete($table, array('id' => $id), array('%d')) === false) {
+            return new WP_Error('db_error', 'No se ha podido borrar el panel ' . $id . ': ' . $wpdb->last_error, array('status' => 500));
+        }
     }
     // Paso 1: provisional (negativo) para los que ya existían, así no chocan entre sí al pasar
     // la segunda pasada — un INSERT nuevo no necesita esto porque su id todavía no tiene numero.
     foreach ($in as $i => $p) {
         $id = intval($p['id'] ?? 0);
-        if ($id > 0) $wpdb->update($table, array('numero' => -($i + 1)), array('id' => $id, 'subzone' => $subzone), array('%d'), array('%d', '%d'));
+        if ($id > 0 && $wpdb->update($table, array('numero' => -($i + 1)), array('id' => $id, 'subzone' => $subzone), array('%d'), array('%d', '%d')) === false) {
+            return new WP_Error('db_error', 'No se ha podido reordenar el panel ' . $id . ': ' . $wpdb->last_error, array('status' => 500));
+        }
     }
     foreach ($in as $i => $p) {
         $numero = $i + 1;
@@ -26774,12 +27055,17 @@ function progreso_equip_reordenar_panels_subzona($request) {
         $rows = max(1, min(60, intval($p['rows'] ?? 6)));
         $id = intval($p['id'] ?? 0);
         if ($id > 0) {
-            $wpdb->update($table, array('numero' => $numero, 'cols' => $cols, 'rows' => $rows),
-                array('id' => $id, 'subzone' => $subzone), array('%d', '%d', '%d'), array('%d', '%d'));
+            if ($wpdb->update($table, array('numero' => $numero, 'columnas' => $cols, 'filas' => $rows),
+                array('id' => $id, 'subzone' => $subzone), array('%d', '%d', '%d'), array('%d', '%d')) === false) {
+                return new WP_Error('db_error', 'No se ha podido guardar el panel ' . $id . ': ' . $wpdb->last_error, array('status' => 500));
+            }
         } else {
-            $wpdb->insert($table, array(
-                'subzone' => $subzone, 'numero' => $numero, 'cols' => $cols, 'rows' => $rows, 'created_at' => current_time('mysql'),
+            $insertado = $wpdb->insert($table, array(
+                'subzone' => $subzone, 'numero' => $numero, 'columnas' => $cols, 'filas' => $rows, 'created_at' => current_time('mysql'),
             ), array('%d', '%d', '%d', '%d', '%s'));
+            if ($insertado === false) {
+                return new WP_Error('db_error', 'No se ha podido crear el panel ' . $numero . ': ' . $wpdb->last_error, array('status' => 500));
+            }
         }
     }
     return rest_ensure_response(array('success' => true, 'data' => progreso_equip_get_panels_subzona($subzone)));
@@ -26791,7 +27077,7 @@ function progreso_equip_get_panels_subzona($subzone) {
         "SELECT * FROM " . progreso_equip_table('panels') . " WHERE subzone = %d ORDER BY numero ASC", $subzone
     ), ARRAY_A);
     return array_map(function($r) {
-        return array('id' => intval($r['id']), 'subzone' => intval($r['subzone']), 'numero' => intval($r['numero']), 'cols' => intval($r['cols']), 'rows' => intval($r['rows']));
+        return array('id' => intval($r['id']), 'subzone' => intval($r['subzone']), 'numero' => intval($r['numero']), 'cols' => intval($r['columnas']), 'rows' => intval($r['filas']));
     }, $rows);
 }
 
@@ -26826,20 +27112,27 @@ function progreso_equip_guardar_panel($request) {
 
     foreach ($nuevas as $coord => $_) {
         if (isset($abiertas_por_coord[$coord])) continue;
-        $wpdb->insert(progreso_equip_table('panel_spiders'), array(
+        $insertado = $wpdb->insert(progreso_equip_table('panel_spiders'), array(
             'panel_id' => $panel_id, 'coord' => $coord, 'estado' => 'faltante',
             'detected_by' => $actor, 'detected_at' => $ahora,
         ), array('%d', '%s', '%s', '%s', '%s'));
+        if ($insertado === false) {
+            return new WP_Error('db_error', 'No se ha podido guardar la araña faltante ' . $coord . ': ' . $wpdb->last_error, array('status' => 500));
+        }
     }
     foreach ($abiertas_por_coord as $coord => $spider_id) {
         if (isset($nuevas[$coord])) continue;
-        $wpdb->update(progreso_equip_table('panel_spiders'), array(
+        if ($wpdb->update(progreso_equip_table('panel_spiders'), array(
             'estado' => 'puesta', 'fixed_by' => $actor, 'fixed_at' => $ahora,
-        ), array('id' => $spider_id), array('%s', '%s', '%s'), array('%d'));
+        ), array('id' => $spider_id), array('%s', '%s', '%s'), array('%d')) === false) {
+            return new WP_Error('db_error', 'No se ha podido marcar como puesta ' . $coord . ': ' . $wpdb->last_error, array('status' => 500));
+        }
     }
-    $wpdb->update(progreso_equip_table('panels'), array(
+    if ($wpdb->update(progreso_equip_table('panels'), array(
         'last_revisado_by' => $actor, 'last_revisado_at' => $ahora,
-    ), array('id' => $panel_id), array('%s', '%s'), array('%d'));
+    ), array('id' => $panel_id), array('%s', '%s'), array('%d')) === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar el panel: ' . $wpdb->last_error, array('status' => 500));
+    }
 
     return rest_ensure_response(array('success' => true));
 }

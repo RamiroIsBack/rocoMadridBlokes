@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect } from 'react'
 import { Link } from 'react-router-dom'
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import { useWordPressPosts, getAdminHeaders } from '../hooks/useWordPressPosts'
+import { fetchWithNonceRetry } from '../utils/wpNonce'
 import AdminLogin from '../admin/AdminLogin'
 import EventCard from '../components/EventCard'
 import './StatsPage.css'
@@ -8,6 +10,277 @@ import './StatsPage.css'
 // Session storage key for simple password auth
 const SESSION_KEY = 'blokes_auth'
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
+const CLUB_URL = import.meta.env.VITE_CLUB_WORDPRESS_URL || 'https://rocomadrid.com/club'
+
+// 19/12 ("Equipación por semanas"): las 7 claves de progreso_equip_grades()/blocks.grade_color —
+// INTRO y BLANCO(trave) dependen solo del tipo, el resto es un bloke normal (ver
+// progreso_equip_color_key_desde_bloke() en el backend, misma correspondencia aquí).
+const EQS_COLOR_KEYS = ['INTRO', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO']
+const EQS_COLOR_LABEL = { INTRO: 'Intro', VERDE: 'Verde', AZUL: 'Azul', AMARILLO: 'Amarillo', ROJO: 'Rojo', NEGRO: 'Negro', BLANCO: 'Blanco' }
+const EQS_COLOR_HEX = { INTRO: '#8b5cf6', VERDE: '#10b981', AZUL: '#3b82f6', AMARILLO: '#eab308', ROJO: '#ef4444', NEGRO: '#6b7280', BLANCO: '#e5e7eb' }
+const EQS_COLOR_TIPO = { INTRO: 'intro', BLANCO: 'trave', VERDE: 'bloke', AZUL: 'bloke', AMARILLO: 'bloke', ROJO: 'bloke', NEGRO: 'bloke' }
+const EQS_TIPOS = ['bloke', 'intro', 'trave']
+const EQS_TIPO_LABEL = { bloke: 'Bloke', intro: 'Intro', trave: 'Trave' }
+const EQS_RANGOS = [4, 8, 12, 26, 52]
+
+function eqsAuthHeaders() {
+  const nonce = window.blokesSiteData?.clubNonce || window.blokesSiteData?.nonce || ''
+  return nonce ? { 'X-WP-Nonce': nonce } : {}
+}
+async function eqsApi(path) {
+  const res = await fetchWithNonceRetry(() => fetch(`${CLUB_URL}/wp-json/progreso/v1${path}`, {
+    credentials: 'include', headers: eqsAuthHeaders(),
+  }))
+  const json = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(json?.message || `Error ${res.status}`)
+  return json
+}
+// Lunes (ISO) de la semana que contiene `d`.
+function eqsLunesDe(d) {
+  const date = new Date(d)
+  const dow = date.getDay() || 7 // 1=lunes..7=domingo
+  if (dow > 1) date.setDate(date.getDate() - (dow - 1))
+  return date.toISOString().slice(0, 10)
+}
+function eqsSumarDias(fecha, dias) {
+  const d = new Date(fecha + 'T00:00:00')
+  d.setDate(d.getDate() + dias)
+  return d.toISOString().slice(0, 10)
+}
+function eqsEtiquetaSemana(weekStart) {
+  const d = new Date(weekStart + 'T00:00:00')
+  return d.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' })
+}
+
+// "Equipación por semanas" (Tareas y setter → Estadísticas, 19/12): blokes publicados (hecho) vs
+// planificado, por semana/persona/color, con filtros de tipo/equipador/color — ver el encargo
+// completo de Ramiro del 19/12. Autocontenido: pide sus propios datos a
+// GET /equipacion/stats/semanas, no depende de `cards` (que son solo blog 1 vía REST pública).
+function EquipacionPorSemanasSection() {
+  const [abierto, setAbierto] = useState(false)
+  const [rango, setRango] = useState(12)
+  const [data, setData] = useState(null)
+  const [cargando, setCargando] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [tiposSel, setTiposSel] = useState([])
+  const [equipadoresSel, setEquipadoresSel] = useState([])
+  const [coloresSel, setColoresSel] = useState([])
+  const [desglose, setDesglose] = useState(null) // `${weekStart}|${workerKey}` o null
+
+  useEffect(() => {
+    if (!abierto) return
+    let cancelado = false
+    setCargando(true); setErrorMsg('')
+    const hasta = eqsLunesDe(new Date())
+    const desde = eqsSumarDias(hasta, -(rango - 1) * 7)
+    eqsApi(`/equipacion/stats/semanas?desde=${desde}&hasta=${hasta}`)
+      .then(json => { if (!cancelado) setData(json.data || json) })
+      .catch(e => { if (!cancelado) setErrorMsg(e.message || 'No se han podido cargar los datos.') })
+      .finally(() => { if (!cancelado) setCargando(false) })
+    return () => { cancelado = true }
+  }, [abierto, rango])
+
+  const toggleEn = (setFn, valor) => setFn(cur => cur.includes(valor) ? cur.filter(v => v !== valor) : [...cur, valor])
+
+  const semanas = data?.weeks || []
+  const objetivoEquipo = data?.objetivoEquipo || { blokesSemana: 10, traveSemana: 1, introSemana: 1 }
+
+  const todosEquipadores = useMemo(() => {
+    const vistos = new Map()
+    semanas.forEach(w => w.porPersona.forEach(p => {
+      const key = String(p.workerId ?? p.workerName)
+      if (!vistos.has(key)) vistos.set(key, p.workerName)
+    }))
+    return Array.from(vistos.entries()).map(([key, nombre]) => ({ key, nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre))
+  }, [semanas])
+
+  const coloresPermitidos = useMemo(() => EQS_COLOR_KEYS.filter(ck =>
+    (tiposSel.length === 0 || tiposSel.includes(EQS_COLOR_TIPO[ck])) &&
+    (coloresSel.length === 0 || coloresSel.includes(ck))
+  ), [tiposSel, coloresSel])
+
+  const personaIncluida = (p) => equipadoresSel.length === 0 || equipadoresSel.includes(String(p.workerId ?? p.workerName))
+  const sumaCampo = (obj, campo) => coloresPermitidos.reduce((acc, ck) => acc + (obj[campo]?.[ck] || 0), 0)
+
+  // Punto 1: gráfico semanal apilado de blokes publicados por tipo.
+  const chartData = useMemo(() => semanas.map(w => {
+    const personas = w.porPersona.filter(personaIncluida)
+    const porTipo = { bloke: 0, intro: 0, trave: 0 }
+    personas.forEach(p => coloresPermitidos.forEach(ck => { porTipo[EQS_COLOR_TIPO[ck]] += p.hecho?.[ck] || 0 }))
+    return { weekStart: w.weekStart, semana: eqsEtiquetaSemana(w.weekStart), ...porTipo }
+  }), [semanas, coloresPermitidos, equipadoresSel])
+
+  // Punto 3: objetivos cumplidos por persona y semana.
+  const filasPersonas = useMemo(() => {
+    const porPersona = new Map() // key -> { nombre, porSemana: {weekStart: {hecho, objetivo, hechoPorColor, planificadoPorColor}} }
+    semanas.forEach(w => w.porPersona.filter(personaIncluida).forEach(p => {
+      const key = String(p.workerId ?? p.workerName)
+      if (!porPersona.has(key)) porPersona.set(key, { key, nombre: p.workerName, porSemana: {} })
+      porPersona.get(key).porSemana[w.weekStart] = {
+        hecho: sumaCampo(p, 'hecho'), objetivo: p.objetivo,
+        hechoPorColor: p.hecho, planificadoPorColor: p.planificado,
+      }
+    }))
+    return Array.from(porPersona.values()).sort((a, b) => a.nombre.localeCompare(b.nombre))
+  }, [semanas, coloresPermitidos, equipadoresSel])
+
+  const totalesEquipoPorSemana = useMemo(() => semanas.map(w => {
+    const personas = w.porPersona.filter(personaIncluida)
+    const hecho = { bloke: 0, intro: 0, trave: 0 }
+    personas.forEach(p => coloresPermitidos.forEach(ck => { hecho[EQS_COLOR_TIPO[ck]] += p.hecho?.[ck] || 0 }))
+    return { weekStart: w.weekStart, hecho }
+  }), [semanas, coloresPermitidos, equipadoresSel])
+
+  // Punto 4: tabla por color — hecho vs planificado, sumado en todo el rango visible.
+  const filasPorColor = useMemo(() => EQS_COLOR_KEYS.filter(ck => coloresPermitidos.includes(ck)).map(ck => {
+    let hecho = 0, planificado = 0
+    semanas.forEach(w => w.porPersona.filter(personaIncluida).forEach(p => {
+      hecho += p.hecho?.[ck] || 0
+      planificado += p.planificado?.[ck] || 0
+    }))
+    return { color: ck, label: EQS_COLOR_LABEL[ck], hecho, planificado }
+  }), [semanas, coloresPermitidos, equipadoresSel])
+
+  const colorCelda = (hecho, objetivo) => {
+    if (objetivo === null || objetivo === undefined) return 'eqs__celda--sin-objetivo'
+    if (objetivo === 0) return hecho > 0 ? 'eqs__celda--ok' : 'eqs__celda--sin-objetivo'
+    const ratio = hecho / objetivo
+    if (ratio >= 1) return 'eqs__celda--ok'
+    if (ratio >= 0.5) return 'eqs__celda--medio'
+    return 'eqs__celda--bajo'
+  }
+
+  return (
+    <div className="stats-monthly stats-semanas">
+      <div className="stats-monthly__header">
+        <h2>Equipación por semanas</h2>
+        <button className="stats-filters__toggle" onClick={() => setAbierto(v => !v)}>
+          {abierto ? 'Cerrar ▲' : 'Ver equipación por semanas ▼'}
+        </button>
+      </div>
+      {abierto && (
+        <>
+          <div className="eqs__filtros">
+            <label className="eqs__rango">
+              Últimas
+              <select value={rango} onChange={e => setRango(Number(e.target.value))}>
+                {EQS_RANGOS.map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+              semanas
+            </label>
+            <div className="eqs__chips">
+              <span className="eqs__chips-label">Tipo:</span>
+              {EQS_TIPOS.map(t => (
+                <button key={t} type="button" className={`eqs__chip ${tiposSel.includes(t) ? 'eqs__chip--on' : ''}`} onClick={() => toggleEn(setTiposSel, t)}>{EQS_TIPO_LABEL[t]}</button>
+              ))}
+            </div>
+            <div className="eqs__chips">
+              <span className="eqs__chips-label">Color:</span>
+              {EQS_COLOR_KEYS.map(ck => (
+                <button key={ck} type="button" className={`eqs__chip ${coloresSel.includes(ck) ? 'eqs__chip--on' : ''}`} onClick={() => toggleEn(setColoresSel, ck)} style={coloresSel.includes(ck) ? { background: EQS_COLOR_HEX[ck], color: '#111', borderColor: EQS_COLOR_HEX[ck] } : {}}>{EQS_COLOR_LABEL[ck]}</button>
+              ))}
+            </div>
+            {todosEquipadores.length > 0 && (
+              <div className="eqs__chips">
+                <span className="eqs__chips-label">Equipador:</span>
+                {todosEquipadores.map(e => (
+                  <button key={e.key} type="button" className={`eqs__chip ${equipadoresSel.includes(e.key) ? 'eqs__chip--on' : ''}`} onClick={() => toggleEn(setEquipadoresSel, e.key)}>{e.nombre}</button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {cargando && <p className="stats-page__subtitle">Cargando...</p>}
+          {errorMsg && <p className="stats-page__error">{errorMsg}</p>}
+
+          {!cargando && !errorMsg && (
+            <>
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
+                  <XAxis dataKey="semana" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={32} />
+                  <Tooltip />
+                  <Legend />
+                  <Bar dataKey="bloke" name="Bloke" stackId="a" fill={EQS_COLOR_HEX.VERDE} />
+                  <Bar dataKey="intro" name="Intro" stackId="a" fill={EQS_COLOR_HEX.INTRO} />
+                  <Bar dataKey="trave" name="Trave" stackId="a" fill="#94a3b8" />
+                </BarChart>
+              </ResponsiveContainer>
+
+              <h3 className="eqs__subtitulo">Objetivos cumplidos por persona y semana</h3>
+              <div className="stats-monthly__scroll">
+                <table className="stats-monthly__table eqs__tabla-personas">
+                  <thead>
+                    <tr>
+                      <th>Persona</th>
+                      {semanas.map(w => <th key={w.weekStart}>{eqsEtiquetaSemana(w.weekStart)}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filasPersonas.map(fp => (
+                      <tr key={fp.key}>
+                        <td>{fp.nombre}</td>
+                        {semanas.map(w => {
+                          const c = fp.porSemana[w.weekStart]
+                          const dKey = `${w.weekStart}|${fp.key}`
+                          if (!c) return <td key={w.weekStart}>—</td>
+                          return (
+                            <td key={w.weekStart} className={colorCelda(c.hecho, c.objetivo)}>
+                              <button type="button" className="eqs__celda-btn" onClick={() => setDesglose(cur => cur === dKey ? null : dKey)}>
+                                {c.hecho}/{c.objetivo ?? '–'}
+                              </button>
+                              {desglose === dKey && (
+                                <div className="eqs__desglose">
+                                  {EQS_COLOR_KEYS.filter(ck => coloresPermitidos.includes(ck)).map(ck => (
+                                    <div key={ck} className="eqs__desglose-fila">
+                                      <span style={{ color: EQS_COLOR_HEX[ck] }}>●</span> {EQS_COLOR_LABEL[ck]}: {c.hechoPorColor?.[ck] || 0} hecho / {c.planificadoPorColor?.[ck] || 0} planificado
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          )
+                        })}
+                      </tr>
+                    ))}
+                    <tr className="eqs__fila-equipo">
+                      <td>Equipo (vs objetivo semanal)</td>
+                      {totalesEquipoPorSemana.map(t => (
+                        <td key={t.weekStart} title={`Objetivo: ${objetivoEquipo.blokesSemana} bloke + ${objetivoEquipo.traveSemana} trave + ${objetivoEquipo.introSemana} intro`}>
+                          {t.hecho.bloke}/{objetivoEquipo.blokesSemana}b · {t.hecho.trave}/{objetivoEquipo.traveSemana}t · {t.hecho.intro}/{objetivoEquipo.introSemana}i
+                        </td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h3 className="eqs__subtitulo">Por color (hecho vs planificado, rango seleccionado)</h3>
+              <div className="stats-monthly__scroll">
+                <table className="stats-monthly__table">
+                  <thead>
+                    <tr><th>Color</th><th>Hecho</th><th>Planificado</th><th>Diferencia</th></tr>
+                  </thead>
+                  <tbody>
+                    {filasPorColor.map(f => (
+                      <tr key={f.color}>
+                        <td><span style={{ color: EQS_COLOR_HEX[f.color] }}>●</span> {f.label}</td>
+                        <td>{f.hecho}</td>
+                        <td>{f.planificado}</td>
+                        <td>{f.hecho - f.planificado}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 
 // 6/12 (Ramiro): editar/retirar/la lista de blokes entera se movieron a Crear/Editar Bloke —
 // esta página vuelve a ser SOLO estadísticas (Hall of Fame, gráficos, rankings). `cards` sigue
@@ -428,6 +701,8 @@ export default function StatsPage() {
             </div>
           )}
         </div>
+
+        <EquipacionPorSemanasSection />
 
       </div>
 

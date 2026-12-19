@@ -1373,3 +1373,6 @@
 
 .org__rule-edit-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; }
 .org__rule-edit-input { flex: 1; min-width: 160px; padding: 6px 8px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); font-size: 0.85rem; }
+
+.org__objetivo-equipo-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 10px 0; }
+.org__objetivo-equipo-row label { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }

@@ -1056,3 +1056,118 @@
     color: var(--color-text-secondary);
     white-space: nowrap;
 }
+
+/* ============================================
+   EQUIPACIÓN POR SEMANAS (19/12)
+   ============================================ */
+.eqs__filtros {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 12px 0 16px;
+}
+
+.eqs__rango {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85rem;
+    color: var(--color-text-secondary);
+}
+
+.eqs__rango select {
+    padding: 4px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+}
+
+.eqs__chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.eqs__chips-label {
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+    margin-right: 2px;
+}
+
+.eqs__chip {
+    padding: 4px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: var(--color-bg);
+    color: var(--color-text-primary);
+    font-size: 0.78rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.eqs__chip--on {
+    background: #1f2937;
+    border-color: #1f2937;
+    color: #f5c842;
+}
+
+.eqs__subtitulo {
+    margin: 20px 0 10px;
+    font-size: 0.95rem;
+    color: var(--color-text-primary);
+}
+
+.eqs__tabla-personas th,
+.eqs__tabla-personas td {
+    position: relative;
+}
+
+.eqs__celda-btn {
+    background: none;
+    border: none;
+    padding: 2px 4px;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    color: inherit;
+}
+
+.eqs__celda--ok { background: rgba(16, 185, 129, 0.18); }
+.eqs__celda--medio { background: rgba(234, 179, 8, 0.2); }
+.eqs__celda--bajo { background: rgba(239, 68, 68, 0.2); }
+.eqs__celda--sin-objetivo { background: rgba(148, 163, 184, 0.12); color: var(--color-text-secondary); }
+
+.eqs__fila-equipo td {
+    font-weight: 700;
+    border-top: 2px solid var(--color-border);
+    white-space: nowrap;
+}
+
+.eqs__desglose {
+    position: absolute;
+    z-index: 5;
+    top: 100%;
+    left: 0;
+    min-width: 220px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+    padding: 8px 10px;
+    text-align: left;
+    white-space: normal;
+}
+
+.eqs__desglose-fila {
+    font-size: 0.78rem;
+    color: var(--color-text-primary);
+    padding: 2px 0;
+}
+
+@media (max-width: 600px) {
+    .stats-semanas .recharts-responsive-container {
+        max-width: 100%;
+    }
+}

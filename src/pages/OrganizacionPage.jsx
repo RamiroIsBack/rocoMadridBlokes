@@ -3862,6 +3862,7 @@ function NormasView({ config, canManage, onConfigChanged }) {
     <div>
       <PropuestasPanel isSocio={canManage} kinds={PROPUESTAS_KINDS_NORMAS} />
       <SubzonasSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
+      <ObjetivoEquipoSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
       <ChecklistSection tipo="mensual" titulo="Mensualmente" items={config.checklistMensual || []} canManage={canManage} onConfigChanged={onConfigChanged} />
       <ChecklistSection tipo="semanal" titulo="Semanalmente" items={config.checklistSemanal || []} canManage={canManage} onConfigChanged={onConfigChanged} />
       <GradesSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
@@ -3958,6 +3959,47 @@ function SubzonasSection({ config, canManage, onConfigChanged }) {
         <div className="org__add-actions">
           <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar subzonas'}</button>
         </div>
+      )}
+    </section>
+  )
+}
+
+// Objetivo semanal del equipo (19/12, Ramiro): tres números fijos, editables solo por un socio —
+// no se calculan a partir de las subzonas de la semana (varía mucho de una zona a otra). Lo usa
+// Estadísticas para comparar el total del equipo cada semana contra estos tres números.
+function ObjetivoEquipoSection({ config, canManage, onConfigChanged }) {
+  const inicial = config.objetivoEquipo || { blokesSemana: 10, traveSemana: 1, introSemana: 1 }
+  const [valores, setValores] = useState(inicial)
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const showToast = useToast()
+  useEffect(() => { setValores(config.objetivoEquipo || { blokesSemana: 10, traveSemana: 1, introSemana: 1 }); setDirty(false) }, [config.objetivoEquipo])
+
+  const actualizar = (campo, valor) => { setValores(cur => ({ ...cur, [campo]: valor })); setDirty(true) }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      await api('PUT', '/equipacion/normas/objetivo', valores)
+      onConfigChanged(); setDirty(false)
+    } catch (e) { showToast(e.message || 'No se ha podido guardar el objetivo.') } finally { setSaving(false) }
+  }
+
+  return (
+    <section className="org__section">
+      <h3 className="org__section-title">Objetivo semanal del equipo</h3>
+      {canManage ? (
+        <>
+          <div className="org__objetivo-equipo-row">
+            <label>Blokes/semana <input type="number" min="0" max="99" value={valores.blokesSemana} onChange={e => actualizar('blokesSemana', Number(e.target.value))} className="org__subzona-num" /></label>
+            <label>Travesías/semana <input type="number" min="0" max="99" value={valores.traveSemana} onChange={e => actualizar('traveSemana', Number(e.target.value))} className="org__subzona-num" /></label>
+            <label>Intros/semana <input type="number" min="0" max="99" value={valores.introSemana} onChange={e => actualizar('introSemana', Number(e.target.value))} className="org__subzona-num" /></label>
+          </div>
+          <div className="org__add-actions">
+            <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar objetivo'}</button>
+          </div>
+        </>
+      ) : (
+        <p className="org__task-params">{valores.blokesSemana} blokes + {valores.traveSemana} travesía(s) + {valores.introSemana} intro(s) a la semana.</p>
       )}
     </section>
   )
