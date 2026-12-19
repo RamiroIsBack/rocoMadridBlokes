@@ -1345,3 +1345,19 @@
 .org__panel-cell:disabled { cursor: default; opacity: 0.6; }
 .org__panel-cell--roja { background: color-mix(in srgb, var(--state-warn) 55%, transparent); border-color: var(--state-warn); }
 .org__panel-acciones { display: flex; align-items: center; gap: 10px; }
+
+/* 19/12 ("Normas editable"): tabla de subzonas de trabajo (P1-P8) bajo el mapa, y filas
+   editables de normas/checklist (añadir, editar, borrar, reordenar), reusando el mismo patrón
+   visual que .org__zona-fila de "⚙️ Configurar zonas". */
+.org__zonas-mapa-num--ancho { width: 34px; font-size: 0.72rem; }
+.org__subzonas-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.org__subzona-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-sm);
+}
+.org__subzona-nombre { width: 60px; padding: 6px 8px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); font-size: 0.85rem; }
+.org__subzona-zona { flex: 1; min-width: 120px; padding: 6px 8px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); font-size: 0.85rem; }
+.org__subzona-num { width: 56px; padding: 4px 6px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); font-size: 0.85rem; }
+
+.org__rule-edit-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; }
+.org__rule-edit-input { flex: 1; min-width: 160px; padding: 6px 8px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); font-size: 0.85rem; }

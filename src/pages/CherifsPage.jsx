@@ -627,18 +627,18 @@ const PROPUESTA_KIND_LABEL_CHF = {
   tipo_tarea_editar: 'editar un tipo de tarea', tipo_tarea_nuevo: 'un tipo de tarea nuevo',
   horas_equipador: 'las horas de un equipador', horas_semana: 'las horas de esta semana',
   tiempo_bloque: 'el tiempo por bloque de un equipador',
+  norma_editar: 'editar una norma', norma_nueva: 'una norma nueva',
 }
-function AvisoPropuestasEquipacion() {
-  const [propuestas, setPropuestas] = useState(null)
-  useEffect(() => {
-    fetchPropuestasEquipacion().then(r => setPropuestas(r.data || [])).catch(() => setPropuestas([]))
-  }, [])
-  const pendientes = (propuestas || []).filter(p => p.status === 'pendiente')
+// 19/12 ("Normas editable"): Tareas y Normas son pestañas separadas ahora — una propuesta de
+// catálogo/horas enlaza a ?vista=tareas, una de norma a ?vista=normas. Como el aviso puede traer
+// pendientes de los dos tipos a la vez, se listan en dos bloques con su propio enlace cada uno.
+const PROPUESTAS_KINDS_NORMAS_CHF = ['norma_editar', 'norma_nueva']
+function BloquePropuestas({ titulo, pendientes, vista }) {
   if (pendientes.length === 0) return null
   return (
-    <section className="dash-card chf-card chf-aviso-propuestas">
+    <div className="chf-aviso-propuestas-bloque">
       <p className="chf-aviso chf-aviso--mal">
-        ⚠ {pendientes.length} propuesta{pendientes.length === 1 ? '' : 's'} de cambio pendiente{pendientes.length === 1 ? '' : 's'} en equipación
+        ⚠ {pendientes.length} propuesta{pendientes.length === 1 ? '' : 's'} de cambio pendiente{pendientes.length === 1 ? '' : 's'} — {titulo}
       </p>
       <ul className="chf-lista">
         {pendientes.slice(0, 5).map(p => (
@@ -648,7 +648,23 @@ function AvisoPropuestasEquipacion() {
         ))}
       </ul>
       {pendientes.length > 5 && <p className="chf-nota">y {pendientes.length - 5} más…</p>}
-      <Link className="dash-link" to="/tareas/organizacion?vista=normas&propuestas=1">Ver en Organización → Normas →</Link>
+      <Link className="dash-link" to={`/tareas/organizacion?vista=${vista}&propuestas=1`}>Ver en Organización → {titulo} →</Link>
+    </div>
+  )
+}
+function AvisoPropuestasEquipacion() {
+  const [propuestas, setPropuestas] = useState(null)
+  useEffect(() => {
+    fetchPropuestasEquipacion().then(r => setPropuestas(r.data || [])).catch(() => setPropuestas([]))
+  }, [])
+  const pendientes = (propuestas || []).filter(p => p.status === 'pendiente')
+  if (pendientes.length === 0) return null
+  const pendientesNormas = pendientes.filter(p => PROPUESTAS_KINDS_NORMAS_CHF.includes(p.kind))
+  const pendientesTareas = pendientes.filter(p => !PROPUESTAS_KINDS_NORMAS_CHF.includes(p.kind))
+  return (
+    <section className="dash-card chf-card chf-aviso-propuestas">
+      <BloquePropuestas titulo="Tareas" pendientes={pendientesTareas} vista="tareas" />
+      <BloquePropuestas titulo="Normas" pendientes={pendientesNormas} vista="normas" />
     </section>
   )
 }

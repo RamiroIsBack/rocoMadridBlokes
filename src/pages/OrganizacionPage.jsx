@@ -360,8 +360,8 @@ export default function OrganizacionPage() {
   const [loading, setLoading] = useState(true)
   // Ramiro, 12/11 11:45: "quitar el HOY... dejar solo la semana para dar algo de libertad" — las
   // tareas son de la semana, no de un día concreto. "Semana" es ahora la vista por defecto.
-  const [view, setView] = useState('semana') // 'semana' | 'normas' | 'compe'
-  useTabParam('vista', v => ['semana', 'normas', 'compe'].includes(v), setView)
+  const [view, setView] = useState('semana') // 'semana' | 'tareas' | 'normas' | 'compe'
+  useTabParam('vista', v => ['semana', 'tareas', 'normas', 'compe'].includes(v), setView)
   const [workerId, setWorkerId] = useState(() => {
     try { return Number(localStorage.getItem(WHOAMI_KEY)) || null } catch { return null }
   })
@@ -435,6 +435,11 @@ export default function OrganizacionPage() {
   const isSocio = userRole === 'socio'
 
   if (loading) return <div className="org"><p className="org__hint">Cargando...</p></div>
+  // 19/12 (Ramiro, bug "Cannot read properties of null (reading 'taskTypes')"): sin sesión,
+  // /equipacion/config da 401 y config se queda en null — antes cada vista accedía a config.x
+  // sin "?" y reventaba toda la app ("Blokes no ha podido arrancar"). Un único aviso aquí, para
+  // las tres vistas a la vez, en vez de parchear cada acceso.
+  if (!config) return <div className="org"><p className="org__hint">Inicia sesión para ver Organización.</p></div>
 
   const currentWorkerName = currentWorker?.name
 
@@ -459,6 +464,7 @@ export default function OrganizacionPage() {
 
         <div className="org__switch">
           <button className={`org__switch-btn${view === 'semana' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'semana'} onClick={() => setView('semana')}>Semana</button>
+          <button className={`org__switch-btn${view === 'tareas' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'tareas'} onClick={() => setView('tareas')}>Tareas</button>
           <button className={`org__switch-btn${view === 'normas' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'normas'} onClick={() => setView('normas')}>Normas</button>
           <button className={`org__switch-btn${view === 'compe' ? ' org__switch-btn--active' : ''}`} aria-pressed={view === 'compe'} onClick={() => setView('compe')}>Compe</button>
         </div>
@@ -472,7 +478,8 @@ export default function OrganizacionPage() {
         {view === 'semana' && <MiParteCompesHoy config={config} competitions={competitions} />}
 
         {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} />}
-        {view === 'normas' && <NormasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
+        {view === 'tareas' && <TareasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
+        {view === 'normas' && <NormasView config={config} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'compe' && <CompeView config={config} workers={workers} canManage={canManage} workerId={workerId} />}
       </div>
 
@@ -486,6 +493,9 @@ export default function OrganizacionPage() {
         <nav className="org__bottombar">
           <button type="button" className={`org__bottombar-btn${view === 'semana' ? ' org__bottombar-btn--active' : ''}`} onClick={() => setView('semana')}>
             <span className="org__bottombar-icon">📋</span>Semana
+          </button>
+          <button type="button" className={`org__bottombar-btn${view === 'tareas' ? ' org__bottombar-btn--active' : ''}`} onClick={() => setView('tareas')}>
+            <span className="org__bottombar-icon">🧰</span>Tareas
           </button>
           <button type="button" className={`org__bottombar-btn${view === 'normas' ? ' org__bottombar-btn--active' : ''}`} onClick={() => setView('normas')}>
             <span className="org__bottombar-icon">📖</span>Normas
@@ -2345,10 +2355,13 @@ const PROPUESTA_KIND_LABEL = {
   tipo_tarea_editar: 'Editar tipo de tarea', tipo_tarea_nuevo: 'Tipo de tarea nuevo',
   horas_equipador: 'Horas de un equipador', horas_semana: 'Horas de esta semana',
   tiempo_bloque: 'Tiempo por bloque de un equipador',
+  norma_editar: 'Editar norma', norma_nueva: 'Norma nueva',
 }
 // Lista de propuestas pendientes/resueltas — un socio las acepta/rechaza aquí; el resto solo ve
 // en qué quedaron las suyas (y las de los demás, para no duplicar la misma idea).
-function PropuestasPanel({ isSocio }) {
+// 19/12 ("Normas editable", pestaña Tareas/Normas separadas): `kinds` filtra qué propuestas se
+// ven en cada pestaña (sin esto, Tareas y Normas mostrarían las mismas propuestas de todo tipo).
+function PropuestasPanel({ isSocio, kinds }) {
   const [propuestas, setPropuestas] = useState(null)
   const [resolviendo, setResolviendo] = useState(null)
   // 12/12 (aviso en Cherifs): el enlace del aviso del dashboard trae ?propuestas=1 para que el
@@ -2367,17 +2380,19 @@ function PropuestasPanel({ isSocio }) {
     try { await api('POST', `/equipacion/propuestas/${id}/resolver`, { decision }); reload() }
     catch (e) { showToast(e.message) } finally { setResolviendo(null) }
   }
-  if (!propuestas || propuestas.length === 0) return null
-  const pendientes = propuestas.filter(p => p.status === 'pendiente')
+  const todas = kinds ? (propuestas || []).filter(p => kinds.includes(p.kind)) : propuestas
+  if (!todas || todas.length === 0) return null
+  const propuestasFiltradas = todas
+  const pendientes = propuestasFiltradas.filter(p => p.status === 'pendiente')
   return (
     <section className="org__section" ref={ref}>
       <h3 className="org__section-title">Propuestas de cambio</h3>
       <button type="button" className="org__link-btn" onClick={() => setAbierto(a => !a)}>
-        {abierto ? '▾' : '▸'} {pendientes.length} pendiente{pendientes.length === 1 ? '' : 's'} de {propuestas.length} en total
+        {abierto ? '▾' : '▸'} {pendientes.length} pendiente{pendientes.length === 1 ? '' : 's'} de {propuestasFiltradas.length} en total
       </button>
       {abierto && (
         <ul className="org__task-list">
-          {propuestas.map(p => (
+          {propuestasFiltradas.map(p => (
             <li key={p.id} className="org__task">
               <span className="org__task-name">{PROPUESTA_KIND_LABEL[p.kind] || p.kind}{p.targetLabel ? ` — ${p.targetLabel}` : ''}</span>
               <span className="org__task-params">{p.descripcion}</span>
@@ -3683,7 +3698,12 @@ function MisTareasMovil({
 }
 
 // ─── Normas ───────────────────────────────────────────────────────────
-function NormasView({ config, workers, canManage, onConfigChanged }) {
+const PROPUESTAS_KINDS_TAREAS = ['tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana', 'tiempo_bloque']
+const PROPUESTAS_KINDS_NORMAS = ['norma_editar', 'norma_nueva']
+
+// 19/12 ("Normas editable"): antes "NormasView" — el catálogo de tipos de tarea pasa a su propia
+// pestaña "Tareas" (?vista=tareas), separada de "Normas" (subzonas/escala/checklist/normas).
+function TareasView({ config, workers, canManage, onConfigChanged }) {
   const [allTypes, setAllTypes] = useState(null) // incluye inactivas, solo si canManage
   const [editing, setEditing] = useState(null) // id del tipo que se está editando entero
   const [editForm, setEditForm] = useState(null)
@@ -3774,7 +3794,7 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
 
   return (
     <div>
-      <PropuestasPanel isSocio={canManage} />
+      <PropuestasPanel isSocio={canManage} kinds={PROPUESTAS_KINDS_TAREAS} />
       <section className="org__section">
         <h3 className="org__section-title">Catálogo de tareas</h3>
         <p className="org__hint">
@@ -3831,30 +3851,327 @@ function NormasView({ config, workers, canManage, onConfigChanged }) {
           <CreateTaskTypeForm config={config} zonas={zonas} onDone={() => { setShowCreate(false); onConfigChanged(); reloadAll() }} onCancel={() => setShowCreate(false)} />
         )}
       </section>
-      <section className="org__section">
-        <h3 className="org__section-title">Escala de dificultad</h3>
-        <table className="org__grade-table">
-          <thead><tr><th>Color</th><th>Grado</th><th>¿Se planifica?</th></tr></thead>
-          <tbody>
-            {config.grades.map(g => (
-              <tr key={g.color}>
-                <td><span className="org__block-grade" style={{ background: GRADE_COLOR[g.color], color: textoSobreGrado(g.color) }}>{g.color}</span></td>
-                <td>{g.range}{g.nota ? ` (${g.nota})` : ''}</td>
-                <td>{g.planificado ? 'Sí' : 'No'}{g.aviso ? ` — ⚠ ${g.aviso}` : ''}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+    </div>
+  )
+}
+
+// 19/12 ("Normas editable"): mapa + 8 subzonas de trabajo, checklist mensual/semanal, escala de
+// dificultad y normas — antes fijos en código, ahora editables solo por un socio (igual que el
+// catálogo de tareas en Tareas); profes/gestión ven "Proponer cambio" en cada punto.
+function NormasView({ config, canManage, onConfigChanged }) {
+  const [proponiendoNueva, setProponiendoNueva] = useState(false)
+  return (
+    <div>
+      <PropuestasPanel isSocio={canManage} kinds={PROPUESTAS_KINDS_NORMAS} />
+      <SubzonasSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
+      <ChecklistSection tipo="mensual" titulo="Mensualmente" items={config.checklistMensual || []} canManage={canManage} onConfigChanged={onConfigChanged} />
+      <ChecklistSection tipo="semanal" titulo="Semanalmente" items={config.checklistSemanal || []} canManage={canManage} onConfigChanged={onConfigChanged} />
+      <GradesSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
       <section className="org__section">
         <h3 className="org__section-title">Normas</h3>
-        <ul className="org__rules-list">
-          {config.rules.map((r, i) => (
-            <li key={i} className={`org__rule org__rule--${r.kind}`}>{r.text}</li>
-          ))}
-        </ul>
+        <RulesSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
+        {!canManage && (
+          <>
+            <button className="org__link-btn" onClick={() => setProponiendoNueva(v => !v)}>+ Proponer norma nueva</button>
+            {proponiendoNueva && (
+              <ProponerCambioForm
+                kind="norma_nueva" targetId={null} targetLabel="norma nueva"
+                onDone={() => setProponiendoNueva(false)} onCancel={() => setProponiendoNueva(false)}
+              />
+            )}
+          </>
+        )}
       </section>
     </div>
+  )
+}
+
+// Mapa del rocódromo (mismo `mapaEquipacion`/`SUBZONA_RECTS` que "⚙️ Configurar zonas") + tabla
+// con las 8 subzonas de trabajo (P1-P8), editable solo por un socio — nombre, zona, color,
+// paneles, bloques objetivo e intro/trave. Sin alta/baja: las 8 filas las fija el mapa.
+function SubzonasSection({ config, canManage, onConfigChanged }) {
+  const [filas, setFilas] = useState(() => config.subzonasCatalog || [])
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [proponiendo, setProponiendo] = useState(null) // subzone
+  const showToast = useToast()
+  useEffect(() => { setFilas(config.subzonasCatalog || []); setDirty(false) }, [config.subzonasCatalog])
+
+  const actualizar = (subzone, campo, valor) => {
+    setFilas(cur => cur.map(f => f.subzone === subzone ? { ...f, [campo]: valor } : f))
+    setDirty(true)
+  }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      await api('PUT', '/equipacion/normas/subzonas', { subzonas: filas })
+      onConfigChanged(); setDirty(false)
+    } catch (e) { showToast(e.message || 'No se han podido guardar las subzonas.') } finally { setSaving(false) }
+  }
+
+  return (
+    <section className="org__section">
+      <h3 className="org__section-title">Subzonas de trabajo</h3>
+      <div className="org__zonas-mapa-wrap">
+        <img src={mapaEquipacion} alt="Mapa del rocódromo" className="org__zonas-mapa-img" draggable={false} />
+        {SUBZONA_RECTS.map(r => {
+          const f = filas.find(x => x.subzone === r.subzona)
+          return (
+            <span
+              key={r.subzona} className="org__zonas-mapa-num org__zonas-mapa-num--ancho"
+              style={{ left: `${(r.x[0] + r.x[1]) / 2}%`, top: `${(r.y[0] + r.y[1]) / 2}%`, background: f?.color || '#888' }}
+            >{f?.nombre || r.subzona}</span>
+          )
+        })}
+      </div>
+      <ul className="org__subzonas-list">
+        {filas.map(f => (
+          <li key={f.subzone} className="org__subzona-row">
+            {canManage ? (
+              <>
+                <input type="color" value={f.color} onChange={e => actualizar(f.subzone, 'color', e.target.value)} className="org__zona-fila__color" />
+                <input type="text" value={f.nombre} onChange={e => actualizar(f.subzone, 'nombre', e.target.value)} className="org__subzona-nombre" />
+                <input type="text" value={f.zonaLabel} onChange={e => actualizar(f.subzone, 'zonaLabel', e.target.value)} className="org__subzona-zona" placeholder="Zona (p. ej. Entrada)" />
+                <label>Paneles <input type="number" min="0" max="99" value={f.paneles} onChange={e => actualizar(f.subzone, 'paneles', Number(e.target.value))} className="org__subzona-num" /></label>
+                <label>Bloques <input type="number" min="0" max="99" value={f.bloquesObjetivo} onChange={e => actualizar(f.subzone, 'bloquesObjetivo', Number(e.target.value))} className="org__subzona-num" /></label>
+                <label><input type="checkbox" checked={f.intro} onChange={e => actualizar(f.subzone, 'intro', e.target.checked)} /> Intro</label>
+                <label><input type="checkbox" checked={f.trave} onChange={e => actualizar(f.subzone, 'trave', e.target.checked)} /> Trave</label>
+              </>
+            ) : (
+              <>
+                <span className="org__block-grade" style={{ background: f.color, color: '#fff' }}>{f.nombre}</span>
+                <span className="org__task-params">
+                  {f.zonaLabel} · {f.paneles} panel(es) · {f.bloquesObjetivo} bloques objetivo
+                  {f.intro ? ' · intro' : ''}{f.trave ? ' · trave' : ''}
+                </span>
+                <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === f.subzone ? null : f.subzone)}>Proponer cambio</button>
+              </>
+            )}
+            {proponiendo === f.subzone && (
+              <ProponerCambioForm
+                kind="norma_editar" targetId={`subzona-${f.subzone}`} targetLabel={`Subzona ${f.nombre}`}
+                onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {canManage && (
+        <div className="org__add-actions">
+          <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar subzonas'}</button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+// Lista editable de "Mensualmente"/"Semanalmente" — añadir/editar/borrar/reordenar en un socio,
+// "Proponer cambio" por punto para el resto (mismo patrón que RulesSection, sin `kind`).
+function ChecklistSection({ tipo, titulo, items, canManage, onConfigChanged }) {
+  const [filas, setFilas] = useState(() => items.map(it => ({ ...it })))
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [proponiendo, setProponiendo] = useState(null)
+  const showToast = useToast()
+  useEffect(() => { setFilas(items.map(it => ({ ...it }))); setDirty(false) }, [items])
+
+  const actualizar = (i, texto) => { setFilas(cur => cur.map((f, idx) => idx === i ? { ...f, text: texto } : f)); setDirty(true) }
+  const quitar = i => { setFilas(cur => cur.filter((_, idx) => idx !== i)); setDirty(true) }
+  const mover = (i, dir) => {
+    setFilas(cur => {
+      const j = i + dir
+      if (j < 0 || j >= cur.length) return cur
+      const next = [...cur]; [next[i], next[j]] = [next[j], next[i]]
+      return next
+    })
+    setDirty(true)
+  }
+  const añadir = () => { setFilas(cur => [...cur, { id: 0, text: '' }]); setDirty(true) }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      await api('PUT', '/equipacion/normas/checklist', { tipo, items: filas.filter(f => f.text.trim() !== '') })
+      onConfigChanged(); setDirty(false)
+    } catch (e) { showToast(e.message || 'No se ha podido guardar.') } finally { setSaving(false) }
+  }
+
+  return (
+    <section className="org__section">
+      <h3 className="org__section-title">{titulo}</h3>
+      <ul className="org__rules-list">
+        {filas.map((f, i) => (
+          <li key={f.id || `nueva-${i}`} className="org__rule-edit-row">
+            {canManage ? (
+              <>
+                <button type="button" className="org__link-btn" onClick={() => mover(i, -1)} disabled={i === 0}>↑</button>
+                <button type="button" className="org__link-btn" onClick={() => mover(i, 1)} disabled={i === filas.length - 1}>↓</button>
+                <input type="text" value={f.text} onChange={e => actualizar(i, e.target.value)} className="org__rule-edit-input" />
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => quitar(i)}>✕</button>
+              </>
+            ) : (
+              <>
+                <span>{f.text}</span>
+                <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === f.id ? null : f.id)}>Proponer cambio</button>
+              </>
+            )}
+            {proponiendo === f.id && (
+              <ProponerCambioForm
+                kind="norma_editar" targetId={`checklist-${tipo}-${f.id}`} targetLabel={`${titulo}: ${f.text}`}
+                onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {canManage && (
+        <div className="org__add-actions">
+          <button type="button" className="org__link-btn" onClick={añadir}>+ Añadir punto</button>
+          <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar'}</button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+// Escala de dificultad — color/orden fijos (los usa también Compe y la validación de bloques);
+// solo rango/aviso/nota/"se planifica" son editables por un socio.
+function GradesSection({ config, canManage, onConfigChanged }) {
+  const [filas, setFilas] = useState(() => (config.grades || []).map(g => ({ ...g })))
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [proponiendo, setProponiendo] = useState(null)
+  const showToast = useToast()
+  useEffect(() => { setFilas((config.grades || []).map(g => ({ ...g }))); setDirty(false) }, [config.grades])
+
+  const actualizar = (color, campo, valor) => { setFilas(cur => cur.map(g => g.color === color ? { ...g, [campo]: valor } : g)); setDirty(true) }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      await api('PUT', '/equipacion/normas/grades', { grades: filas.map(g => ({ colorKey: g.color, rango: g.range, aviso: g.aviso || '', nota: g.nota || '', planificado: !!g.planificado })) })
+      onConfigChanged(); setDirty(false)
+    } catch (e) { showToast(e.message || 'No se ha podido guardar.') } finally { setSaving(false) }
+  }
+
+  return (
+    <section className="org__section">
+      <h3 className="org__section-title">Escala de dificultad</h3>
+      <table className="org__grade-table">
+        <thead><tr><th>Color</th><th>Grado</th><th>Nota</th><th>¿Se planifica?</th><th>Aviso</th><th /></tr></thead>
+        <tbody>
+          {filas.map(g => (
+            <tr key={g.color}>
+              <td><span className="org__block-grade" style={{ background: GRADE_COLOR[g.color], color: textoSobreGrado(g.color) }}>{g.color}</span></td>
+              {canManage ? (
+                <>
+                  <td><input type="text" value={g.range} onChange={e => actualizar(g.color, 'range', e.target.value)} className="org__subzona-num" style={{ width: 80 }} /></td>
+                  <td><input type="text" value={g.nota || ''} onChange={e => actualizar(g.color, 'nota', e.target.value)} className="org__subzona-num" style={{ width: 80 }} /></td>
+                  <td><input type="checkbox" checked={!!g.planificado} onChange={e => actualizar(g.color, 'planificado', e.target.checked)} /></td>
+                  <td><input type="text" value={g.aviso || ''} onChange={e => actualizar(g.color, 'aviso', e.target.value)} className="org__subzona-num" style={{ width: 160 }} /></td>
+                  <td />
+                </>
+              ) : (
+                <>
+                  <td>{g.range}</td>
+                  <td>{g.nota || ''}</td>
+                  <td>{g.planificado ? 'Sí' : 'No'}</td>
+                  <td>{g.aviso ? `⚠ ${g.aviso}` : ''}</td>
+                  <td>
+                    <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === g.color ? null : g.color)}>Proponer cambio</button>
+                  </td>
+                </>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {canManage && (
+        <div className="org__add-actions">
+          <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar escala'}</button>
+        </div>
+      )}
+      {!canManage && proponiendo && (
+        <ProponerCambioForm
+          kind="norma_editar" targetId={`grade-${proponiendo}`} targetLabel={`Escala ${proponiendo}`}
+          onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+// Lista de normas — añadir/editar/borrar/reordenar (con `kind` info/warning/validation) por un
+// socio; "Proponer cambio" por norma para el resto (el botón "+ Proponer norma nueva" vive en
+// NormasView, no aquí, porque no se refiere a una norma concreta ya existente).
+function RulesSection({ config, canManage, onConfigChanged }) {
+  const [filas, setFilas] = useState(() => (config.rules || []).map(r => ({ ...r })))
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [proponiendo, setProponiendo] = useState(null)
+  const showToast = useToast()
+  useEffect(() => { setFilas((config.rules || []).map(r => ({ ...r }))); setDirty(false) }, [config.rules])
+
+  const actualizar = (i, campo, valor) => { setFilas(cur => cur.map((f, idx) => idx === i ? { ...f, [campo]: valor } : f)); setDirty(true) }
+  const quitar = i => { setFilas(cur => cur.filter((_, idx) => idx !== i)); setDirty(true) }
+  const mover = (i, dir) => {
+    setFilas(cur => {
+      const j = i + dir
+      if (j < 0 || j >= cur.length) return cur
+      const next = [...cur]; [next[i], next[j]] = [next[j], next[i]]
+      return next
+    })
+    setDirty(true)
+  }
+  const añadir = () => { setFilas(cur => [...cur, { id: 0, kind: 'info', text: '' }]); setDirty(true) }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      await api('PUT', '/equipacion/normas/rules', { rules: filas.filter(f => f.text.trim() !== '') })
+      onConfigChanged(); setDirty(false)
+    } catch (e) { showToast(e.message || 'No se ha podido guardar.') } finally { setSaving(false) }
+  }
+
+  if (!canManage) {
+    return (
+      <>
+        <ul className="org__rules-list">
+          {filas.map((r, i) => (
+            <li key={i} className={`org__rule org__rule--${r.kind}`}>
+              {r.text}{' '}
+              <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === r.id ? null : r.id)}>Proponer cambio</button>
+              {proponiendo === r.id && (
+                <ProponerCambioForm
+                  kind="norma_editar" targetId={`rule-${r.id}`} targetLabel={r.text}
+                  onDone={() => setProponiendo(null)} onCancel={() => setProponiendo(null)}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      </>
+    )
+  }
+  return (
+    <>
+      <ul className="org__rules-list">
+        {filas.map((f, i) => (
+          <li key={f.id || `nueva-${i}`} className="org__rule-edit-row">
+            <button type="button" className="org__link-btn" onClick={() => mover(i, -1)} disabled={i === 0}>↑</button>
+            <button type="button" className="org__link-btn" onClick={() => mover(i, 1)} disabled={i === filas.length - 1}>↓</button>
+            <select value={f.kind} onChange={e => actualizar(i, 'kind', e.target.value)}>
+              <option value="info">Info</option>
+              <option value="warning">Aviso</option>
+              <option value="validation">Validación</option>
+            </select>
+            <input type="text" value={f.text} onChange={e => actualizar(i, 'text', e.target.value)} className="org__rule-edit-input" />
+            <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => quitar(i)}>✕</button>
+          </li>
+        ))}
+      </ul>
+      <div className="org__add-actions">
+        <button type="button" className="org__link-btn" onClick={añadir}>+ Añadir norma</button>
+        <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar normas'}</button>
+      </div>
+    </>
   )
 }
 

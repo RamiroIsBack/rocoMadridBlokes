@@ -409,6 +409,9 @@
    arriba, no se puede arrastrar ni perder entre las demás) — solo margen para separarlo. */
 .chf-aviso-propuestas { margin-bottom: 18px; }
 .chf-aviso-propuestas .chf-aviso { margin-top: 0; }
+/* 19/12 ("Normas editable"): Tareas y Normas separadas, cada una con su propio bloque dentro del
+   mismo aviso — solo margen entre ellos cuando hay pendientes de los dos tipos a la vez. */
+.chf-aviso-propuestas-bloque + .chf-aviso-propuestas-bloque { margin-top: 14px; }
 
 /* Tareas y profes */
 .chf-mini-tiles { display: flex; flex-wrap: wrap; gap: 8px; }

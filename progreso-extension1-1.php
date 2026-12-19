@@ -1636,6 +1636,21 @@ add_action('rest_api_init', function() {
         'methods' => 'POST', 'callback' => 'progreso_equip_create_loose_task', 'permission_callback' => $equip_jefe_perm,
     ));
 
+    // 19/12 ("Normas editable"): contenido de la pestaña Normas (subzonas de trabajo, escala de
+    // dificultad, normas, checklist mensual/semanal) — solo un socio edita, igual que task_types.
+    register_rest_route('progreso/v1', '/equipacion/normas/subzonas', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_subzonas', 'permission_callback' => $equip_socio_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/normas/grades', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_grades_campos', 'permission_callback' => $equip_socio_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/normas/rules', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_rules', 'permission_callback' => $equip_socio_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/normas/checklist', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_checklist', 'permission_callback' => $equip_socio_perm,
+    ));
+
     // 12/12 (bloque 0, "Proponer cambio"): cualquiera con acceso a Organización puede proponer;
     // solo un socio ve todas y las acepta/rechaza de verdad.
     register_rest_route('progreso/v1', '/equipacion/propuestas', array(
@@ -22171,24 +22186,103 @@ function progreso_equip_subzones() {
     return array(1, 2, 3, 4, 5, 6, 7, 8);
 }
 
-// 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app", punto 3): NO se toca esta lista —
-// la usa también el módulo de Compe para su propia escala de dificultad (BLANCO = tramo más
-// difícil "7B+/7C", nota "compes"; INTRO = "III"), algo sin relación con "Poner bloques". En
-// equipación esos dos colores ya estaban excluidos del selector de "+ Añadir bloque"
-// (planificado=false) antes de este cambio — lo único nuevo es que INTRO/TRAVE pasan a ser
-// `tipo` de bloque (ver progreso_equip_create_block), igual que en Crear bloke, en vez de un
+// 19/12 ("Normas editable"): ficha de cada una de las 8 subzonas de trabajo (P1-P8), editable por
+// un socio desde Normas — nombre/zona/color/paneles/bloques objetivo/intro/trave. Las 8 filas las
+// pone progreso_equip_seed_subzonas_if_empty(); no hay alta/baja desde la interfaz (el mapa del
+// frontend, SUBZONA_RECTS, tiene siempre exactamente 8).
+function progreso_equip_subzonas_catalog() {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $rows = $wpdb->get_results("SELECT * FROM " . progreso_equip_table('equip_subzonas') . " ORDER BY subzone ASC", ARRAY_A);
+    return array_map(function($r) {
+        return array(
+            'subzone' => intval($r['subzone']), 'nombre' => $r['nombre'], 'zonaLabel' => $r['zona_label'],
+            'color' => $r['color'], 'paneles' => intval($r['paneles']), 'bloquesObjetivo' => intval($r['bloques_objetivo']),
+            'intro' => (bool) $r['intro'], 'trave' => (bool) $r['trave'],
+        );
+    }, $rows);
+}
+
+// PUT /equipacion/normas/subzonas — sustituye los campos editables de las 8 filas ya existentes
+// (nunca añade ni borra una subzona: el número de filas lo fija el mapa del rocódromo). Cualquier
+// `subzone` que no esté entre 1-8 o no exista todavía se ignora en vez de dar error, para que un
+// envío parcial (solo la fila que se tocó) también valga.
+function progreso_equip_update_subzonas($request) {
+    global $wpdb;
+    $in = $request->get_param('subzonas');
+    if (!is_array($in)) return new WP_Error('invalid_data', 'Faltan las subzonas.', array('status' => 400));
+    $table = progreso_equip_table('equip_subzonas');
+    foreach ($in as $s) {
+        $subzone = intval($s['subzone'] ?? 0);
+        if ($subzone < 1 || $subzone > 8) continue;
+        $wpdb->update($table, array(
+            'nombre' => sanitize_text_field((string) ($s['nombre'] ?? '')),
+            'zona_label' => sanitize_text_field((string) ($s['zonaLabel'] ?? '')),
+            'color' => sanitize_text_field((string) ($s['color'] ?? '#60a5fa')),
+            'paneles' => max(0, intval($s['paneles'] ?? 0)),
+            'bloques_objetivo' => max(0, intval($s['bloquesObjetivo'] ?? 0)),
+            'intro' => empty($s['intro']) ? 0 : 1,
+            'trave' => empty($s['trave']) ? 0 : 1,
+        ), array('subzone' => $subzone), array('%s', '%s', '%s', '%d', '%d', '%d', '%d'), array('%d'));
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
+// 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app", punto 3): NO se toca el color ni el
+// orden de esta lista — la usa también el módulo de Compe para su propia escala de dificultad
+// (BLANCO = tramo más difícil "7B+/7C", nota "compes"; INTRO = "III"), algo sin relación con
+// "Poner bloques". En equipación esos dos colores ya estaban excluidos del selector de "+ Añadir
+// bloque" (planificado=false) antes de este cambio — lo único nuevo es que INTRO/TRAVE pasan a
+// ser `tipo` de bloque (ver progreso_equip_create_block), igual que en Crear bloke, en vez de un
 // color elegible; progreso_equip_create_block() valida el color de un bloque tipo "bloke" contra
 // su propia lista de 5 colores reales, no contra esta función.
+// 19/12 ("Normas editable"): rango/aviso/nota/planificado pasan a venir de equip_grades_campos
+// (editable por un socio desde Normas); color/order se quedan fijos aquí mismo, a propósito.
 function progreso_equip_grades() {
-    return array(
-        array('color' => 'INTRO',    'range' => 'III',      'order' => 0, 'planificado' => false),
-        array('color' => 'VERDE',    'range' => 'IV/V',     'order' => 1, 'planificado' => true),
-        array('color' => 'AZUL',     'range' => 'V+/6A',    'order' => 2, 'planificado' => true),
-        array('color' => 'AMARILLO', 'range' => '6A+/6B+',  'order' => 3, 'planificado' => true, 'aviso' => 'Están quedando muy duros'),
-        array('color' => 'ROJO',     'range' => '6C/7A',    'order' => 4, 'planificado' => true),
-        array('color' => 'NEGRO',    'range' => '7A+/7B',   'order' => 5, 'planificado' => true),
-        array('color' => 'BLANCO',   'range' => '7B+/7C',   'order' => 6, 'planificado' => false, 'nota' => 'compes'),
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $fijos = array(
+        array('color' => 'INTRO',    'order' => 0),
+        array('color' => 'VERDE',    'order' => 1),
+        array('color' => 'AZUL',     'order' => 2),
+        array('color' => 'AMARILLO', 'order' => 3),
+        array('color' => 'ROJO',     'order' => 4),
+        array('color' => 'NEGRO',    'order' => 5),
+        array('color' => 'BLANCO',   'order' => 6),
     );
+    $campos = $wpdb->get_results("SELECT * FROM " . progreso_equip_table('equip_grades_campos'), ARRAY_A);
+    $por_color = array();
+    foreach ((array) $campos as $c) { $por_color[$c['color_key']] = $c; }
+    return array_map(function($g) use ($por_color) {
+        $c = $por_color[$g['color']] ?? null;
+        $out = array('color' => $g['color'], 'range' => $c ? $c['rango'] : '', 'order' => $g['order'], 'planificado' => $c ? (bool) $c['planificado'] : true);
+        if ($c && $c['aviso']) $out['aviso'] = $c['aviso'];
+        if ($c && $c['nota']) $out['nota'] = $c['nota'];
+        return $out;
+    }, $fijos);
+}
+
+// PUT /equipacion/normas/grades — solo UPDATE de una de las 7 claves fijas (rango/aviso/nota/
+// planificado); una `colorKey` que no sea una de esas 7 se ignora, nunca inserta ni borra fila.
+function progreso_equip_update_grades_campos($request) {
+    global $wpdb;
+    $in = $request->get_param('grades');
+    if (!is_array($in)) return new WP_Error('invalid_data', 'Faltan los grados.', array('status' => 400));
+    $claves_validas = array('INTRO', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO');
+    $table = progreso_equip_table('equip_grades_campos');
+    foreach ($in as $g) {
+        $color_key = sanitize_key(strtoupper((string) ($g['colorKey'] ?? '')));
+        if (!in_array($color_key, $claves_validas, true)) continue;
+        $aviso = trim((string) ($g['aviso'] ?? ''));
+        $nota = trim((string) ($g['nota'] ?? ''));
+        $wpdb->update($table, array(
+            'rango' => sanitize_text_field((string) ($g['rango'] ?? '')),
+            'aviso' => $aviso !== '' ? sanitize_text_field($aviso) : null,
+            'nota' => $nota !== '' ? sanitize_text_field($nota) : null,
+            'planificado' => empty($g['planificado']) ? 0 : 1,
+        ), array('color_key' => $color_key), array('%s', '%s', '%s', '%d'), array('%s'));
+    }
+    return rest_ensure_response(array('success' => true, 'grades' => progreso_equip_grades()));
 }
 
 // Orden de trabajo natural: quitar → volúmenes → bloques → densidad/travesías
@@ -22374,7 +22468,7 @@ function progreso_equip_crear_propuesta($request) {
     global $wpdb;
     progreso_equip_ensure_tables();
     $kind = sanitize_key((string) $request->get_param('kind'));
-    $kinds_validos = array('tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana', 'tiempo_bloque');
+    $kinds_validos = array('tipo_tarea_editar', 'tipo_tarea_nuevo', 'horas_equipador', 'horas_semana', 'tiempo_bloque', 'norma_editar', 'norma_nueva');
     if (!in_array($kind, $kinds_validos, true)) return new WP_Error('invalid_data', 'Tipo de propuesta no válido.', array('status' => 400));
     $descripcion = trim((string) $request->get_param('descripcion'));
     if ($descripcion === '') return new WP_Error('invalid_data', 'Falta describir qué se propone cambiar.', array('status' => 400));
@@ -22500,21 +22594,97 @@ function progreso_equip_create_loose_task($request) {
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
+// 19/12 ("Normas editable"): pasa de array fijo a tabla equip_rules, editable por un socio desde
+// Normas (añadir, editar, borrar, reordenar). Semilla con el mismo texto en
+// progreso_equip_seed_rules_if_empty().
 function progreso_equip_rules() {
-    return array(
-        array('kind' => 'validation', 'text' => 'No usar el mismo color de presas en 2 bloques del mismo panel.'),
-        array('kind' => 'warning',    'text' => 'No mezclar juegos de colores parecidos en el mismo bloque.'),
-        array('kind' => 'info',       'text' => 'Separar los tornillos de las presas y volúmenes.'),
-        array('kind' => 'info',       'text' => 'Tornillos del tamaño adecuado para cada presa; poner siempre antigiros del tamaño apropiado.'),
-        array('kind' => 'info',       'text' => 'Ojo con presas puestas solo con antigiros.'),
-        array('kind' => 'info',       'text' => 'Tirafondos con arandelas en todos los volúmenes.'),
-        array('kind' => 'info',       'text' => 'Balizar la zona de equipación.'),
-        array('kind' => 'info',       'text' => 'Registrar las tareas y subir los bloques a la webapp.'),
-        array('kind' => 'warning',    'text' => 'Bloques amarillos están quedando muy duros.'),
-        array('kind' => 'info',       'text' => 'Limpiar las presas con cuidado para que no se rompan y que queden limpias.'),
-        array('kind' => 'info',       'text' => 'Las travesías no pueden quedar incompletas (modificarlas si hace falta) y solo deben ocupar el espacio de la zona a equipar.'),
-        array('kind' => 'info',       'text' => 'Orden de la terraza: expuertas, valdes, escaleras; volúmenes; presas.'),
-    );
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $rows = $wpdb->get_results("SELECT * FROM " . progreso_equip_table('equip_rules') . " ORDER BY orden ASC", ARRAY_A);
+    return array_map(function($r) {
+        return array('id' => intval($r['id']), 'kind' => $r['kind'], 'text' => $r['texto']);
+    }, $rows);
+}
+
+// PUT /equipacion/normas/rules — sustituye la lista entera (añadir con id 0, editar, reordenar);
+// cualquier fila ya existente que no venga en la lista se borra de verdad (sin histórico que
+// depender de ella, a diferencia de task_types).
+function progreso_equip_update_rules($request) {
+    global $wpdb;
+    $in = $request->get_param('rules');
+    if (!is_array($in)) return new WP_Error('invalid_data', 'Faltan las normas.', array('status' => 400));
+    $table = progreso_equip_table('equip_rules');
+    $kinds_validos = array('info', 'warning', 'validation');
+    $vistos = array();
+    foreach ($in as $i => $r) {
+        $texto = trim((string) ($r['text'] ?? ''));
+        if ($texto === '') continue;
+        $kind = in_array($r['kind'] ?? '', $kinds_validos, true) ? $r['kind'] : 'info';
+        $id = intval($r['id'] ?? 0);
+        if ($id > 0) {
+            $wpdb->update($table, array('kind' => $kind, 'texto' => sanitize_textarea_field($texto), 'orden' => $i),
+                array('id' => $id), array('%s', '%s', '%d'), array('%d'));
+            $vistos[] = $id;
+        } else {
+            $wpdb->insert($table, array(
+                'kind' => $kind, 'texto' => sanitize_textarea_field($texto), 'orden' => $i, 'created_at' => current_time('mysql'),
+            ), array('%s', '%s', '%d', '%s'));
+            $vistos[] = $wpdb->insert_id;
+        }
+    }
+    if ($vistos) {
+        $placeholders = implode(',', array_fill(0, count($vistos), '%d'));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE id NOT IN ({$placeholders})", $vistos));
+    } else {
+        $wpdb->query("DELETE FROM {$table}");
+    }
+    return rest_ensure_response(array('success' => true, 'rules' => progreso_equip_rules()));
+}
+
+// Las dos listas de la diapositiva ("Mensualmente"/"Semanalmente"), editables por un socio desde
+// Normas igual que las normas (añadir, editar, borrar, reordenar) — mismo patrón, tabla propia
+// porque llevan un `tipo` en vez de un `kind`.
+function progreso_equip_checklist($tipo) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('equip_checklist') . " WHERE tipo = %s ORDER BY orden ASC", $tipo
+    ), ARRAY_A);
+    return array_map(function($r) { return array('id' => intval($r['id']), 'text' => $r['texto']); }, $rows);
+}
+
+// PUT /equipacion/normas/checklist — sustituye la lista entera de UN tipo ('mensual' o
+// 'semanal'); nunca toca las filas del otro tipo.
+function progreso_equip_update_checklist($request) {
+    global $wpdb;
+    $tipo = sanitize_key((string) $request->get_param('tipo'));
+    if (!in_array($tipo, array('mensual', 'semanal'), true)) return new WP_Error('invalid_data', 'Tipo no válido.', array('status' => 400));
+    $in = $request->get_param('items');
+    if (!is_array($in)) return new WP_Error('invalid_data', 'Faltan los puntos.', array('status' => 400));
+    $table = progreso_equip_table('equip_checklist');
+    $vistos = array();
+    foreach ($in as $i => $it) {
+        $texto = trim((string) ($it['text'] ?? ''));
+        if ($texto === '') continue;
+        $id = intval($it['id'] ?? 0);
+        if ($id > 0) {
+            $wpdb->update($table, array('texto' => sanitize_text_field($texto), 'orden' => $i),
+                array('id' => $id, 'tipo' => $tipo), array('%s', '%d'), array('%d', '%s'));
+            $vistos[] = $id;
+        } else {
+            $wpdb->insert($table, array(
+                'tipo' => $tipo, 'texto' => sanitize_text_field($texto), 'orden' => $i, 'created_at' => current_time('mysql'),
+            ), array('%s', '%s', '%d', '%s'));
+            $vistos[] = $wpdb->insert_id;
+        }
+    }
+    if ($vistos) {
+        $placeholders = implode(',', array_fill(0, count($vistos), '%d'));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE tipo = %s AND id NOT IN ({$placeholders})", array_merge(array($tipo), $vistos)));
+    } else {
+        $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE tipo = %s", $tipo));
+    }
+    return rest_ensure_response(array('success' => true, 'items' => progreso_equip_checklist($tipo)));
 }
 
 function progreso_equip_get_config() {
@@ -22526,9 +22696,12 @@ function progreso_equip_get_config() {
     progreso_equip_autocrear_semanas();
     return rest_ensure_response(array('success' => true, 'data' => array(
         'subzones'     => progreso_equip_subzones(),
+        'subzonasCatalog' => progreso_equip_subzonas_catalog(),
         'grades'       => progreso_equip_grades(),
         'taskTypes'    => progreso_equip_task_types(),
         'rules'        => progreso_equip_rules(),
+        'checklistMensual' => progreso_equip_checklist('mensual'),
+        'checklistSemanal' => progreso_equip_checklist('semanal'),
         // Ramiro 12/11 11:35: para que el frontend solo PINTE los botones de editar/mover/
         // quitar tareas con la sesión real (nunca con el selector local de "quién soy").
         // 23/11 15:53: incluye también a Eva (gestión), no solo jefe/socio.
@@ -22811,7 +22984,12 @@ function progreso_equip_ensure_tables() {
     // para llegar a ejecutarse, aunque no toque ninguna tabla.
     // v38 (17/12, Ramiro — "cuadrícula de arañas por panel"): tablas nuevas panels y
     // panel_spiders — ver más abajo y progreso_equip_get_panels()/progreso_equip_guardar_panel().
-    $version = '38';
+    // v39 (19/12, Ramiro — "Normas editable"): tablas nuevas equip_subzonas, equip_grades_campos,
+    // equip_rules y equip_checklist, para que un socio pueda editar desde Normas lo que antes
+    // estaba fijo en código (progreso_equip_subzones()/grades()/rules() pasan a leer de aquí; el
+    // array de colores/orden de grades() NO se toca — ver el aviso de la propia función). Semillas
+    // con los valores actuales en progreso_equip_seed_subzonas_if_empty() y compañía, más abajo.
+    $version = '39';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23187,10 +23365,68 @@ function progreso_equip_ensure_tables() {
         KEY por_participante (competition_id, participante_tipo, participante_id)
     ) {$charset};");
 
+    // v39 (19/12, "Normas editable"): catálogo de las 8 subzonas de trabajo (P1-P8 de la
+    // diapositiva "Route setting RocoMadrid" — P{n} = subzona n, igual que en todo el resto de
+    // equipación), con nombre/zona/color/paneles/bloques objetivo/intro/trave editables por un
+    // socio. No tiene alta/baja desde la interfaz (las 8 filas las fija el mapa del rocódromo,
+    // SUBZONA_RECTS del frontend) — solo PUT para editar los campos de una fila ya existente.
+    dbDelta("CREATE TABLE " . progreso_equip_table('equip_subzonas') . " (
+        id               bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        subzone          tinyint(3) UNSIGNED NOT NULL,
+        nombre           varchar(60)         NOT NULL DEFAULT '',
+        zona_label       varchar(60)         NOT NULL DEFAULT '',
+        color            varchar(20)         NOT NULL DEFAULT '#60a5fa',
+        paneles          tinyint(3) UNSIGNED NOT NULL DEFAULT 0,
+        bloques_objetivo tinyint(3) UNSIGNED NOT NULL DEFAULT 0,
+        intro            tinyint(1)          NOT NULL DEFAULT 0,
+        trave            tinyint(1)          NOT NULL DEFAULT 0,
+        PRIMARY KEY (id),
+        UNIQUE KEY subzona_unica (subzone)
+    ) {$charset};");
+
+    // Solo los campos descriptivos de la escala de dificultad (Ramiro, 19/12: "los 7 colores se
+    // quedan fijos, los usa también Compe y la validación de bloques — solo lo descriptivo se
+    // puede editar"). color_key es una de las 7 claves fijas de progreso_equip_grades(); esta
+    // tabla nunca gana ni pierde filas desde la interfaz (progreso_equip_update_grades_campos()
+    // solo hace UPDATE, nunca INSERT/DELETE, de una clave que no sea una de las 7).
+    dbDelta("CREATE TABLE " . progreso_equip_table('equip_grades_campos') . " (
+        color_key   varchar(20)  NOT NULL,
+        rango       varchar(100) NOT NULL DEFAULT '',
+        aviso       varchar(255) NULL,
+        nota        varchar(255) NULL,
+        planificado tinyint(1)   NOT NULL DEFAULT 1,
+        PRIMARY KEY (color_key)
+    ) {$charset};");
+
+    dbDelta("CREATE TABLE " . progreso_equip_table('equip_rules') . " (
+        id         bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        kind       varchar(20)         NOT NULL DEFAULT 'info',
+        texto      text                NOT NULL,
+        orden      smallint(5)         NOT NULL DEFAULT 0,
+        created_at datetime            NOT NULL,
+        PRIMARY KEY (id)
+    ) {$charset};");
+
+    // tipo: 'mensual' | 'semanal' — las dos listas de la diapositiva ("Mensualmente"/
+    // "Semanalmente"), mismo patrón que equip_rules.
+    dbDelta("CREATE TABLE " . progreso_equip_table('equip_checklist') . " (
+        id         bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        tipo       varchar(10)         NOT NULL,
+        texto      varchar(255)        NOT NULL,
+        orden      smallint(5)         NOT NULL DEFAULT 0,
+        created_at datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY por_tipo (tipo)
+    ) {$charset};");
+
     update_option('blokes_equip_tables_version', $version);
     progreso_equip_seed_if_empty();
     progreso_equip_seed_zonas_if_empty();
     progreso_equip_seed_task_types_if_empty();
+    progreso_equip_seed_subzonas_if_empty();
+    progreso_equip_seed_grades_campos_if_empty();
+    progreso_equip_seed_rules_if_empty();
+    progreso_equip_seed_checklist_if_empty();
     progreso_equip_seed_comp_task_types_if_missing();
     progreso_equip_marcar_eventuales_ramiro_1();
     progreso_equip_limpiar_retrasadas_global();
@@ -23344,6 +23580,113 @@ function progreso_equip_seed_zonas_if_empty() {
         $wpdb->insert($table, array(
             'nombre' => $z['nombre'], 'color' => $z['color'], 'subzonas' => $z['subzonas'], 'orden' => $i, 'activa' => 1,
         ), array('%s', '%s', '%s', '%d', '%d'));
+    }
+}
+
+// Semilla de las 8 subzonas de trabajo (19/12, "Normas editable" — diapositiva "Route setting
+// RocoMadrid", P1-P8 = subzona 1-8). Colores aproximados de la leyenda de la diapositiva;
+// paneles en 0 (no hay ese dato todavía — lo rellena un socio desde Normas). intro/trave puestos
+// en la primera subzona de cada zona (P1/P3/P5/P8), que es como la diapositiva los agrupa ("1
+// intro y 1 trave" por zona, no por subzona) — editable si la realidad es otra.
+function progreso_equip_seed_subzonas_if_empty() {
+    global $wpdb;
+    $table = progreso_equip_table('equip_subzonas');
+    if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
+    $seed = array(
+        array('subzone' => 1, 'nombre' => 'P1', 'zona_label' => 'Entrada',           'color' => '#a855f7', 'bloques_objetivo' => 4, 'intro' => 1, 'trave' => 1),
+        array('subzone' => 2, 'nombre' => 'P2', 'zona_label' => 'Entrada',           'color' => '#ef4444', 'bloques_objetivo' => 4),
+        array('subzone' => 3, 'nombre' => 'P3', 'zona_label' => 'Sala Grande izda.', 'color' => '#86efac', 'bloques_objetivo' => 4, 'intro' => 1, 'trave' => 1),
+        array('subzone' => 4, 'nombre' => 'P4', 'zona_label' => 'Sala Grande izda.', 'color' => '#15803d', 'bloques_objetivo' => 4),
+        array('subzone' => 5, 'nombre' => 'P5', 'zona_label' => 'Sala Grande dcha.', 'color' => '#3b82f6', 'bloques_objetivo' => 3, 'intro' => 1, 'trave' => 1),
+        array('subzone' => 6, 'nombre' => 'P6', 'zona_label' => 'Sala Grande dcha.', 'color' => '#64748b', 'bloques_objetivo' => 5),
+        array('subzone' => 7, 'nombre' => 'P7', 'zona_label' => 'Sala Grande dcha.', 'color' => '#f97316', 'bloques_objetivo' => 4),
+        array('subzone' => 8, 'nombre' => 'P8', 'zona_label' => 'Cueva',             'color' => '#eab308', 'bloques_objetivo' => 4, 'intro' => 1, 'trave' => 1),
+    );
+    foreach ($seed as $s) {
+        $wpdb->insert($table, array(
+            'subzone' => $s['subzone'], 'nombre' => $s['nombre'], 'zona_label' => $s['zona_label'], 'color' => $s['color'],
+            'paneles' => 0, 'bloques_objetivo' => $s['bloques_objetivo'], 'intro' => $s['intro'] ?? 0, 'trave' => $s['trave'] ?? 0,
+        ), array('%d', '%s', '%s', '%s', '%d', '%d', '%d', '%d'));
+    }
+}
+
+// Semilla de los campos descriptivos de la escala — mismos valores que ya devolvía la función
+// hardcodeada progreso_equip_grades() (ver su propio aviso: el color/orden de esa función NO se
+// toca, esto solo repite su rango/aviso/nota/planificado actuales como punto de partida editable).
+function progreso_equip_seed_grades_campos_if_empty() {
+    global $wpdb;
+    $table = progreso_equip_table('equip_grades_campos');
+    if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
+    $seed = array(
+        array('color_key' => 'INTRO',    'rango' => 'III',     'planificado' => 0),
+        array('color_key' => 'VERDE',    'rango' => 'IV/V',    'planificado' => 1),
+        array('color_key' => 'AZUL',     'rango' => 'V+/6A',   'planificado' => 1),
+        array('color_key' => 'AMARILLO', 'rango' => '6A+/6B+', 'planificado' => 1, 'aviso' => 'Están quedando muy duros'),
+        array('color_key' => 'ROJO',     'rango' => '6C/7A',   'planificado' => 1),
+        array('color_key' => 'NEGRO',    'rango' => '7A+/7B',  'planificado' => 1),
+        array('color_key' => 'BLANCO',   'rango' => '7B+/7C',  'planificado' => 0, 'nota' => 'compes'),
+    );
+    foreach ($seed as $g) {
+        $wpdb->insert($table, array(
+            'color_key' => $g['color_key'], 'rango' => $g['rango'],
+            'aviso' => $g['aviso'] ?? null, 'nota' => $g['nota'] ?? null, 'planificado' => $g['planificado'],
+        ), array('%s', '%s', '%s', '%s', '%d'));
+    }
+}
+
+// Semilla de las normas — mismo texto que ya devolvía la función hardcodeada progreso_equip_rules().
+function progreso_equip_seed_rules_if_empty() {
+    global $wpdb;
+    $table = progreso_equip_table('equip_rules');
+    if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
+    $seed = array(
+        array('kind' => 'validation', 'text' => 'No usar el mismo color de presas en 2 bloques del mismo panel.'),
+        array('kind' => 'warning',    'text' => 'No mezclar juegos de colores parecidos en el mismo bloque.'),
+        array('kind' => 'info',       'text' => 'Separar los tornillos de las presas y volúmenes.'),
+        array('kind' => 'info',       'text' => 'Tornillos del tamaño adecuado para cada presa; poner siempre antigiros del tamaño apropiado.'),
+        array('kind' => 'info',       'text' => 'Ojo con presas puestas solo con antigiros.'),
+        array('kind' => 'info',       'text' => 'Tirafondos con arandelas en todos los volúmenes.'),
+        array('kind' => 'info',       'text' => 'Balizar la zona de equipación.'),
+        array('kind' => 'info',       'text' => 'Registrar las tareas y subir los bloques a la webapp.'),
+        array('kind' => 'warning',    'text' => 'Bloques amarillos están quedando muy duros.'),
+        array('kind' => 'info',       'text' => 'Limpiar las presas con cuidado para que no se rompan y que queden limpias.'),
+        array('kind' => 'info',       'text' => 'Las travesías no pueden quedar incompletas (modificarlas si hace falta) y solo deben ocupar el espacio de la zona a equipar.'),
+        array('kind' => 'info',       'text' => 'Orden de la terraza: expuertas, valdes, escaleras; volúmenes; presas.'),
+    );
+    foreach ($seed as $i => $r) {
+        $wpdb->insert($table, array(
+            'kind' => $r['kind'], 'texto' => $r['text'], 'orden' => $i, 'created_at' => current_time('mysql'),
+        ), array('%s', '%s', '%d', '%s'));
+    }
+}
+
+// Semilla de las listas "Mensualmente"/"Semanalmente" de la diapositiva "Route setting RocoMadrid".
+function progreso_equip_seed_checklist_if_empty() {
+    global $wpdb;
+    $table = progreso_equip_table('equip_checklist');
+    if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
+    $seed = array(
+        'mensual' => array(
+            'Se equipan un total de 40 blokes + traves',
+            'Se revisan número de blokes por color',
+            'Se valoran objetivos y feedback de usuarios',
+            'Se valoran tareas extraordinarias de equipación',
+            'Se revisa la necesidad de renovar material',
+            'Se plantea comprar presas si hay presupuesto',
+        ),
+        'semanal' => array(
+            'Se equipan un total de 10 blokes + trave + intro',
+            'Se reparte la tarea entre los equipadores',
+            'Se preparan todas las presas de equipación que se quitan de la pared para usar la semana siguiente',
+            'Se loguean todos en Blokes/setter según se hacen',
+        ),
+    );
+    foreach ($seed as $tipo => $items) {
+        foreach ($items as $i => $texto) {
+            $wpdb->insert($table, array(
+                'tipo' => $tipo, 'texto' => $texto, 'orden' => $i, 'created_at' => current_time('mysql'),
+            ), array('%s', '%s', '%d', '%s'));
+        }
     }
 }
 
