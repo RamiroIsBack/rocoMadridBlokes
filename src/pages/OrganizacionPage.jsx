@@ -1116,17 +1116,29 @@ function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBloc
     finally { setBusy(false) }
   }
   const tiempoBloque = worker?.timePerBlockMin || null
+  // 19/12 ("Subzonas más visual", punto 5): lo que no se terminó de la semana anterior, visible
+  // tanto en escritorio como en el móvil (este componente es compartido) — regla interna, sin
+  // ningún texto de norma, solo el aviso aquí.
+  const pendienteAnterior = a.pendienteSemanaAnterior?.total > 0 && (
+    <p className="org__assignment-tasks org__assignment-tasks--pendiente">
+      ⏳ Pendiente de la semana anterior: {a.pendienteSemanaAnterior.total} bloque{a.pendienteSemanaAnterior.total === 1 ? '' : 's'}
+    </p>
+  )
   if (a.blocksObjetivo === null) {
     // Probado en vivo (12/12): el botón iba pegado al "+ Tarea" de debajo — en su propio
     // párrafo (como el resto de botones de la cabecera) queda cada uno en su línea.
     return canManage ? (
-      <p className="org__bloques-objetivo">
-        <button type="button" className="org__link-btn" onClick={activar} disabled={busy}>Poner bloques</button>
-      </p>
-    ) : null
+      <>
+        {pendienteAnterior}
+        <p className="org__bloques-objetivo">
+          <button type="button" className="org__link-btn" onClick={activar} disabled={busy}>Poner bloques</button>
+        </p>
+      </>
+    ) : (pendienteAnterior || null)
   }
   return (
     <div className="org__bloques-objetivo-bloque">
+      {pendienteAnterior}
       <p className="org__bloques-objetivo">
         <span className="org__bloques-objetivo-label">
           Poner bloques: <strong>{a.blocksObjetivo}</strong>{a.blocksObjetivo === 0 ? ' ✓' : ''}
@@ -1670,7 +1682,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             : { blokes: config.objetivoEquipo?.blokesSemana ?? 10, intro: config.objetivoEquipo?.introSemana ?? 1, trave: config.objetivoEquipo?.traveSemana ?? 1 }
           return (
             <p className="org__hint">
-              Objetivo de la semana: {obj.blokes} bloques + {obj.intro} intro(s) + {obj.trave} travesía(s).
+              Objetivo de la semana: {obj.blokes} bloques + {obj.intro} intro{obj.intro === 1 ? '' : 's'} + {obj.trave} travesía{obj.trave === 1 ? '' : 's'}.
             </p>
           )
         })()}
@@ -4007,7 +4019,7 @@ function SubzonasSection({ config, canManage, onConfigChanged }) {
                   ))}
                 </div>
                 <p className="org__zona-card-extra">+ {z.intros} intro{z.intros === 1 ? '' : 's'} · + {z.travesias} travesía{z.travesias === 1 ? '' : 's'}</p>
-                <p className="org__zona-card-total">{z.totalBloques} bloques + {z.intros} intro(s) + {z.travesias} travesía(s)</p>
+                <p className="org__zona-card-total">{z.totalBloques} bloques + {z.intros} intro{z.intros === 1 ? '' : 's'} + {z.travesias} travesía{z.travesias === 1 ? '' : 's'}</p>
                 {!canManage && (
                   <>
                     <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === z.id ? null : z.id)}>Proponer cambio</button>
@@ -4068,7 +4080,7 @@ function ObjetivoEquipoSection({ config, canManage, onConfigChanged }) {
           </div>
         </>
       ) : (
-        <p className="org__task-params">{valores.blokesSemana} blokes + {valores.traveSemana} travesía(s) + {valores.introSemana} intro(s) a la semana.</p>
+        <p className="org__task-params">{valores.blokesSemana} blokes + {valores.traveSemana} travesía{valores.traveSemana === 1 ? '' : 's'} + {valores.introSemana} intro{valores.introSemana === 1 ? '' : 's'} a la semana.</p>
       )}
     </section>
   )

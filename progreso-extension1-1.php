@@ -25786,52 +25786,70 @@ function progreso_equip_stats_equipacion_semanal($request) {
         $worker_por_clave[$clave] = array_key_exists($clave, $worker_por_clave) ? false : $wid;
     }
 
-    // --- Hecho: blokes reales publicados (blog 1). 19/12 (bug "semana vacía"): antes se excluían
-    // aquí todos los posts ya enlazados a un bloque (bloke_post_id), pensado para no duplicar la
+    // 19/12 ("Subzonas más visual", punto 5): un bloke ya enlazado a un bloque planificado
+    // (bloke_post_id) cuenta para la semana de ESE bloque (la que se planificó), no para la
+    // semana en la que se publicó de verdad — así lo que se retrasa de una semana a la siguiente
+    // (p. ej. de una semana con muchos bloques a la siguiente) sigue "faltando" en la semana
+    // original en vez de rescatarse en la semana en la que al final se publicó. Solo cuenta así
+    // si esa semana del bloque cae dentro del rango pedido; si no, se trata como no enlazado.
+    $semana_y_worker_por_post = array();
+    $filas_link = $wpdb->get_results(
+        "SELECT b.bloke_post_id, a.worker_id, w.start_date
+         FROM {$blocks_table} b
+         JOIN {$assign_table} a ON a.id = b.assignment_id
+         JOIN {$weeks_table} w ON w.id = a.week_id
+         WHERE b.bloke_post_id IS NOT NULL", ARRAY_A
+    );
+    foreach ($filas_link as $fl) {
+        $semana_y_worker_por_post[intval($fl['bloke_post_id'])] = array('ws' => $fl['start_date'], 'workerId' => intval($fl['worker_id']));
+    }
+
+    // --- Hecho: blokes reales publicados (blog 1). 19/12 (bug "semana vacía", ya arreglado):
+    // antes se excluían aquí todos los posts ya enlazados a un bloque, pensado para no duplicar la
     // cuenta de "N puestos (X aquí + Y en Crear bloke)" de Organización — pero aquí "hecho" y
-    // "planificado" son dos cosas distintas (publicado vs. asignación/bloque planificado) que
-    // nunca se suman entre sí, así que esa exclusión solo hacía desaparecer blokes publicados y
-    // enlazados de "hecho" sin contarlos en ningún otro sitio. Cada bloke cuenta exactamente una
-    // vez, esté o no enlazado. ---
+    // "planificado" son dos cosas distintas que nunca se suman entre sí, así que esa exclusión
+    // solo hacía desaparecer blokes publicados y enlazados de "hecho". Cada bloke cuenta
+    // exactamente una vez, esté o no enlazado (y si lo está, en la semana de su bloque). ---
     switch_to_blog(1);
     $post_ids = $wpdb->get_col($wpdb->prepare(
         "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'blokes' AND post_status IN ('publish', 'draft') AND DATE(post_date) BETWEEN %s AND %s",
         $desde, $rango_fin
     ));
-    $hecho_por_semana_clave = array();
+    $hecho_por_semana_workerid = array();
+    $hecho_por_semana_sinlink = array();
     $nombre_mostrado_por_clave = array();
     foreach ($post_ids as $post_id) {
         $post_id = intval($post_id);
         $fecha = get_post_field('post_date', $post_id);
         if (!$fecha) continue;
-        $ws = $lunes(substr($fecha, 0, 10));
         $tipo = (string) (get_field('bloke_tipo', $post_id) ?: 'bloke');
         $color_raw = (string) (get_field('bloke_color', $post_id) ?: '');
         $color = progreso_equip_color_key_desde_bloke($tipo, $color_raw);
         if (!$color) continue;
+
+        $link = $semana_y_worker_por_post[$post_id] ?? null;
+        if ($link && in_array($link['ws'], $semanas, true)) {
+            $ws = $link['ws']; $wid = $link['workerId'];
+            if (!isset($hecho_por_semana_workerid[$ws][$wid])) $hecho_por_semana_workerid[$ws][$wid] = $vacio_colores;
+            $hecho_por_semana_workerid[$ws][$wid][$color]++;
+            continue;
+        }
+
+        $ws = $lunes(substr($fecha, 0, 10));
         $equipador = (string) (get_field('bloke_equipador', $post_id) ?: '');
         $clave = $normaliza($equipador);
         if ($clave === '') $clave = '(sin_equipador)';
         if (!isset($nombre_mostrado_por_clave[$clave])) $nombre_mostrado_por_clave[$clave] = $equipador !== '' ? $equipador : 'Sin equipador';
-        if (!isset($hecho_por_semana_clave[$ws][$clave])) $hecho_por_semana_clave[$ws][$clave] = $vacio_colores;
-        $hecho_por_semana_clave[$ws][$clave][$color]++;
-    }
-    restore_current_blog();
-
-    // Resuelve cada clave de equipador del bloke a un trabajador real cuando no es ambiguo, para
-    // que "hecho" se sume siempre bajo el mismo workerId tenga o no asignación esa semana.
-    $hecho_por_semana_workerid = array();
-    $hecho_por_semana_sinlink = array();
-    foreach ($hecho_por_semana_clave as $ws_h => $por_clave) {
-        foreach ($por_clave as $clave => $colores) {
-            $wid = $worker_por_clave[$clave] ?? false;
-            if ($wid) {
-                $hecho_por_semana_workerid[$ws_h][$wid] = $colores;
-            } else {
-                $hecho_por_semana_sinlink[$ws_h][$clave] = $colores;
-            }
+        $wid = $worker_por_clave[$clave] ?? false;
+        if ($wid) {
+            if (!isset($hecho_por_semana_workerid[$ws][$wid])) $hecho_por_semana_workerid[$ws][$wid] = $vacio_colores;
+            $hecho_por_semana_workerid[$ws][$wid][$color]++;
+        } else {
+            if (!isset($hecho_por_semana_sinlink[$ws][$clave])) $hecho_por_semana_sinlink[$ws][$clave] = $vacio_colores;
+            $hecho_por_semana_sinlink[$ws][$clave][$color]++;
         }
     }
+    restore_current_blog();
 
     // --- Ensambla la salida: una fila por persona asignada esa semana, más (si publicó sin
     // asignación esa semana, p. ej. eventual, o su equipador no se pudo enlazar) una fila aparte. ---
@@ -26021,10 +26039,39 @@ function progreso_equip_build_week_detail($week_id) {
     foreach ($assignments as $a) $nombres_por_assignment[intval($a['id'])] = $a['worker_name'];
     $reales_por_assignment = progreso_equip_contar_blokes_reales_semana($week['start_date'], $nombres_por_assignment, $bloke_post_ids_ya_enlazados);
 
-    $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment, $hours_summary_por_assignment) {
+    // 19/12 ("Subzonas más visual", punto 5): lo que no se terminó de la semana anterior para la
+    // misma persona — sus bloques planificados todavía sin enlazar a un bloke publicado, que por
+    // eso tampoco cuentan como "hecho" en Estadísticas (ver progreso_equip_stats_equipacion_
+    // semanal(), que atribuye un bloke enlazado a la semana de SU bloque, no a la semana en que se
+    // publicó) — así lo que se retrasa de una semana a la siguiente sigue "faltando" en la semana
+    // original. Regla interna: no lleva ningún texto de aviso ni de norma en ninguna pantalla.
+    $semana_anterior = date('Y-m-d', strtotime($week['start_date']) - 7 * 86400);
+    $worker_ids_semana = array_values(array_unique(array_map(function($a) { return intval($a['worker_id']); }, $assignments)));
+    $pendiente_por_worker = array();
+    if ($worker_ids_semana) {
+        $ph_w = implode(',', array_fill(0, count($worker_ids_semana), '%d'));
+        $filas_pend = $wpdb->get_results($wpdb->prepare(
+            "SELECT a.worker_id, b.grade_color, COUNT(*) as n
+             FROM " . progreso_equip_table('blocks') . " b
+             JOIN " . progreso_equip_table('assignments') . " a ON a.id = b.assignment_id
+             JOIN " . progreso_equip_table('weeks') . " w ON w.id = a.week_id
+             WHERE w.start_date = %s AND a.removed_at IS NULL AND b.bloke_post_id IS NULL AND a.worker_id IN ($ph_w)
+             GROUP BY a.worker_id, b.grade_color",
+            $semana_anterior, ...$worker_ids_semana
+        ), ARRAY_A);
+        foreach ($filas_pend as $fp) {
+            $wid = intval($fp['worker_id']);
+            if (!isset($pendiente_por_worker[$wid])) $pendiente_por_worker[$wid] = array('total' => 0, 'porColor' => array());
+            $pendiente_por_worker[$wid]['total'] += intval($fp['n']);
+            $pendiente_por_worker[$wid]['porColor'][$fp['grade_color']] = intval($fp['n']);
+        }
+    }
+
+    $out_assignments = array_map(function($a) use ($tasks_by_assignment, $blocks_by_assignment, $reales_por_assignment, $hours_summary_por_assignment, $pendiente_por_worker) {
         $id = intval($a['id']);
+        $wid = intval($a['worker_id']);
         return array(
-            'id' => $id, 'workerId' => intval($a['worker_id']), 'workerName' => $a['worker_name'], 'isLead' => (bool) $a['is_lead'],
+            'id' => $id, 'workerId' => $wid, 'workerName' => $a['worker_name'], 'isLead' => (bool) $a['is_lead'],
             'subzones' => array_values(array_filter(array_map('intval', explode(',', $a['subzones'])))),
             'blocksMin' => intval($a['blocks_min']), 'blocksMax' => intval($a['blocks_max']), 'status' => $a['status'],
             'workDays' => array_values(array_filter(explode(',', $a['work_days']))),
@@ -26035,6 +26082,7 @@ function progreso_equip_build_week_detail($week_id) {
             // v30: cuántos bloques quedan por crear esta semana (null = el apartado "Poner
             // bloques" no sale para esta persona esta semana).
             'blocksObjetivo' => $a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : null,
+            'pendienteSemanaAnterior' => isset($pendiente_por_worker[$wid]) ? $pendiente_por_worker[$wid] : null,
         );
     }, $assignments);
 

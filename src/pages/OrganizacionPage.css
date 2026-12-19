@@ -417,6 +417,7 @@
 }
 .org__assignment-name { font-weight: 700; color: var(--color-text-primary); margin: 0 0 4px; font-size: 0.9rem; }
 .org__assignment-tasks { font-size: 0.8rem; color: var(--color-text-secondary); margin: 0; }
+.org__assignment-tasks--pendiente { color: var(--state-warn); font-weight: 700; }
 
 .org__grade-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .org__grade-table th, .org__grade-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--color-border); color: var(--color-text-primary); }
