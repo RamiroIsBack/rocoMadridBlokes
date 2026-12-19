@@ -1340,13 +1340,17 @@
 /* Casillas grandes para el dedo (≥44px, igual que el mínimo táctil recomendado) — con scroll en
    las dos direcciones (y zoom nativo del navegador, no se bloquea) si el panel es grande. */
 .org__panel-grid-wrap { overflow: auto; max-height: 60vh; border: 1px solid rgba(0,0,0,0.25); border-radius: 6px; background: rgba(0,0,0,0.06); }
-.org__panel-grid-wood { display: grid; width: max-content; padding: 10px; gap: 4px; }
+/* 19/12 (Ramiro — "se agrupan a la izquierda"): width:max-content + columnas fijas de 44px
+   dejaba la cuadrícula más estrecha que el panel de madera, pegada a la izquierda con hueco a la
+   derecha. Ahora la cuadrícula ocupa todo el ancho del panel y las columnas son flexibles
+   (mínimo 40px, como el mínimo táctil), repartidas de borde a borde igual que en la foto. */
+.org__panel-grid-wood { display: grid; width: 100%; padding: 10px; gap: 6px; }
 .org__panel-grid-cell {
   display: flex; align-items: center; justify-content: center;
   font-size: 0.72rem; font-weight: 700; color: #2a1a0d; min-height: 20px;
 }
 .org__panel-spider {
-  width: 44px; height: 44px; min-height: 44px; border-radius: 50%;
+  width: 100%; aspect-ratio: 1; min-width: 40px; min-height: 40px; border-radius: 50%;
   border: 2px solid #5c3a1e; background: #22c55e;
   font-size: 1.1rem; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 2px rgba(0,0,0,0.15);
 }

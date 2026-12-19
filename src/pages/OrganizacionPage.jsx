@@ -929,7 +929,7 @@ function PanelesModal({ modo, onClose }) {
                   </button>
                 )}
                 <div className="org__panel-grid-wrap">
-                  <div className="org__panel-grid-wood" style={{ gridTemplateColumns: `22px repeat(${panel.cols}, 44px)` }}>
+                  <div className="org__panel-grid-wood" style={{ gridTemplateColumns: `22px repeat(${panel.cols}, minmax(40px, 1fr))` }}>
                     <div className="org__panel-grid-cell org__panel-grid-cell--head" />
                     {colOrder.map(c => (
                       <div key={`h${c}`} className="org__panel-grid-cell org__panel-grid-cell--head">{letraColumna(c)}</div>

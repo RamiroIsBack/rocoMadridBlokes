@@ -25670,23 +25670,40 @@ function progreso_equip_stats_equipacion_semanal($request) {
         }
     }
 
-    // --- Hecho: blokes reales publicados (blog 1), con el mismo criterio de deduplicado que
-    // progreso_equip_contar_blokes_reales_semana — generalizado a varias semanas de una vez. ---
-    $excluir_post_ids = array_values(array_filter(array_map('intval', $wpdb->get_col(
-        "SELECT bloke_post_id FROM {$blocks_table} WHERE bloke_post_id IS NOT NULL"
-    ))));
+    // --- Trabajadores (todos, no solo los de esta semana): para enlazar un bloke "hecho" sin
+    // asignación esa semana con su trabajador real por nombre, y que no salga dos veces (p. ej.
+    // "Sara" por la asignación y "sara" por el slug del equipador de la ficha del bloke — bug
+    // reportado 19/12). Normaliza el nombre COMPLETO (no solo la primera palabra): así el slug
+    // "alvaro" enlaza con el trabajador "Álvaro" pero no con uno de varias palabras como
+    // "Álvaro V." (normaliza a "alvarov", no coincide) — y si dos trabajadores normalizan igual,
+    // no se enlaza ninguno (ambiguo) en vez de adivinar.
     $normaliza = function($s) {
         $s = strtolower(remove_accents(trim((string) $s)));
-        $s = preg_replace('/[^a-z0-9\s]/', '', $s);
-        $partes = preg_split('/\s+/', trim($s));
-        return $partes[0] ?? '';
+        return preg_replace('/[^a-z0-9]/', '', $s);
     };
+    $todos_workers = $wpdb->get_results("SELECT id, name FROM {$workers_table}", ARRAY_A);
+    $worker_por_clave = array();
+    $nombre_por_worker_id = array();
+    foreach ($todos_workers as $w) {
+        $wid = intval($w['id']);
+        $nombre_por_worker_id[$wid] = $w['name'];
+        $clave = $normaliza($w['name']);
+        if ($clave === '') continue;
+        $worker_por_clave[$clave] = array_key_exists($clave, $worker_por_clave) ? false : $wid;
+    }
+
+    // --- Hecho: blokes reales publicados (blog 1). 19/12 (bug "semana vacía"): antes se excluían
+    // aquí todos los posts ya enlazados a un bloque (bloke_post_id), pensado para no duplicar la
+    // cuenta de "N puestos (X aquí + Y en Crear bloke)" de Organización — pero aquí "hecho" y
+    // "planificado" son dos cosas distintas (publicado vs. asignación/bloque planificado) que
+    // nunca se suman entre sí, así que esa exclusión solo hacía desaparecer blokes publicados y
+    // enlazados de "hecho" sin contarlos en ningún otro sitio. Cada bloke cuenta exactamente una
+    // vez, esté o no enlazado. ---
     switch_to_blog(1);
     $post_ids = $wpdb->get_col($wpdb->prepare(
         "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'blokes' AND post_status IN ('publish', 'draft') AND DATE(post_date) BETWEEN %s AND %s",
         $desde, $rango_fin
     ));
-    if ($excluir_post_ids) $post_ids = array_values(array_diff(array_map('intval', $post_ids), $excluir_post_ids));
     $hecho_por_semana_clave = array();
     $nombre_mostrado_por_clave = array();
     foreach ($post_ids as $post_id) {
@@ -25707,27 +25724,54 @@ function progreso_equip_stats_equipacion_semanal($request) {
     }
     restore_current_blog();
 
+    // Resuelve cada clave de equipador del bloke a un trabajador real cuando no es ambiguo, para
+    // que "hecho" se sume siempre bajo el mismo workerId tenga o no asignación esa semana.
+    $hecho_por_semana_workerid = array();
+    $hecho_por_semana_sinlink = array();
+    foreach ($hecho_por_semana_clave as $ws_h => $por_clave) {
+        foreach ($por_clave as $clave => $colores) {
+            $wid = $worker_por_clave[$clave] ?? false;
+            if ($wid) {
+                $hecho_por_semana_workerid[$ws_h][$wid] = $colores;
+            } else {
+                $hecho_por_semana_sinlink[$ws_h][$clave] = $colores;
+            }
+        }
+    }
+
     // --- Ensambla la salida: una fila por persona asignada esa semana, más (si publicó sin
-    // asignación esa semana, p. ej. eventual) una fila aparte solo con lo hecho. ---
+    // asignación esa semana, p. ej. eventual, o su equipador no se pudo enlazar) una fila aparte. ---
     $semanas_out = array();
     foreach ($semanas as $ws) {
         $personas = array();
-        $claves_usadas = array();
+        $workerids_usados = array();
         foreach (($assig_ids_por_semana[$ws] ?? array()) as $aid) {
-            $nombre = $nombre_por_semana_assig[$ws][$aid];
-            $clave = $normaliza($nombre);
-            if ($clave === '') $clave = '(sin_equipador)';
-            $claves_usadas[$clave] = true;
+            $wid = $worker_id_por_assig[$aid];
+            $workerids_usados[$wid] = true;
+            $planificado = $planificado_por_semana_assig[$ws][$aid] ?? $vacio_colores;
+            // 19/12 (bug "objetivo a 0"): blocksObjetivo puede quedarse a 0 aunque esa semana haya
+            // bloques planificados de verdad — en ese caso el objetivo real es ese planificado.
+            $objetivo = $objetivo_por_semana_assig[$ws][$aid];
+            if ($objetivo === 0 && array_sum($planificado) > 0) $objetivo = array_sum($planificado);
             $personas[] = array(
-                'workerId' => $worker_id_por_assig[$aid],
-                'workerName' => $nombre,
-                'objetivo' => $objetivo_por_semana_assig[$ws][$aid],
-                'hecho' => $hecho_por_semana_clave[$ws][$clave] ?? $vacio_colores,
-                'planificado' => $planificado_por_semana_assig[$ws][$aid] ?? $vacio_colores,
+                'workerId' => $wid,
+                'workerName' => $nombre_por_semana_assig[$ws][$aid],
+                'objetivo' => $objetivo,
+                'hecho' => $hecho_por_semana_workerid[$ws][$wid] ?? $vacio_colores,
+                'planificado' => $planificado,
             );
         }
-        foreach (($hecho_por_semana_clave[$ws] ?? array()) as $clave => $colores) {
-            if (isset($claves_usadas[$clave])) continue;
+        foreach (($hecho_por_semana_workerid[$ws] ?? array()) as $wid => $colores) {
+            if (isset($workerids_usados[$wid])) continue;
+            $personas[] = array(
+                'workerId' => $wid,
+                'workerName' => $nombre_por_worker_id[$wid] ?? '?',
+                'objetivo' => null,
+                'hecho' => $colores,
+                'planificado' => $vacio_colores,
+            );
+        }
+        foreach (($hecho_por_semana_sinlink[$ws] ?? array()) as $clave => $colores) {
             $personas[] = array(
                 'workerId' => null,
                 'workerName' => $nombre_mostrado_por_clave[$clave] ?? $clave,
