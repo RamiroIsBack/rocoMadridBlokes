@@ -832,6 +832,13 @@
 /* 15/12 ("fijar a un día"): 📌 ya fijada — mismo icono que "fijar", pero con fondo propio para
    que se note que es "desfijar" (quitar la chincheta) y no "fijar" otra vez. */
 .org__tile-icon-btn--pinned { background: #fde68a; border-color: #d4a017; }
+/* 19/12 ("Cada día hasta terminar"): "🏁 Terminado del todo" vive fuera de .org__tile-actions
+   (siempre visible, no escondido tras el hover) — ancho propio con texto, no un icono suelto. */
+.org__tile-icon-btn--ciclo {
+  width: auto; flex: 0 0 auto; align-self: flex-start; margin: 2px 0 0;
+  font-size: 0.72rem; font-weight: 600; color: #166534; border-color: #86a98f; background: #eef7f0;
+}
+.org__task-ciclos { font-style: italic; }
 
 .org__task-rastro { font-size: 0.66rem; color: var(--color-text-secondary); font-style: italic; }
 .org__task--retrasada { border-color: #c8961e; background: #fdf0d8; }

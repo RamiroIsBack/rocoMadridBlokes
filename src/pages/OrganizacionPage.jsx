@@ -477,7 +477,7 @@ export default function OrganizacionPage() {
             Semana — antes se pintaba después de SemanaView, con ningún motivo técnico para eso. */}
         {view === 'semana' && <MiParteCompesHoy config={config} competitions={competitions} />}
 
-        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} />}
+        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} onConfigChanged={reloadConfig} />}
         {view === 'tareas' && <TareasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'normas' && <NormasView config={config} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'compe' && <CompeView config={config} workers={workers} canManage={canManage} workerId={workerId} />}
@@ -1171,7 +1171,7 @@ function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBloc
 }
 
 // ─── Semana ───────────────────────────────────────────────────────────
-function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, onWorkersChanged }) {
+function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, onWorkersChanged, onConfigChanged }) {
   const isMobile = useIsMobile()
   const [weeks, setWeeks] = useState([])
   const [detail, setDetail] = useState(null)
@@ -1396,6 +1396,19 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     try { await api('DELETE', `/equipacion/tasks/${taskId}`) } catch { showToast('No se ha podido quitar la tarea.') }
     await openWeek(detail.id)
     setDeletingTask(null)
+  }
+
+  // 19/12 ("Cada día hasta terminar"): "Terminado del todo" en la tarjeta — cierra el ciclo de
+  // esta tarea y borra sus futuras pendientes, mismo permiso que marcar "hecha" (cualquier
+  // equipador puede cerrar su propio ciclo).
+  const [cerrandoCiclo, setCerrandoCiclo] = useState(null)
+  const cerrarCiclo = async taskId => {
+    if (!window.confirm('¿Dar este ciclo por terminado del todo? No se puede deshacer.')) return
+    setCerrandoCiclo(taskId)
+    try { await api('POST', `/equipacion/tasks/${taskId}/cerrar-ciclo`) } catch (e) { showToast(e.message) }
+    await openWeek(detail.id)
+    await onConfigChanged?.()
+    setCerrandoCiclo(null)
   }
 
   // "⧉ Duplicar a..." (Ramiro 12/11 11:40): copia independiente de la tarea para cada persona
@@ -1742,6 +1755,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             onPinBlock={pinBlock}
             onUnpinBlock={unpinBlock}
             pinningId={pinningId}
+            onCerrarCiclo={cerrarCiclo}
+            cerrandoCiclo={cerrandoCiclo}
           />
         ) : (
         <>
@@ -1833,6 +1848,9 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
                     otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
                     onReassign={reassignTask}
+                    cicloProgreso={cicloProgresoTexto(t, config)}
+                    onCerrarCiclo={t.cycleId ? cerrarCiclo : null}
+                    cerrandoCiclo={cerrandoCiclo === t.id}
                   />
                 )
               }
@@ -2267,6 +2285,18 @@ function formatMinutosRestantes(min) {
   const m = abs % 60
   const texto = h > 0 ? `${h}h${m > 0 ? ` ${m}min` : ''}` : `${m} min`
   return neg ? `-${texto}` : texto
+}
+// 19/12 ("Cada día hasta terminar"): "3h30 de ~10h" para la tarjeta de una tarea de un ciclo
+// abierto — null si la tarea no tiene ciclo (periodicidad normal) o config.ciclos aún no ha
+// llegado. durationMin del tipo es solo orientativo (progreso_equip_ciclos_catalogo() no lo
+// necesita para calcular minutosTotales, que sale de días hechos × tiempoAsignacionMin).
+function cicloProgresoTexto(t, config) {
+  if (!t.cycleId) return null
+  const tipo = config?.taskTypes?.find(x => x.id === t.taskTypeId)
+  const ciclos = config?.ciclos?.[t.taskTypeId]
+  if (!ciclos?.abierto) return null
+  const hecho = formatMinutosRestantes(ciclos.abierto.minutosTotales)
+  return tipo?.durationMin ? `${hecho} de ~${formatMinutosRestantes(tipo.durationMin)}` : hecho
 }
 // Bloque 4: agrupa las tareas (ya ordenadas) de una persona por el día de la pila — cada día de
 // hoursSummary.days sale siempre, aunque esté vacío; lo que no caiga en ninguno (no debería
@@ -3081,7 +3111,7 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
 // histórico de lo que se fue quedando atrás.
 function TaskTile({
   task, typeName, durationMin, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
-  otherAssignments, onReassign, diasSemana, onPinDay, onUnpin, pinning,
+  otherAssignments, onReassign, diasSemana, onPinDay, onUnpin, pinning, cicloProgreso, onCerrarCiclo, cerrandoCiclo,
 }) {
   // 17/11 punto B.5: "se mantiene el arrastre con ratón. Además, Reasignar a… en el ⋯, para que
   // el móvil y el ordenador hagan lo mismo" — alternativa de un clic al arrastre (que sigue
@@ -3159,7 +3189,16 @@ function TaskTile({
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
+        {cicloProgreso && <span className="org__tile-badge org__tile-badge--discreto">{cicloProgreso}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
+        {onCerrarCiclo && (
+          <button
+            type="button" className="org__tile-icon-btn org__tile-icon-btn--ciclo"
+            onPointerDown={e => e.stopPropagation()}
+            onClick={() => onCerrarCiclo(task.id)}
+            disabled={cerrandoCiclo} title="Terminado del todo: cierra este ciclo"
+          >{cerrandoCiclo ? '…' : '🏁 Terminado del todo'}</button>
+        )}
       </div>
       {/* 17/11 punto B.2: "tarjeta de una línea... iconos pequeños que aparecen al pasar el
           ratón, quitar los 4 botones grandes" — antes cada acción era su propio botón de ancho
@@ -3303,7 +3342,7 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 function TaskLineaMovil({
   task, typeName, durationMin, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
-  onMoveUp, onMoveDown, diasSemana, pinning, onPinDay, onUnpin,
+  onMoveUp, onMoveDown, diasSemana, pinning, onPinDay, onUnpin, cicloProgreso, onCerrarCiclo, cerrandoCiclo,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   // 17/12 ("cuadrícula de arañas por panel", "móvil primero, la hace Luis con el dedo"): botón
@@ -3342,6 +3381,7 @@ function TaskLineaMovil({
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
+        {cicloProgreso && <span className="org__tile-badge org__tile-badge--discreto">{cicloProgreso}</span>}
         {rastro && <span className="org__task-rastro">{rastro}</span>}
       </div>
       {/* 12/12 (fase 2, bloque 6): flechas arriba/abajo — alternativa táctil al arrastre del
@@ -3371,6 +3411,8 @@ function TaskLineaMovil({
           pinned={task.pinned} diasSemana={diasSemana} pinning={pinning}
           onPinDay={date => { onPinDay(date); setMenuOpen(false) }}
           onUnpin={() => { onUnpin(); setMenuOpen(false) }}
+          onCerrarCiclo={onCerrarCiclo ? () => { onCerrarCiclo(task.id); setMenuOpen(false) } : null}
+          cerrandoCiclo={cerrandoCiclo}
         />
       )}
       {paneles && <PanelesModal modo={esRevisarPaneles ? 'revisar' : 'poner'} onClose={() => setPaneles(false)} />}
@@ -3388,7 +3430,7 @@ function TaskLineaMovil({
 // "📌 Desfijar" directo (sin sub-hoja, no hace falta elegir nada para volver al automático).
 function TaskActionsMenu({
   onClose, done, onToggleDone, canPostpone, postponing, canManage, movedAway, deleting, onPostpone, onEdit, onDuplicate, onReassign, onConfirmDelete,
-  pinned, diasSemana, pinning, onPinDay, onUnpin,
+  pinned, diasSemana, pinning, onPinDay, onUnpin, onCerrarCiclo, cerrandoCiclo,
 }) {
   const [confirmandoQuitar, setConfirmandoQuitar] = useState(false)
   const [moviendoDia, setMoviendoDia] = useState(false)
@@ -3420,6 +3462,7 @@ function TaskActionsMenu({
     <div className="org__tm-menu-overlay" onClick={onClose}>
       <div className="org__tm-menu" onClick={e => e.stopPropagation()}>
         <button type="button" onClick={onToggleDone}>{done ? '☐ Desmarcar hecha' : '✓ Marcar hecha'}</button>
+        {onCerrarCiclo && <button type="button" onClick={onCerrarCiclo} disabled={cerrandoCiclo}>🏁 {cerrandoCiclo ? 'Cerrando…' : 'Terminado del todo'}</button>}
         {canPostpone && <button type="button" onClick={onPostpone} disabled={postponing}>→ Semana siguiente</button>}
         {canManage && !movedAway && <button type="button" onClick={onEdit}>✎ Editar</button>}
         {canManage && !pinned && (diasSemana || []).length > 0 && <button type="button" onClick={() => setMoviendoDia(true)}>📌 Mover a…</button>}
@@ -3446,6 +3489,7 @@ function MisTareasMovil({
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
   moverTarea, moverPieza, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
   weekStart, onPinTask, onUnpinTask, onPinBlock, onUnpinBlock, pinningId,
+  onCerrarCiclo, cerrandoCiclo,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -3516,6 +3560,9 @@ function MisTareasMovil({
           pinning={pinningId === t.id}
           onPinDay={date => onPinTask(t.id, date)}
           onUnpin={() => onUnpinTask(t.id)}
+          cicloProgreso={cicloProgresoTexto(t, config)}
+          onCerrarCiclo={t.cycleId ? onCerrarCiclo : null}
+          cerrandoCiclo={cerrandoCiclo === t.id}
         />
       )
     }
@@ -3749,6 +3796,7 @@ function TareasView({ config, workers, canManage, onConfigChanged }) {
       preferredDay: t.preferredDay || '', subzone: t.subzone ?? '', durationMin: t.durationMin ?? '',
       leadOnly: !!t.leadOnly, preferredWorkers: t.preferredWorkers || [], zonaId: t.zonaId ?? '',
       tiempoAsignacionMin: t.tiempoAsignacionMin ?? 30, periodicidadModo: t.periodicidadModo || 'semanas',
+      cicloSemanas: t.cicloSemanas ?? 13,
     })
   }
   const save = async id => {
@@ -3774,7 +3822,7 @@ function TareasView({ config, workers, canManage, onConfigChanged }) {
           <span className="org__task-name">{t.name}</span>
           {t.description && <span className="org__task-params">{t.description}</span>}
           <span className="org__task-params">
-            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : t.periodicidadModo === 'bloques' ? 'con los bloques (al equipar)' : t.periodicidadModo === 'diaria' ? 'diaria (todos los días de trabajo de la persona preferida)' : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
+            {t.periodicidadModo === 'compe' ? 'semana de compe y la siguiente' : t.periodicidadModo === 'bloques' ? 'con los bloques (al equipar)' : t.periodicidadModo === 'diaria' ? 'diaria (todos los días de trabajo de la persona preferida)' : t.periodicidadModo === 'ciclo' ? `cada día hasta terminar (ciclo de ${t.cicloSemanas ?? 13} semana(s))` : `cada ${t.periodicityWeeks ?? 1} semana(s)`}
             {t.preferredDay ? ` · ${DAY_LABEL[t.preferredDay] || t.preferredDay}` : ''}{t.subzone ? ` · subzona #${t.subzone}` : ''}
             {' · '}{t.tiempoAsignacionMin ?? 30} min por asignación{t.durationMin ? ` de ${t.durationMin} min totales` : ''}
             {t.leadOnly ? ' · siempre al responsable' : ''}{t.zonaId != null ? ` · solo zona ${zonas.find(z => z.id === t.zonaId)?.nombre || `#${t.zonaId}`}` : ''}
@@ -3782,6 +3830,20 @@ function TareasView({ config, workers, canManage, onConfigChanged }) {
           {t.preferredWorkers?.length > 0 && (
             <span className="org__task-params">preferido: {t.preferredWorkers.map(id => workers.find(w => w.id === id)?.name || `#${id}`).join(', ')}</span>
           )}
+          {t.periodicidadModo === 'ciclo' && (() => {
+            const ciclos = config.ciclos?.[t.id]
+            if (!ciclos) return null
+            return (
+              <span className="org__task-params org__task-ciclos">
+                {ciclos.abierto
+                  ? `ciclo abierto desde ${ciclos.abierto.startDate}: ${formatMinutosRestantes(ciclos.abierto.minutosTotales)}${t.durationMin ? ` de ~${formatMinutosRestantes(t.durationMin)}` : ''} (${ciclos.abierto.dias} día(s))`
+                  : 'sin ningún ciclo abierto ahora mismo'}
+                {ciclos.historial?.length > 0 && (
+                  <> — histórico: {ciclos.historial.map(c => `${c.startDate} → ${(c.closedAt || '').slice(0, 10)} (${formatMinutosRestantes(c.minutosTotales)}, ${c.quien || 'nadie'})`).join('; ')}</>
+                )}
+              </span>
+            )
+          })()}
           {canManage && (
             <span className="org__periodicity-edit">
               <button className="org__link-btn" onClick={() => startEdit(t)}>Editar</button>
@@ -4432,6 +4494,7 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, taskTypeId, o
           <option value="compe">Semana de compe y la siguiente</option>
           <option value="bloques">Con los bloques (al equipar)</option>
           <option value="diaria">Diaria (todos los días de la persona preferida)</option>
+          <option value="ciclo">Cada día hasta terminar (ciclo)</option>
         </select>
       </div>
       {(form.periodicidadModo || 'semanas') === 'semanas' && (
@@ -4444,6 +4507,14 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, taskTypeId, o
       )}
       {form.periodicidadModo === 'diaria' && (
         <p className="org__hint">Al crear cada semana, se crea una tarea por cada día que trabaje la persona preferida (más abajo) — ya fijada a ese día (📌). Hace falta al menos una persona preferida.</p>
+      )}
+      {form.periodicidadModo === 'ciclo' && (
+        <>
+          <div className="org__add-row"><label>Reinicia el ciclo cada</label>
+            <span>cada <input type="number" min="1" max="52" value={form.cicloSemanas ?? 13} onChange={e => set('cicloSemanas', Number(e.target.value))} /> semana(s), contando desde que empezó el ciclo anterior</span>
+          </div>
+          <p className="org__hint">Como «Diaria», pero el ciclo sigue abierto varias semanas: mientras esté abierto, se sigue creando una tarea cada día que trabaje la persona preferida (fijada a ese día, 📌). No se abre uno nuevo hasta que toque Y el anterior ya se haya cerrado a mano con «Terminado del todo» en la tarjeta. «Tiempo por asignación» es el rato que se dedica cada día; «Duración total para completarla» es solo orientativa, para ver el progreso — no cierra el ciclo por sí sola. Hace falta al menos una persona preferida.</p>
+        </>
       )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>
@@ -4504,7 +4575,7 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, taskTypeId, o
 function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
   const [form, setForm] = useState({
     name: '', description: '', periodicityWeeks: 1, periodicidadModo: 'semanas', preferredDay: '', subzone: '',
-    durationMin: '', tiempoAsignacionMin: 30, leadOnly: false, zonaId: '',
+    durationMin: '', tiempoAsignacionMin: 30, leadOnly: false, zonaId: '', cicloSemanas: 13,
   })
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
@@ -4527,6 +4598,7 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
           <option value="compe">Semana de compe y la siguiente</option>
           <option value="bloques">Con los bloques (al equipar)</option>
           <option value="diaria">Diaria (todos los días de la persona preferida)</option>
+          <option value="ciclo">Cada día hasta terminar (ciclo)</option>
         </select>
       </div>
       {(form.periodicidadModo || 'semanas') === 'semanas' && (
@@ -4539,6 +4611,14 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
       )}
       {form.periodicidadModo === 'diaria' && (
         <p className="org__hint">Al crear cada semana, se crea una tarea por cada día que trabaje la persona preferida (más abajo) — ya fijada a ese día (📌). Hace falta al menos una persona preferida.</p>
+      )}
+      {form.periodicidadModo === 'ciclo' && (
+        <>
+          <div className="org__add-row"><label>Reinicia el ciclo cada</label>
+            <span>cada <input type="number" min="1" max="52" value={form.cicloSemanas ?? 13} onChange={e => set('cicloSemanas', Number(e.target.value))} /> semana(s), contando desde que empezó el ciclo anterior</span>
+          </div>
+          <p className="org__hint">Como «Diaria», pero el ciclo sigue abierto varias semanas: mientras esté abierto, se sigue creando una tarea cada día que trabaje la persona preferida (fijada a ese día, 📌). No se abre uno nuevo hasta que toque Y el anterior ya se haya cerrado a mano con «Terminado del todo» en la tarjeta. Hace falta al menos una persona preferida.</p>
+        </>
       )}
       <div className="org__add-row"><label>Día preferido</label>
         <select value={form.preferredDay} onChange={e => set('preferredDay', e.target.value)}>

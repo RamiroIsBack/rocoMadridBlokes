@@ -1764,6 +1764,11 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/tasks/(?P<id>\d+)/postpone', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_postpone_task', 'permission_callback' => $equip_jefe_perm,
     ));
+    // "Terminado del todo" (19/12, "Cada día hasta terminar"): mismo nivel que marcar "hecha" —
+    // cualquier equipador puede cerrar su propio ciclo, no solo jefe/socio.
+    register_rest_route('progreso/v1', '/equipacion/tasks/(?P<id>\d+)/cerrar-ciclo', array(
+        'methods' => 'POST', 'callback' => 'progreso_equip_cerrar_ciclo_tarea', 'permission_callback' => $equip_perm,
+    ));
     // "⧉ Duplicar a..." (Ramiro 12/11 11:40).
     register_rest_route('progreso/v1', '/equipacion/tasks/(?P<id>\d+)/duplicar', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_duplicar_tarea', 'permission_callback' => $equip_jefe_perm,
@@ -22415,7 +22420,11 @@ function progreso_equip_task_type_fila($r) {
         // progreso_equip_task_types_pack_bloques().
         // 15/12 (Ramiro, "Diaria"): 'diaria' = una tarea por cada día de trabajo de la persona
         // preferida esa semana (ya fijada a ese día) — ver progreso_equip_create_week(), paso 3.5.
-        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe', 'bloques', 'diaria'), true) ? $r['periodicidad_modo'] : 'semanas',
+        // 19/12 (Ramiro, "Cada día hasta terminar"): 'ciclo' = como 'diaria', pero dentro de un
+        // ciclo que sigue abierto varias semanas hasta "Terminado del todo" — ver ciclo_semanas,
+        // cicloSemanas abajo, y progreso_equip_ciclos_catalogo().
+        'periodicidadModo' => in_array($r['periodicidad_modo'] ?? '', array('semanas', 'compe', 'bloques', 'diaria', 'ciclo'), true) ? $r['periodicidad_modo'] : 'semanas',
+        'cicloSemanas' => isset($r['ciclo_semanas']) && $r['ciclo_semanas'] !== null ? intval($r['ciclo_semanas']) : null,
         // 5/12 (Ramiro): zona de la rotación semanal a la que está atado este tipo (null =
         // cualquiera) — distinto de subzone (1-8 dentro de una semana ya asignada).
         'zonaId' => isset($r['zona_id']) && $r['zona_id'] !== null ? intval($r['zona_id']) : null,
@@ -22432,6 +22441,48 @@ function progreso_equip_task_type_fila($r) {
 // administración en Normas (reactivar algo que alguien desactivó por error).
 function progreso_equip_get_all_task_types() {
     return rest_ensure_response(array('success' => true, 'data' => progreso_equip_task_types(true)));
+}
+
+// 19/12 (Ramiro, "Cada día hasta terminar"): para cada tipo de tarea en modo 'ciclo', el ciclo
+// abierto ahora mismo (si hay) y el historial de los cerrados — días trabajados y minutos totales
+// se sacan de las propias tareas (done=1, cycle_id de ese ciclo) por tiempo_asignacion_min del
+// tipo, sin guardar nada aparte; "quién" es la lista de personas distintas que marcaron alguna.
+function progreso_equip_ciclos_catalogo() {
+    global $wpdb;
+    $tasks_table = progreso_equip_table('tasks');
+    $cycles_table = progreso_equip_table('task_cycles');
+    $assignments_table = progreso_equip_table('assignments');
+    $workers_table = progreso_equip_table('workers');
+    $tipos = array_filter(progreso_equip_task_types(true), function($t) { return ($t['periodicidadModo'] ?? '') === 'ciclo'; });
+    $out = array();
+    foreach ($tipos as $t) {
+        $cycles = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$cycles_table} WHERE task_type_id = %s ORDER BY start_date DESC", $t['id']
+        ), ARRAY_A);
+        $filas = array();
+        foreach ($cycles as $c) {
+            $stats = $wpdb->get_row($wpdb->prepare(
+                "SELECT COUNT(*) as dias, GROUP_CONCAT(DISTINCT w.name ORDER BY w.name SEPARATOR ', ') as quien
+                 FROM {$tasks_table} tk
+                 JOIN {$assignments_table} a ON a.id = tk.assignment_id
+                 JOIN {$workers_table} w ON w.id = a.worker_id
+                 WHERE tk.cycle_id = %d AND tk.done = 1",
+                intval($c['id'])
+            ), ARRAY_A);
+            $dias = intval($stats['dias'] ?? 0);
+            $filas[] = array(
+                'id' => intval($c['id']), 'startDate' => $c['start_date'],
+                'closedAt' => $c['closed_at'], 'closedBy' => $c['closed_by'],
+                'dias' => $dias, 'minutosTotales' => $dias * $t['tiempoAsignacionMin'],
+                'quien' => $stats['quien'] ?: null,
+            );
+        }
+        $abierto = null;
+        $historial = array();
+        foreach ($filas as $f) { if (!$f['closedAt']) $abierto = $f; else $historial[] = $f; }
+        $out[$t['id']] = array('abierto' => $abierto, 'historial' => $historial);
+    }
+    return $out;
 }
 
 // POST /equipacion/task-types — nueva tarea de catálogo sin tocar código (creador de tareas de
@@ -22458,7 +22509,8 @@ function progreso_equip_create_task_type($request) {
     // 11/12 (bloque 1): tiempo por asignación, en pasos de 15 min (mínimo 15) — y periodicidad
     // "semana de compe y la siguiente" como alternativa a cada N semanas.
     $tiempo_asignacion = max(15, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 15) * 15);
-    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe', 'bloques', 'diaria'), true) ? $request->get_param('periodicidadModo') : 'semanas';
+    $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe', 'bloques', 'diaria', 'ciclo'), true) ? $request->get_param('periodicidadModo') : 'semanas';
+    $ciclo_semanas = $request->get_param('cicloSemanas');
     $insertado = $wpdb->insert($table, array(
         'id' => $id, 'name' => sanitize_text_field($name),
         'description' => sanitize_textarea_field((string) $request->get_param('description')),
@@ -22470,7 +22522,8 @@ function progreso_equip_create_task_type($request) {
         'zona_id' => ($zona_id !== null && $zona_id !== '') ? intval($zona_id) : null,
         'recurring' => 1, 'active' => 1, 'sort_order' => $max_sort + 1,
         'tiempo_asignacion_min' => $tiempo_asignacion, 'periodicidad_modo' => $periodicidad_modo,
-    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d', '%d', '%s'));
+        'ciclo_semanas' => ($ciclo_semanas !== null && $ciclo_semanas !== '') ? max(1, intval($ciclo_semanas)) : null,
+    ), array('%s', '%s', '%s', '%s', '%d', '%d', '%s', '%d', '%d', '%d', '%d', '%d', '%d', '%d', '%s', '%d'));
     if ($insertado === false) {
         return new WP_Error('db_error', 'No se ha podido crear el tipo: ' . $wpdb->last_error, array('status' => 500));
     }
@@ -22506,8 +22559,12 @@ function progreso_equip_update_task_type($request) {
     }
     if ($request->get_param('periodicidadModo') !== null) {
         $pm = $request->get_param('periodicidadModo');
-        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe', 'bloques', 'diaria'), true) ? $pm : 'semanas';
+        $upd['periodicidad_modo'] = in_array($pm, array('semanas', 'compe', 'bloques', 'diaria', 'ciclo'), true) ? $pm : 'semanas';
         $fmt[] = '%s';
+    }
+    if ($request->get_param('cicloSemanas') !== null) {
+        $cs = $request->get_param('cicloSemanas');
+        $upd['ciclo_semanas'] = ($cs === '' ? null : max(1, intval($cs))); $fmt[] = '%d';
     }
     if ($request->get_param('leadOnly') !== null) { $upd['lead_only'] = $request->get_param('leadOnly') ? 1 : 0; $fmt[] = '%d'; }
     if ($request->get_param('preferredWorkers') !== null) {
@@ -22837,6 +22894,9 @@ function progreso_equip_get_config() {
         'zonasCatalog' => progreso_equip_zonas_catalog(),
         'grades'       => progreso_equip_grades(),
         'taskTypes'    => progreso_equip_task_types(),
+        // 19/12 ("Cada día hasta terminar"): ciclo abierto + historial por tipo de tarea en modo
+        // 'ciclo', para el progreso en la tarjeta y el botón "Terminado del todo".
+        'ciclos'       => progreso_equip_ciclos_catalogo(),
         'rules'        => progreso_equip_rules(),
         'checklistMensual' => progreso_equip_checklist('mensual'),
         'checklistSemanal' => progreso_equip_checklist('semanal'),
@@ -23136,7 +23196,15 @@ function progreso_equip_ensure_tables() {
     // v41 (19/12, Ramiro — "Subzonas más visual"): intro/trave pasan de la subzona a la ZONA
     // (columnas nuevas `intros`/`travesias` en la tabla zonas, ver el aviso junto a su CREATE
     // TABLE más abajo).
-    $version = '41';
+    // v42 (19/12, Ramiro — "Cada día hasta terminar"): nueva periodicidad_modo 'ciclo' para tareas
+    // tipo "ir avanzando un poco cada día hasta terminar" (p. ej. "Dar grasa a los tornillos
+    // Allen..."), distinta de 'diaria' en que el ciclo se abre una vez y sigue abierto varias
+    // semanas hasta que alguien pulse "Terminado del todo" — tabla nueva task_cycles (un ciclo =
+    // abierto/cerrado, con quién y cuánto) y columna nueva task_types.ciclo_semanas (cada cuántas
+    // semanas se abre uno nuevo, contando desde el INICIO del anterior) y tasks.cycle_id (qué
+    // ciclo cubre cada tarea diaria de este modo) — ver progreso_equip_create_week() paso 3.5 y
+    // progreso_equip_cerrar_ciclo_tarea().
+    $version = '42';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23233,9 +23301,11 @@ function progreso_equip_ensure_tables() {
         created_at        datetime            NULL,
         updated_by        varchar(100)        NULL,
         updated_at        datetime            NULL,
+        cycle_id          bigint(20) UNSIGNED NULL,
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id),
-        KEY task_date (task_date)
+        KEY task_date (task_date),
+        KEY cycle_id (cycle_id)
     ) {$charset};");
 
     // v28 — bloque 0: propuesta de cambio de quien no es socio (tipo de tarea, horas de un
@@ -23493,7 +23563,24 @@ function progreso_equip_ensure_tables() {
         zona_id           tinyint(3)   NULL,
         tiempo_asignacion_min smallint(5) NOT NULL DEFAULT 30,
         periodicidad_modo varchar(10) NOT NULL DEFAULT 'semanas',
+        ciclo_semanas     tinyint(3) UNSIGNED NULL,
         PRIMARY KEY (id)
+    ) {$charset};");
+
+    // v42 (19/12, "Cada día hasta terminar"): un ciclo = un periodo abierto de una tarea con
+    // periodicidad_modo 'ciclo', desde que se abre (start_date) hasta que alguien pulsa "Terminado
+    // del todo" en la tarjeta (closed_at/closed_by) — mientras esté abierto, progreso_equip_
+    // create_week() le sigue creando tareas diarias (tasks.cycle_id) en cada semana nueva; cerrado,
+    // no se abre uno nuevo hasta que toque según ciclo_semanas, contando desde este mismo start_date.
+    dbDelta("CREATE TABLE " . progreso_equip_table('task_cycles') . " (
+        id            bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        task_type_id  varchar(40)         NOT NULL,
+        start_date    date                NOT NULL,
+        closed_at     datetime            NULL,
+        closed_by     varchar(100)        NULL,
+        created_at    datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY por_tipo (task_type_id)
     ) {$charset};");
 
     dbDelta("CREATE TABLE " . progreso_equip_table('comp_estrellas_tablet') . " (
@@ -23705,6 +23792,38 @@ function progreso_equip_ensure_tables() {
         "UPDATE " . progreso_equip_table('blocks') . " SET tipo = 'trave' WHERE is_traverse = 1 AND tipo = 'bloke'"
     );
     progreso_equip_migrar_quitar_poner_travesias();
+
+    // 19/12 (Ramiro, "Cada día hasta terminar"): «Dar grasa a los tornillos Allen y ordenarlos
+    // por tamaños» pasa al nuevo modo 'ciclo' — cada 13 semanas (trimestral), preferido Luis, 30
+    // min/día, ~10h estimadas en total (solo orientativo, no cierra el ciclo por sí solo) — con un
+    // ciclo ya abierto desde la semana del 21/12 (progreso_equip_create_week() ya le crea sus
+    // tareas diarias a partir de ahí). Busca el tipo por nombre (no por id/slug) porque el id real
+    // es el slug que generó sanitize_title() al crearlo a mano, no uno fijado en código. Ramiro
+    // ajustará los tiempos más adelante desde Tareas si hace falta.
+    if (!get_option('blokes_equip_ciclo_tornillos_allen_19_12')) {
+        $task_types_table = progreso_equip_table('task_types');
+        $tipo_id = $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$task_types_table} WHERE name LIKE %s ORDER BY id ASC LIMIT 1",
+            'Dar grasa a los tornillos Allen%'
+        ));
+        if ($tipo_id) {
+            $luis_id = $wpdb->get_var("SELECT id FROM " . progreso_equip_table('workers') . " WHERE name LIKE 'Luis%' ORDER BY id ASC LIMIT 1");
+            $wpdb->update($task_types_table, array(
+                'periodicidad_modo' => 'ciclo', 'ciclo_semanas' => 13,
+                'tiempo_asignacion_min' => 30, 'duration_min' => 600,
+                'preferred_workers' => $luis_id ? (string) intval($luis_id) : '',
+            ), array('id' => $tipo_id), array('%s', '%d', '%d', '%d', '%s'), array('%s'));
+            $ya_tiene_ciclo = $wpdb->get_var($wpdb->prepare(
+                "SELECT id FROM " . progreso_equip_table('task_cycles') . " WHERE task_type_id = %s", $tipo_id
+            ));
+            if (!$ya_tiene_ciclo) {
+                $wpdb->insert(progreso_equip_table('task_cycles'), array(
+                    'task_type_id' => $tipo_id, 'start_date' => '2026-12-21', 'created_at' => current_time('mysql'),
+                ), array('%s', '%s', '%s'));
+            }
+        }
+        update_option('blokes_equip_ciclo_tornillos_allen_19_12', 1, false);
+    }
 }
 
 // Migración de una sola vez (13/12, Ramiro): "Poner travesías" desaparece como tarea — las
@@ -25443,6 +25562,9 @@ function progreso_equip_create_week($request) {
         // POR CADA DÍA de trabajo de la persona preferida (paso 3.5, más abajo), no una sola para
         // toda la semana.
         if (($type['periodicidadModo'] ?? 'semanas') === 'diaria') continue;
+        // 19/12 (Ramiro, "Cada día hasta terminar"): igual que 'diaria' — se reparte sola en el
+        // paso 3.6, más abajo, y solo mientras su ciclo siga abierto.
+        if (($type['periodicidadModo'] ?? 'semanas') === 'ciclo') continue;
         // 5/12 (Ramiro): tarea atada a una zona de la rotación (p. ej. "Revisar arañas" solo en
         // la semana de la Cueva) — si el tipo tiene zonaId puesto, solo se propone sola cuando
         // la zona de ESTA semana ($zona_sugerida_id, calculada más arriba) es esa misma; nunca
@@ -25593,6 +25715,66 @@ function progreso_equip_create_week($request) {
                     'original_worker_id' => $info['worker']['id'],
                     'sort_order'         => 300,
                 ), array('%d', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%d', '%d'));
+            }
+        }
+    }
+
+    // 3.6 (Ramiro, 19/12, "Cada día hasta terminar" — primer uso: «Dar grasa a los tornillos
+    // Allen y ordenarlos por tamaños», preferido Luis, cada 13 semanas): como 'diaria' (misma
+    // tarea por cada día de trabajo de la persona preferida, ya fijada a ese día), pero dentro de
+    // un ciclo que sigue abierto varias semanas — se usa el ciclo ya abierto de este tipo si lo
+    // hay; si no hay ninguno abierto, solo se abre uno nuevo cuando ya han pasado ciclo_semanas
+    // desde el INICIO del último (cerrado o no) — si el último sigue abierto, nunca se abre otro
+    // encima, sigue siendo el mismo hasta "Terminado del todo" (progreso_equip_cerrar_ciclo_tarea()).
+    $cycles_table = progreso_equip_table('task_cycles');
+    foreach ($task_types as $type) {
+        if (empty($type['recurring']) || ($type['periodicidadModo'] ?? 'semanas') !== 'ciclo') continue;
+        $ciclo_abierto = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$cycles_table} WHERE task_type_id = %s AND closed_at IS NULL ORDER BY start_date DESC LIMIT 1",
+            $type['id']
+        ), ARRAY_A);
+        if (!$ciclo_abierto) {
+            $ultimo = $wpdb->get_row($wpdb->prepare(
+                "SELECT * FROM {$cycles_table} WHERE task_type_id = %s ORDER BY start_date DESC LIMIT 1",
+                $type['id']
+            ), ARRAY_A);
+            $ciclo_semanas = max(1, intval($type['cicloSemanas'] ?: 13));
+            $toca_abrir = true;
+            if ($ultimo) {
+                $semanas_pasadas = floor((strtotime($start_date) - strtotime($ultimo['start_date'])) / (7 * 86400));
+                $toca_abrir = $semanas_pasadas >= $ciclo_semanas;
+            }
+            if (!$toca_abrir) continue; // el anterior ya está cerrado y todavía no toca otro
+            $wpdb->insert($cycles_table, array(
+                'task_type_id' => $type['id'], 'start_date' => $start_date, 'created_at' => current_time('mysql'),
+            ), array('%s', '%s', '%s'));
+            $ciclo_abierto = array('id' => $wpdb->insert_id);
+        }
+        $cycle_id = intval($ciclo_abierto['id']);
+        $preferidos_aqui = array_values(array_intersect($type['preferredWorkers'], $eligible_worker_ids));
+        foreach ($preferidos_aqui as $wid) {
+            $info = $crew[$wid];
+            if (empty($info['dates'])) continue;
+            $existentes = $wpdb->get_col($wpdb->prepare(
+                "SELECT task_date FROM {$tasks_table} WHERE assignment_id = %d AND task_type_id = %s AND task_date IS NOT NULL",
+                $info['assignment_id'], $type['id']
+            ));
+            $existentes = array_flip($existentes);
+            foreach ($info['dates'] as $date) {
+                if (isset($existentes[$date])) continue;
+                $wpdb->insert($tasks_table, array(
+                    'assignment_id'      => $info['assignment_id'],
+                    'task_type_id'       => $type['id'],
+                    'task_date'          => $date,
+                    'params'             => wp_json_encode(new stdClass()),
+                    'done'               => 0,
+                    'pinned'             => 1,
+                    'status'             => 'pendiente',
+                    'original_date'      => $date,
+                    'original_worker_id' => $info['worker']['id'],
+                    'sort_order'         => 300,
+                    'cycle_id'           => $cycle_id,
+                ), array('%d', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%d', '%d', '%d'));
             }
         }
     }
@@ -25982,6 +26164,10 @@ function progreso_equip_build_week_detail($week_id) {
                 // 15/12 ("fijar a un día"): fijada al día en el que está — el apilado automático
                 // ya no la mueve (ver progreso_equip_recalcular_apilado_semana()).
                 'pinned' => (bool) $t['pinned'],
+                // 19/12 ("Cada día hasta terminar"): ciclo al que pertenece esta tarea diaria (si
+                // es de ese modo) — el frontend compara con el ciclo abierto de config.ciclos para
+                // pintar el progreso y el botón "Terminado del todo".
+                'cycleId' => isset($t['cycle_id']) && $t['cycle_id'] !== null ? intval($t['cycle_id']) : null,
             );
         }
         $blocks = $wpdb->get_results($wpdb->prepare(
@@ -26780,6 +26966,38 @@ function progreso_equip_cerrar_arrastradas($request) {
 // la MISMA persona (si ya no está esa semana, al responsable). Si esa
 // semana siguiente no existe todavía, la tarea queda "retrasada" sin copia
 // — progreso_equip_create_week la recoge sola en cuanto se cree esa semana.
+// POST /equipacion/tasks/{id}/cerrar-ciclo (Ramiro, 19/12, "Cada día hasta terminar"): "Terminado
+// del todo" en la tarjeta — cierra el ciclo de esta tarea (closed_at/closed_by) y borra las
+// tareas futuras aún pendientes de ese mismo ciclo (no toca las ya hechas, que quedan en el
+// histórico de progreso_equip_ciclos_catalogo()); no se vuelve a abrir uno nuevo hasta que toque
+// según ciclo_semanas, contando desde el INICIO de este mismo ciclo. Mismo nivel de permiso que
+// marcar "hecha" (cualquier equipador puede cerrar su propio ciclo), no solo jefe/socio.
+function progreso_equip_cerrar_ciclo_tarea($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $tasks_table = progreso_equip_table('tasks');
+    $cycles_table = progreso_equip_table('task_cycles');
+    $task = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$tasks_table} WHERE id = %d", $id), ARRAY_A);
+    if (!$task) return new WP_Error('not_found', 'Tarea no encontrada.', array('status' => 404));
+    $cycle_id = intval($task['cycle_id'] ?? 0);
+    if (!$cycle_id) return new WP_Error('invalid_data', 'Esta tarea no pertenece a ningún ciclo.', array('status' => 400));
+    $cycle = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$cycles_table} WHERE id = %d", $cycle_id), ARRAY_A);
+    if (!$cycle) return new WP_Error('not_found', 'Ciclo no encontrado.', array('status' => 404));
+    if (!$cycle['closed_at']) {
+        $wpdb->update($cycles_table, array(
+            'closed_at' => current_time('mysql'), 'closed_by' => progreso_equip_actor($request),
+        ), array('id' => $cycle_id), array('%s', '%s'), array('%d'));
+        // Lo ya hecho queda en el histórico; solo se quita lo pendiente (incluido hoy, por si se
+        // cierra antes de marcar la de hoy) para que no se siga repartiendo esta misma tarea.
+        $today = current_time('Y-m-d');
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$tasks_table} WHERE cycle_id = %d AND done = 0 AND task_date >= %s",
+            $cycle_id, $today
+        ));
+    }
+    return rest_ensure_response(array('success' => true));
+}
+
 function progreso_equip_postpone_task($request) {
     global $wpdb;
     $id = intval($request['id']);
