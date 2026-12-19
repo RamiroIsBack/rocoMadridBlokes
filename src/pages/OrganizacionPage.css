@@ -1380,3 +1380,30 @@
 
 .org__objetivo-equipo-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 10px 0; }
 .org__objetivo-equipo-row label { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; }
+
+/* 19/12 ("Subzonas más visual"): cabecera de sección con botón Editar/Cancelar a la derecha
+   (punto 6 — mismo patrón de lectura/edición en todas las secciones de Normas), mapa más grande
+   para la vista de lectura de Subzonas (punto 2 — ancho completo en móvil) y tarjetas por zona
+   con sus subzonas como chips de color. */
+.org__section-header-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.org__section-header-row--end { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+.org__section-title--sub { font-size: 0.92rem; margin-top: 14px; }
+
+.org__zonas-mapa-wrap--subzonas { max-width: 640px; }
+@media (max-width: 480px) {
+  .org__zonas-mapa-wrap--subzonas { max-width: 100%; }
+}
+
+.org__zonas-cards { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; }
+.org__zona-card {
+  border: 1px solid var(--color-border); border-left: 6px solid #888; border-radius: var(--radius-sm);
+  padding: 10px 14px;
+}
+.org__zona-card-title { font-weight: 800; font-size: 1.02rem; margin: 0 0 8px; }
+.org__zona-card-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.org__zona-chip { padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; color: #fff; text-shadow: 0 1px 1px rgba(0,0,0,0.35); }
+.org__zona-card-extra { font-size: 0.82rem; color: var(--color-text-secondary); margin: 2px 0; }
+.org__zona-card-total { font-weight: 800; margin: 6px 0 2px; }
+.org__zonas-total-general { margin-top: 10px; font-weight: 800; text-align: center; }
+
+.org__rule-read-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 6px 0; }

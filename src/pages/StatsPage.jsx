@@ -124,11 +124,14 @@ function EquipacionPorSemanasSection() {
     return Array.from(porPersona.values()).sort((a, b) => a.nombre.localeCompare(b.nombre))
   }, [semanas, coloresPermitidos, equipadoresSel])
 
+  // 19/12 ("Subzonas más visual", punto 4): el objetivo de cada semana es el de su propia zona
+  // de la rotación (lo manda ya calculado el backend, `w.objetivoSemana`) — `objetivoEquipo` solo
+  // es el valor por defecto de Normas para semanas sin zona, ya no uno fijo para todas.
   const totalesEquipoPorSemana = useMemo(() => semanas.map(w => {
     const personas = w.porPersona.filter(personaIncluida)
     const hecho = { bloke: 0, intro: 0, trave: 0 }
     personas.forEach(p => coloresPermitidos.forEach(ck => { hecho[EQS_COLOR_TIPO[ck]] += p.hecho?.[ck] || 0 }))
-    return { weekStart: w.weekStart, hecho }
+    return { weekStart: w.weekStart, hecho, objetivoSemana: w.objetivoSemana || objetivoEquipo }
   }), [semanas, coloresPermitidos, equipadoresSel])
 
   // Punto 4: tabla por color — hecho vs planificado, sumado en todo el rango visible.
@@ -245,10 +248,10 @@ function EquipacionPorSemanasSection() {
                       </tr>
                     ))}
                     <tr className="eqs__fila-equipo">
-                      <td>Equipo (vs objetivo semanal)</td>
+                      <td>Equipo (vs objetivo de la zona de esa semana)</td>
                       {totalesEquipoPorSemana.map(t => (
-                        <td key={t.weekStart} title={`Objetivo: ${objetivoEquipo.blokesSemana} bloke + ${objetivoEquipo.traveSemana} trave + ${objetivoEquipo.introSemana} intro`}>
-                          {t.hecho.bloke}/{objetivoEquipo.blokesSemana}b · {t.hecho.trave}/{objetivoEquipo.traveSemana}t · {t.hecho.intro}/{objetivoEquipo.introSemana}i
+                        <td key={t.weekStart} title={`Objetivo: ${t.objetivoSemana.blokesSemana} bloke + ${t.objetivoSemana.traveSemana} trave + ${t.objetivoSemana.introSemana} intro`}>
+                          {t.hecho.bloke}/{t.objetivoSemana.blokesSemana}b · {t.hecho.trave}/{t.objetivoSemana.traveSemana}t · {t.hecho.intro}/{t.objetivoSemana.introSemana}i
                         </td>
                       ))}
                     </tr>

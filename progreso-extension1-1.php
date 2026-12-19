@@ -22218,40 +22218,111 @@ function progreso_equip_subzones() {
 // un socio desde Normas — nombre/zona/color/paneles/bloques objetivo/intro/trave. Las 8 filas las
 // pone progreso_equip_seed_subzonas_if_empty(); no hay alta/baja desde la interfaz (el mapa del
 // frontend, SUBZONA_RECTS, tiene siempre exactamente 8).
+// 19/12 ("Subzonas más visual", punto 1): `zonaLabel` era texto suelto, sin relación con la
+// rotación real (hoy decía "Entrada/Sala Grande izda./Sala Grande dcha./Cueva" mientras la
+// rotación dice "Pasillo/Salón izq./Salón der./Cueva") — en vez de guardar un `zonaId` aparte
+// (que podría desincronizarse de `zonas.subzonas`, la fuente real de qué subzona es de qué
+// zona), se calcula aquí mismo a partir de esa misma tabla. Intro/trave ya no viven en esta fila
+// (ver `progreso_equip_zonas_catalog()`, ahora son por zona).
 function progreso_equip_subzonas_catalog() {
     global $wpdb;
     progreso_equip_ensure_tables();
     $rows = $wpdb->get_results("SELECT * FROM " . progreso_equip_table('equip_subzonas') . " ORDER BY subzone ASC", ARRAY_A);
-    return array_map(function($r) {
+    $zona_por_subzona = array();
+    foreach (progreso_equip_zonas_activas() as $z) {
+        foreach (explode(',', $z['subzonas']) as $sz) {
+            $sz = intval($sz);
+            if ($sz > 0) $zona_por_subzona[$sz] = $z;
+        }
+    }
+    return array_map(function($r) use ($zona_por_subzona) {
+        $sz = intval($r['subzone']);
+        $zona = $zona_por_subzona[$sz] ?? null;
         return array(
-            'subzone' => intval($r['subzone']), 'nombre' => $r['nombre'], 'zonaLabel' => $r['zona_label'],
+            'subzone' => $sz, 'nombre' => $r['nombre'],
+            'zonaId' => $zona ? intval($zona['id']) : null,
+            'zonaNombre' => $zona ? $zona['nombre'] : null,
+            'zonaColor' => $zona ? $zona['color'] : null,
             'color' => $r['color'], 'paneles' => intval($r['paneles']), 'bloquesObjetivo' => intval($r['bloques_objetivo']),
-            'intro' => (bool) $r['intro'], 'trave' => (bool) $r['trave'],
         );
     }, $rows);
+}
+
+// Vista por ZONA (Normas → "Subzonas de trabajo", punto 2 del encargo): cada zona de la rotación
+// con sus subzonas ya resueltas (nombre/color/paneles/bloques) y el total de bloques de la zona,
+// más sus intros/travesías propias. La usan tanto la tarjeta de cada zona como el cálculo del
+// objetivo semanal real de una semana (ver progreso_equip_objetivo_de_zona()).
+function progreso_equip_zonas_catalog() {
+    $zonas = progreso_equip_zonas_activas();
+    $por_subzona = array();
+    foreach (progreso_equip_subzonas_catalog() as $s) { $por_subzona[$s['subzone']] = $s; }
+    return array_map(function($z) use ($por_subzona) {
+        $miembros = array_values(array_filter(array_map('intval', explode(',', $z['subzonas']))));
+        $sus_subzonas = array();
+        $total_bloques = 0;
+        foreach ($miembros as $sz) {
+            if (!isset($por_subzona[$sz])) continue;
+            $sus_subzonas[] = $por_subzona[$sz];
+            $total_bloques += $por_subzona[$sz]['bloquesObjetivo'];
+        }
+        return array(
+            'id' => intval($z['id']), 'nombre' => $z['nombre'], 'color' => $z['color'], 'orden' => intval($z['orden']),
+            'intros' => intval($z['intros'] ?? 1), 'travesias' => intval($z['travesias'] ?? 1),
+            'subzonas' => $sus_subzonas, 'totalBloques' => $total_bloques,
+        );
+    }, $zonas);
+}
+
+// Objetivo real de la semana que le toca a una zona concreta: bloques = suma de bloquesObjetivo
+// de sus subzonas; intro/trave = los de la propia zona. null si la semana no tiene zona asignada
+// (p. ej. semanas de prueba) — en ese caso el llamante usa progreso_equip_objetivo_equipo() como
+// valor por defecto (ver aviso de Ramiro del 19/12, punto 4 del encargo "Subzonas más visual").
+function progreso_equip_objetivo_de_zona($zona_id) {
+    if (!$zona_id) return null;
+    foreach (progreso_equip_zonas_catalog() as $z) {
+        if ($z['id'] === intval($zona_id)) {
+            return array('blokesSemana' => $z['totalBloques'], 'traveSemana' => $z['travesias'], 'introSemana' => $z['intros']);
+        }
+    }
+    return null;
 }
 
 // PUT /equipacion/normas/subzonas — sustituye los campos editables de las 8 filas ya existentes
 // (nunca añade ni borra una subzona: el número de filas lo fija el mapa del rocódromo). Cualquier
 // `subzone` que no esté entre 1-8 o no exista todavía se ignora en vez de dar error, para que un
-// envío parcial (solo la fila que se tocó) también valga.
+// envío parcial (solo la fila que se tocó) también valga. 19/12 (punto 1 del encargo): acepta
+// también `zonas` (solo intros/travesias, mismo permiso de socio — el resto de la zona, nombre/
+// color/subzonas/orden, se sigue editando desde "⚙️ Configurar zonas", con permiso de jefe).
 function progreso_equip_update_subzonas($request) {
     global $wpdb;
     $in = $request->get_param('subzonas');
-    if (!is_array($in)) return new WP_Error('invalid_data', 'Faltan las subzonas.', array('status' => 400));
-    $table = progreso_equip_table('equip_subzonas');
-    foreach ($in as $s) {
-        $subzone = intval($s['subzone'] ?? 0);
-        if ($subzone < 1 || $subzone > 8) continue;
-        $wpdb->update($table, array(
-            'nombre' => sanitize_text_field((string) ($s['nombre'] ?? '')),
-            'zona_label' => sanitize_text_field((string) ($s['zonaLabel'] ?? '')),
-            'color' => sanitize_text_field((string) ($s['color'] ?? '#60a5fa')),
-            'paneles' => max(0, intval($s['paneles'] ?? 0)),
-            'bloques_objetivo' => max(0, intval($s['bloquesObjetivo'] ?? 0)),
-            'intro' => empty($s['intro']) ? 0 : 1,
-            'trave' => empty($s['trave']) ? 0 : 1,
-        ), array('subzone' => $subzone), array('%s', '%s', '%s', '%d', '%d', '%d', '%d'), array('%d'));
+    $zonas_in = $request->get_param('zonas');
+    if (!is_array($in) && !is_array($zonas_in)) {
+        return new WP_Error('invalid_data', 'Faltan las subzonas o las zonas.', array('status' => 400));
+    }
+    if (is_array($in)) {
+        $table = progreso_equip_table('equip_subzonas');
+        foreach ($in as $s) {
+            $subzone = intval($s['subzone'] ?? 0);
+            if ($subzone < 1 || $subzone > 8) continue;
+            $wpdb->update($table, array(
+                'nombre' => sanitize_text_field((string) ($s['nombre'] ?? '')),
+                'color' => sanitize_text_field((string) ($s['color'] ?? '#60a5fa')),
+                'paneles' => max(0, intval($s['paneles'] ?? 0)),
+                'bloques_objetivo' => max(0, intval($s['bloquesObjetivo'] ?? 0)),
+            ), array('subzone' => $subzone), array('%s', '%s', '%d', '%d'), array('%d'));
+        }
+    }
+    if (is_array($zonas_in)) {
+        $zonas_table = progreso_equip_table('zonas');
+        foreach ($zonas_in as $z) {
+            $zid = intval($z['id'] ?? 0);
+            if ($zid < 1) continue;
+            $wpdb->update($zonas_table, array(
+                'intros' => max(0, intval($z['intros'] ?? 1)),
+                'travesias' => max(0, intval($z['travesias'] ?? 1)),
+            ), array('id' => $zid), array('%d', '%d'), array('%d'));
+        }
     }
     return rest_ensure_response(array('success' => true));
 }
@@ -22763,6 +22834,7 @@ function progreso_equip_get_config() {
     return rest_ensure_response(array('success' => true, 'data' => array(
         'subzones'     => progreso_equip_subzones(),
         'subzonasCatalog' => progreso_equip_subzonas_catalog(),
+        'zonasCatalog' => progreso_equip_zonas_catalog(),
         'grades'       => progreso_equip_grades(),
         'taskTypes'    => progreso_equip_task_types(),
         'rules'        => progreso_equip_rules(),
@@ -23061,7 +23133,10 @@ function progreso_equip_ensure_tables() {
     // junto al CREATE TABLE de panels más abajo. Aprovechando la subida de versión, tabla nueva
     // equip_objetivos (objetivo semanal del equipo: blokes/travesías/intros — editable solo por
     // socios desde Normas, ver progreso_equip_objetivo_equipo()).
-    $version = '40';
+    // v41 (19/12, Ramiro — "Subzonas más visual"): intro/trave pasan de la subzona a la ZONA
+    // (columnas nuevas `intros`/`travesias` en la tabla zonas, ver el aviso junto a su CREATE
+    // TABLE más abajo).
+    $version = '41';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23105,13 +23180,18 @@ function progreso_equip_ensure_tables() {
     // Calendario de semanas + rotación de zonas (Ramiro 12/11 09:31/09:35/09:37): una zona
     // (grupo de subzonas) por semana, para que cada bloque dure aproximadamente un mes.
     // subzonas: lista "1,2" en el mismo orden de números que usa el resto de equipación.
+    // 19/12 ("Subzonas más visual", punto 1): intro/trave pasan de ser por subzona a ser por
+    // ZONA (da igual en qué subzona de la zona caigan esa semana) — se guardan aquí, no en
+    // equip_subzonas.
     dbDelta("CREATE TABLE " . progreso_equip_table('zonas') . " (
-        id       bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
-        nombre   varchar(60)         NOT NULL,
-        color    varchar(20)         NOT NULL DEFAULT '#60a5fa',
-        subzonas varchar(50)         NOT NULL DEFAULT '',
-        orden    tinyint(3)          NOT NULL DEFAULT 0,
-        activa   tinyint(1)          NOT NULL DEFAULT 1,
+        id        bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        nombre    varchar(60)         NOT NULL,
+        color     varchar(20)         NOT NULL DEFAULT '#60a5fa',
+        subzonas  varchar(50)         NOT NULL DEFAULT '',
+        orden     tinyint(3)          NOT NULL DEFAULT 0,
+        activa    tinyint(1)          NOT NULL DEFAULT 1,
+        intros    tinyint(3) UNSIGNED NOT NULL DEFAULT 1,
+        travesias tinyint(3) UNSIGNED NOT NULL DEFAULT 1,
         PRIMARY KEY (id)
     ) {$charset};");
 
@@ -24890,6 +24970,7 @@ function progreso_equip_zona_fila($z) {
         'id' => intval($z['id']), 'nombre' => $z['nombre'], 'color' => $z['color'],
         'subzonas' => array_values(array_filter(array_map('intval', explode(',', $z['subzonas'])))),
         'orden' => intval($z['orden']), 'activa' => (bool) $z['activa'],
+        'intros' => intval($z['intros'] ?? 1), 'travesias' => intval($z['travesias'] ?? 1),
     );
 }
 
@@ -25626,6 +25707,19 @@ function progreso_equip_stats_equipacion_semanal($request) {
     $blocks_table = progreso_equip_table('blocks');
     $workers_table = progreso_equip_table('workers');
 
+    // 19/12 ("Subzonas más visual", punto 4): objetivo real de cada semana = el de su zona de la
+    // rotación (bloques de sus subzonas + sus intros/travesías); las semanas sin zona (p. ej. de
+    // prueba) usan el objetivo fijo de Normas como valor por defecto.
+    $objetivo_fijo = progreso_equip_objetivo_equipo();
+    $zona_id_por_semana = $wpdb->get_results($wpdb->prepare(
+        "SELECT start_date, zona_id FROM {$weeks_table} WHERE is_test = 0 AND start_date BETWEEN %s AND %s",
+        $desde, $ultima_semana
+    ), ARRAY_A);
+    $objetivo_por_semana = array();
+    foreach ($zona_id_por_semana as $zw) {
+        $objetivo_por_semana[$zw['start_date']] = progreso_equip_objetivo_de_zona($zw['zona_id']) ?: $objetivo_fijo;
+    }
+
     // --- Planificado + objetivo de cada persona: a partir de assignments/blocks (semanas reales,
     // no de prueba). ---
     $filas_asig = $wpdb->get_results($wpdb->prepare(
@@ -25792,6 +25886,7 @@ function progreso_equip_stats_equipacion_semanal($request) {
             'weekStart' => $ws,
             'porPersona' => $personas,
             'totalEquipo' => array('hecho' => $total_hecho, 'planificado' => $total_planificado),
+            'objetivoSemana' => $objetivo_por_semana[$ws] ?? $objetivo_fijo,
         );
     }
 
