@@ -815,19 +815,22 @@ function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished 
 // selector zona→subzona→panel y misma cuadrícula en los dos casos, solo cambia qué hace tocar una
 // casilla. Autónomo (carga su propio /equipacion/panels): ni SemanaView ni MisTareasMovil tienen
 // que saber nada de paneles, igual que PublicarBlokeModal con los blokes.
+// 19/12 (Ramiro, sobre a8fe780): pantalla completa (igual que PublicarBlokeModal), dibujo de
+// panel de madera con botones redondos en vez de tabla de casillas, y vista espejo (desde atrás)
+// para "Poner arañas faltantes" — los paneles ya NO se crean aquí (se quitó "+ Nuevo panel…"; se
+// gestionan desde Tareas → editar "Revisar las arañas…", ver PanelesAdmin).
 function PanelesModal({ modo, onClose }) {
   const [panels, setPanels] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [subzone, setSubzone] = useState('')
   const [numeroSel, setNumeroSel] = useState('')
-  const [nuevoNumero, setNuevoNumero] = useState('')
-  const [nuevoCols, setNuevoCols] = useState('6')
-  const [nuevoRows, setNuevoRows] = useState('6')
   const [marcadas, setMarcadas] = useState(() => new Set())
   const [guardando, setGuardando] = useState(false)
-  const [creando, setCreando] = useState(false)
   const [guardadoOk, setGuardadoOk] = useState(false)
+  // Las arañas se ponen por detrás de la pared, así que "Poner" arranca viendo el panel en
+  // espejo (como lo ve quien las pone); "Revisar" se hace siempre desde delante, sin alternar.
+  const [vistaAtras, setVistaAtras] = useState(modo === 'poner')
 
   const cargar = useCallback(() => {
     setLoading(true)
@@ -839,7 +842,7 @@ function PanelesModal({ modo, onClose }) {
   useEffect(() => { cargar() }, [cargar])
 
   const panelesDeSubzone = subzone ? panels.filter(p => p.subzone === Number(subzone)) : []
-  const panel = numeroSel && numeroSel !== '__nuevo__' ? panelesDeSubzone.find(p => p.numero === Number(numeroSel)) : null
+  const panel = numeroSel ? panelesDeSubzone.find(p => p.numero === Number(numeroSel)) : null
 
   // Al cambiar de panel, la cuadrícula de "revisar" arranca con lo que ya está abierto (rojo) —
   // nunca con lo marcado en el panel anterior.
@@ -855,21 +858,6 @@ function PanelesModal({ modo, onClose }) {
       if (next.has(coord)) next.delete(coord); else next.add(coord)
       return next
     })
-  }
-
-  const crearPanel = async () => {
-    if (!nuevoNumero.trim()) { setError('Falta el número de panel.'); return }
-    setCreando(true); setError(null)
-    try {
-      await api('POST', '/equipacion/panels', {
-        subzone: Number(subzone), numero: Number(nuevoNumero),
-        cols: Number(nuevoCols) || 6, rows: Number(nuevoRows) || 6,
-      })
-      const r = await api('GET', '/equipacion/panels')
-      setPanels(r.data || [])
-      setNumeroSel(nuevoNumero)
-      setNuevoNumero('')
-    } catch (e) { setError(e.message) } finally { setCreando(false) }
   }
 
   const guardarPanel = async () => {
@@ -890,14 +878,23 @@ function PanelesModal({ modo, onClose }) {
     } catch (e) { setError(e.message) }
   }
 
+  // Columnas de fábrica (izda→dcha) o en espejo (dcha→izda, "vista desde atrás") — la letra de
+  // cada columna (y por tanto la coordenada C4...) no cambia, solo el orden en que se dibujan.
+  const colOrder = panel ? Array.from({ length: panel.cols }, (_, c) => c) : []
+  if (vistaAtras) colOrder.reverse()
+
   return (
     <div className="org__modal-overlay" onClick={onClose}>
-      <div className="org__modal org__modal--paneles" onClick={e => e.stopPropagation()}>
+      <div className="org__modal-full org__modal-full--paneles" onClick={e => e.stopPropagation()}>
         <button type="button" className="org__modal-close" onClick={onClose}>✕ Cerrar</button>
         <h3>{modo === 'revisar' ? 'Revisar arañas por panel' : 'Poner arañas faltantes'}</h3>
         {error && <p className="org__error">{error}</p>}
         {loading ? <p>Cargando…</p> : (
           <>
+            <p className="org__hint">
+              Los paneles se numeran de derecha a izquierda, tal como se ven en el mapa de la cabecera
+              (p. ej. Entrada: el panel 1 es el más cercano a la derecha).
+            </p>
             <div className="org__panel-selector">
               <select value={subzone} onChange={e => { setSubzone(e.target.value); setNumeroSel('') }}>
                 <option value="">— zona / subzona —</option>
@@ -912,41 +909,42 @@ function PanelesModal({ modo, onClose }) {
                     panel {p.numero} ({p.faltantes.length ? `${p.faltantes.length} pendiente${p.faltantes.length === 1 ? '' : 's'}` : 'sin pendientes'})
                   </option>
                 ))}
-                {modo === 'revisar' && <option value="__nuevo__">+ Nuevo panel…</option>}
               </select>
             </div>
-
-            {numeroSel === '__nuevo__' && (
-              <div className="org__panel-crear">
-                <label>Nº de panel <input type="number" min="1" value={nuevoNumero} onChange={e => setNuevoNumero(e.target.value)} /></label>
-                <label>Columnas <input type="number" min="1" max="26" value={nuevoCols} onChange={e => setNuevoCols(e.target.value)} /></label>
-                <label>Filas <input type="number" min="1" max="60" value={nuevoRows} onChange={e => setNuevoRows(e.target.value)} /></label>
-                <button type="button" className="org__btn" onClick={crearPanel} disabled={creando}>{creando ? 'Creando…' : 'Crear panel'}</button>
-              </div>
+            {subzone && panelesDeSubzone.length === 0 && (
+              <p className="org__hint">Esta subzona todavía no tiene ningún panel — un socio los crea desde Tareas → editar "Revisar las arañas…".</p>
             )}
 
             {panel && (
-              <>
+              <div className="org__panel-wood">
+                <div className="org__panel-wood-title">
+                  {SALA_LABEL[salaSubsalaDesdeSubzona(panel.subzone).sala]}, subzona {panel.subzone} · panel {panel.numero}
+                </div>
                 <p className="org__hint">
                   {panel.lastRevisadoAt ? `Último revisado: ${fmtFechaHora(panel.lastRevisadoAt)} · ${panel.lastRevisadoBy}` : 'Todavía sin revisar.'}
                 </p>
+                {modo === 'poner' && (
+                  <button type="button" className="org__link-btn" onClick={() => setVistaAtras(v => !v)}>
+                    {vistaAtras ? '🔁 Ver desde delante' : '🔁 Ver desde atrás (como se ponen)'}
+                  </button>
+                )}
                 <div className="org__panel-grid-wrap">
-                  <div className="org__panel-grid" style={{ gridTemplateColumns: `32px repeat(${panel.cols}, 44px)` }}>
+                  <div className="org__panel-grid-wood" style={{ gridTemplateColumns: `22px repeat(${panel.cols}, 44px)` }}>
                     <div className="org__panel-grid-cell org__panel-grid-cell--head" />
-                    {Array.from({ length: panel.cols }).map((_, c) => (
+                    {colOrder.map(c => (
                       <div key={`h${c}`} className="org__panel-grid-cell org__panel-grid-cell--head">{letraColumna(c)}</div>
                     ))}
                     {Array.from({ length: panel.rows }).map((_, r) => (
                       <Fragment key={`row${r}`}>
                         <div className="org__panel-grid-cell org__panel-grid-cell--head">{r + 1}</div>
-                        {Array.from({ length: panel.cols }).map((_, c) => {
+                        {colOrder.map(c => {
                           const coord = `${letraColumna(c)}${r + 1}`
                           const spider = (panel.faltantes || []).find(f => f.coord === coord)
                           const marcada = modo === 'revisar' ? marcadas.has(coord) : !!spider
                           return (
                             <button
                               key={coord} type="button"
-                              className={`org__panel-cell${marcada ? ' org__panel-cell--roja' : ''}`}
+                              className={`org__panel-spider${marcada ? ' org__panel-spider--roja' : ''}`}
                               onClick={() => (modo === 'revisar' ? toggleCoord(coord) : (spider && ponerSpider(spider)))}
                               disabled={modo === 'poner' && !spider}
                               title={coord}
@@ -958,14 +956,14 @@ function PanelesModal({ modo, onClose }) {
                   </div>
                 </div>
                 {modo === 'revisar' ? (
-                  <div className="org__panel-acciones">
+                  <div className="org__panel-acciones org__panel-acciones--fija">
                     <button type="button" className="org__btn" onClick={guardarPanel} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar panel'}</button>
                     {guardadoOk && <span className="org__hint">Guardado ✓</span>}
                   </div>
                 ) : (
                   <p className="org__hint">{(panel.faltantes || []).length ? 'Toca cada araña roja al ponerla.' : 'Sin arañas pendientes en este panel.'}</p>
                 )}
-              </>
+              </div>
             )}
           </>
         )}
@@ -3747,7 +3745,7 @@ function TareasView({ config, workers, canManage, onConfigChanged }) {
   const renderTipo = t => (
     <li key={t.id} className="org__task">
       {editing === t.id ? (
-        <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} zonas={zonas} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
+        <TaskTypeEditForm form={editForm} setForm={setEditForm} config={config} workers={workers} zonas={zonas} taskTypeId={t.id} onSave={() => save(t.id)} onCancel={() => { setEditing(null); setEditForm(null) }} />
       ) : (
         <>
           <span className="org__task-name">{t.name}</span>
@@ -4175,7 +4173,87 @@ function RulesSection({ config, canManage, onConfigChanged }) {
   )
 }
 
-function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCancel }) {
+// 19/12 (Ramiro, sobre a8fe780, punto 5): gestión de paneles de arañas SOLO dentro de la edición
+// del tipo de tarea "revisar-las-aranas-faltantes-de-cada" — alta/baja/reorden pasa a ser cosa de
+// un socio aquí, no desde "+ Nuevo panel…" del modal de la tarea (quitado de PanelesModal).
+function PanelesAdmin() {
+  const [panels, setPanels] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [subzone, setSubzone] = useState('1')
+  const [filas, setFilas] = useState([])
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const showToast = useToast()
+
+  const cargar = useCallback(() => {
+    setLoading(true)
+    api('GET', '/equipacion/panels').then(r => setPanels(r.data || [])).catch(() => {}).finally(() => setLoading(false))
+  }, [])
+  useEffect(() => { cargar() }, [cargar])
+
+  useEffect(() => {
+    setFilas(panels.filter(p => p.subzone === Number(subzone)).sort((a, b) => a.numero - b.numero).map(p => ({ id: p.id, cols: p.cols, rows: p.rows })))
+    setDirty(false)
+  }, [subzone, panels])
+
+  const actualizar = (i, campo, valor) => { setFilas(cur => cur.map((f, idx) => idx === i ? { ...f, [campo]: valor } : f)); setDirty(true) }
+  const quitar = i => { setFilas(cur => cur.filter((_, idx) => idx !== i)); setDirty(true) }
+  const mover = (i, dir) => {
+    setFilas(cur => {
+      const j = i + dir
+      if (j < 0 || j >= cur.length) return cur
+      const next = [...cur]; [next[i], next[j]] = [next[j], next[i]]
+      return next
+    })
+    setDirty(true)
+  }
+  const añadir = () => { setFilas(cur => [...cur, { id: 0, cols: 6, rows: 6 }]); setDirty(true) }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      await api('PUT', `/equipacion/panels/subzona/${subzone}`, { paneles: filas })
+      await cargar()
+      setDirty(false)
+    } catch (e) { showToast(e.message || 'No se han podido guardar los paneles.') } finally { setSaving(false) }
+  }
+
+  return (
+    <div className="org__add-row">
+      <label>Paneles de arañas por subzona</label>
+      <p className="org__hint">
+        Dentro de cada subzona, los paneles se numeran de derecha a izquierda tal como se ven en el
+        mapa de la cabecera — el orden de esta lista (arriba = panel 1) es ese mismo orden.
+      </p>
+      <select value={subzone} onChange={e => setSubzone(e.target.value)}>
+        {[1, 2, 3, 4, 5, 6, 7, 8].map(n => (
+          <option key={n} value={n}>{SALA_LABEL[salaSubsalaDesdeSubzona(n).sala]} · {n}</option>
+        ))}
+      </select>
+      {loading ? <p className="org__hint">Cargando…</p> : (
+        <>
+          <ul className="org__subzonas-list">
+            {filas.map((f, i) => (
+              <li key={f.id || `nuevo-${i}`} className="org__panel-crear">
+                <span>panel {i + 1}</span>
+                <button type="button" className="org__link-btn" onClick={() => mover(i, -1)} disabled={i === 0}>↑</button>
+                <button type="button" className="org__link-btn" onClick={() => mover(i, 1)} disabled={i === filas.length - 1}>↓</button>
+                <label>Columnas <input type="number" min="1" max="26" value={f.cols} onChange={e => actualizar(i, 'cols', Number(e.target.value))} /></label>
+                <label>Filas <input type="number" min="1" max="60" value={f.rows} onChange={e => actualizar(i, 'rows', Number(e.target.value))} /></label>
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => quitar(i)}>✕ Quitar</button>
+              </li>
+            ))}
+          </ul>
+          <div className="org__add-actions">
+            <button type="button" className="org__link-btn" onClick={añadir}>+ Añadir panel</button>
+            <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando…' : 'Guardar paneles'}</button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function TaskTypeEditForm({ form, setForm, config, workers, zonas, taskTypeId, onSave, onCancel }) {
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
   const toggleWorker = id => set('preferredWorkers', (form.preferredWorkers || []).includes(id)
     ? form.preferredWorkers.filter(x => x !== id) : [...(form.preferredWorkers || []), id])
@@ -4249,6 +4327,7 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, onSave, onCan
         <input type="checkbox" checked={form.leadOnly} onChange={e => set('leadOnly', e.target.checked)} />
         <span>Siempre al responsable (él la reparte)</span>
       </label>
+      {taskTypeId === 'revisar-las-aranas-faltantes-de-cada' && <PanelesAdmin />}
       <div className="org__add-actions">
         <button className="org__btn org__btn--ghost" onClick={onCancel}>Cancelar</button>
         <button className="org__btn" onClick={onSave}>Guardar</button>

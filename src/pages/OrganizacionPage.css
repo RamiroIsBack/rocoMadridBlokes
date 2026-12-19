@@ -1321,30 +1321,42 @@
 }
 .org__paneles-resumen-item { font-size: 0.85rem; font-weight: 700; color: var(--state-warn); }
 
-.org__modal--paneles { max-width: 92vw; }
+.org__modal-full--paneles { max-width: 900px; display: flex; flex-direction: column; gap: 10px; }
 .org__panel-selector { display: flex; gap: 8px; flex-wrap: wrap; }
 .org__panel-selector select { padding: 8px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); }
 .org__panel-crear { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .org__panel-crear label { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--color-text-secondary); }
 .org__panel-crear input { width: 70px; padding: 6px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text-primary); }
 
+/* 19/12 (sobre a8fe780, punto 2): panel de madera — rectángulo con color/borde de contrachapado
+   y botones redondos (≥40px) en vez de la tabla de casillas de antes. Letras/números de borde se
+   quedan pequeños (la coordenada C4... sigue existiendo, solo cambia el dibujo). */
+.org__panel-wood {
+  border: 3px solid #7a5230; border-radius: 10px; padding: 14px;
+  background: linear-gradient(135deg, #c99a63, #b07d45);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.org__panel-wood-title { font-weight: 800; color: #2a1a0d; text-shadow: 0 1px 0 rgba(255,255,255,0.25); }
 /* Casillas grandes para el dedo (≥44px, igual que el mínimo táctil recomendado) — con scroll en
    las dos direcciones (y zoom nativo del navegador, no se bloquea) si el panel es grande. */
-.org__panel-grid-wrap { overflow: auto; max-height: 60vh; border: 1px solid var(--color-border); }
-.org__panel-grid { display: grid; width: max-content; }
+.org__panel-grid-wrap { overflow: auto; max-height: 60vh; border: 1px solid rgba(0,0,0,0.25); border-radius: 6px; background: rgba(0,0,0,0.06); }
+.org__panel-grid-wood { display: grid; width: max-content; padding: 10px; gap: 4px; }
 .org__panel-grid-cell {
   display: flex; align-items: center; justify-content: center;
-  font-size: 0.75rem; color: var(--color-text-secondary); min-height: 32px;
+  font-size: 0.72rem; font-weight: 700; color: #2a1a0d; min-height: 20px;
 }
-.org__panel-grid-cell--head { font-weight: 700; background: var(--color-bg); position: sticky; }
-.org__panel-cell {
-  width: 44px; height: 44px; min-height: 44px;
-  border: 1px solid var(--color-border); background: var(--color-surface);
-  font-size: 1.1rem; cursor: pointer; padding: 0;
+.org__panel-spider {
+  width: 44px; height: 44px; min-height: 44px; border-radius: 50%;
+  border: 2px solid #5c3a1e; background: #22c55e;
+  font-size: 1.1rem; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 2px rgba(0,0,0,0.15);
 }
-.org__panel-cell:disabled { cursor: default; opacity: 0.6; }
-.org__panel-cell--roja { background: color-mix(in srgb, var(--state-warn) 55%, transparent); border-color: var(--state-warn); }
+.org__panel-spider:disabled { cursor: default; opacity: 0.55; }
+.org__panel-spider--roja { background: #ef4444; border-color: #7f1d1d; }
 .org__panel-acciones { display: flex; align-items: center; gap: 10px; }
+.org__panel-acciones--fija {
+  position: sticky; bottom: 0; background: var(--color-surface);
+  padding: 10px 0 4px; border-top: 1px solid var(--color-border); z-index: 2;
+}
 
 /* 19/12 ("Normas editable"): tabla de subzonas de trabajo (P1-P8) bajo el mapa, y filas
    editables de normas/checklist (añadir, editar, borrar, reordenar), reusando el mismo patrón

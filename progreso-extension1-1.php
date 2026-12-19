@@ -1794,14 +1794,28 @@ add_action('rest_api_init', function() {
         'methods' => 'POST', 'callback' => 'progreso_equip_marcar_block_log_visto', 'permission_callback' => $equip_perm,
     ));
 
-    // 17/12 ("cuadrícula de arañas por panel"): mismo $equip_perm que bloques/tareas — cualquier
-    // equipador (Luis incluido) revisa paneles o pone arañas, no hace falta ser jefe/socio.
+    // 17/12 ("cuadrícula de arañas por panel"): $equip_perm — cualquier equipador (Luis incluido)
+    // revisa paneles o pone arañas, no hace falta ser jefe/socio.
+    // 19/12 (Ramiro, sobre a8fe780, punto 5): crear/editar/borrar la FICHA del panel (cols/rows,
+    // alta/baja) pasa a ser solo de un socio — se gestiona desde Tareas, no desde el modal de la
+    // tarea — así que esas rutas suben a $equip_socio_perm. GET (leer) y "guardar"/"puesta"
+    // (marcar casillas al revisar/poner) se quedan en $equip_perm: eso sigue siendo cosa de
+    // cualquier equipador, como siempre.
     register_rest_route('progreso/v1', '/equipacion/panels', array(
         array('methods' => 'GET',  'callback' => 'progreso_equip_get_panels',    'permission_callback' => $equip_perm),
-        array('methods' => 'POST', 'callback' => 'progreso_equip_create_panel',  'permission_callback' => $equip_perm),
+        array('methods' => 'POST', 'callback' => 'progreso_equip_create_panel',  'permission_callback' => $equip_socio_perm),
     ));
     register_rest_route('progreso/v1', '/equipacion/panels/(?P<id>\d+)', array(
-        'methods' => 'PUT', 'callback' => 'progreso_equip_update_panel', 'permission_callback' => $equip_perm,
+        array('methods' => 'PUT',    'callback' => 'progreso_equip_update_panel', 'permission_callback' => $equip_socio_perm),
+        array('methods' => 'DELETE', 'callback' => 'progreso_equip_delete_panel', 'permission_callback' => $equip_socio_perm),
+    ));
+    // PUT /equipacion/panels/subzona/{subzone} — sustituye la lista entera de paneles de ESA
+    // subzona (añadir con id 0, borrar quitándolo de la lista, reordenar mandándolos en el orden
+    // deseado: el índice de la lista pasa a ser el `numero`, de derecha a izquierda según el mapa
+    // — ver el aviso junto al selector de PanelesModal). Pensado para la edición del tipo de
+    // tarea "Revisar las arañas…" en Tareas (PanelesAdmin), igual que "⚙️ Configurar zonas".
+    register_rest_route('progreso/v1', '/equipacion/panels/subzona/(?P<subzone>\d+)', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_reordenar_panels_subzona', 'permission_callback' => $equip_socio_perm,
     ));
     register_rest_route('progreso/v1', '/equipacion/panels/(?P<id>\d+)/guardar', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_guardar_panel', 'permission_callback' => $equip_perm,
@@ -26708,6 +26722,77 @@ function progreso_equip_update_panel($request) {
         return new WP_Error('db_error', 'No se ha podido guardar: ' . $wpdb->last_error, array('status' => 500));
     }
     return rest_ensure_response(array('success' => true));
+}
+
+// DELETE /equipacion/panels/{id} — 19/12 (Ramiro, sobre a8fe780, punto 5): un socio puede quitar
+// un panel creado por error. Se lleva también su historial de arañas (panel_spiders): a
+// diferencia de los tipos de tarea, no hace falta conservarlo — si el panel ya no existe, su
+// historial tampoco significa nada.
+function progreso_equip_delete_panel($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $wpdb->delete(progreso_equip_table('panel_spiders'), array('panel_id' => $id), array('%d'));
+    $wpdb->delete(progreso_equip_table('panels'), array('id' => $id), array('%d'));
+    return rest_ensure_response(array('success' => true));
+}
+
+// PUT /equipacion/panels/subzona/{subzone} — sustituye la lista entera de paneles de esa subzona
+// (añadir con id 0, quitar uno dejándolo fuera de la lista, reordenar mandándolos en el orden
+// deseado). El índice de la lista (de derecha a izquierda según el mapa, ver el aviso de
+// PanelesModal) pasa a ser el `numero` — en dos pasadas (primero números negativos provisionales,
+// luego los definitivos) para no chocar con la UNIQUE KEY (subzone, numero) al reordenar dos
+// paneles que ya existían. `faltantes` de los que se quitan de la lista se borran igual que en
+// progreso_equip_delete_panel().
+function progreso_equip_reordenar_panels_subzona($request) {
+    global $wpdb;
+    $subzone = intval($request['subzone']);
+    if ($subzone < 1 || $subzone > 8) return new WP_Error('invalid_data', 'Subzona no válida.', array('status' => 400));
+    $in = $request->get_param('paneles');
+    if (!is_array($in)) return new WP_Error('invalid_data', 'Falta la lista de paneles.', array('status' => 400));
+    $table = progreso_equip_table('panels');
+
+    $existentes = array_map('intval', $wpdb->get_col($wpdb->prepare("SELECT id FROM {$table} WHERE subzone = %d", $subzone)));
+    $tocados = array_values(array_filter(array_map(function($p) { return intval($p['id'] ?? 0); }, $in)));
+
+    // Paso 0: borrar primero los que se quitan de la lista — si no, un panel nuevo (o uno que
+    // sube de puesto) puede chocar con la UNIQUE KEY (subzone, numero) de uno que todavía no se
+    // ha borrado (probado mentalmente con el caso "quitar el 1, insertar uno nuevo delante").
+    $sobran = array_diff($existentes, $tocados);
+    foreach ($sobran as $id) {
+        $wpdb->delete(progreso_equip_table('panel_spiders'), array('panel_id' => $id), array('%d'));
+        $wpdb->delete($table, array('id' => $id), array('%d'));
+    }
+    // Paso 1: provisional (negativo) para los que ya existían, así no chocan entre sí al pasar
+    // la segunda pasada — un INSERT nuevo no necesita esto porque su id todavía no tiene numero.
+    foreach ($in as $i => $p) {
+        $id = intval($p['id'] ?? 0);
+        if ($id > 0) $wpdb->update($table, array('numero' => -($i + 1)), array('id' => $id, 'subzone' => $subzone), array('%d'), array('%d', '%d'));
+    }
+    foreach ($in as $i => $p) {
+        $numero = $i + 1;
+        $cols = max(1, min(26, intval($p['cols'] ?? 6)));
+        $rows = max(1, min(60, intval($p['rows'] ?? 6)));
+        $id = intval($p['id'] ?? 0);
+        if ($id > 0) {
+            $wpdb->update($table, array('numero' => $numero, 'cols' => $cols, 'rows' => $rows),
+                array('id' => $id, 'subzone' => $subzone), array('%d', '%d', '%d'), array('%d', '%d'));
+        } else {
+            $wpdb->insert($table, array(
+                'subzone' => $subzone, 'numero' => $numero, 'cols' => $cols, 'rows' => $rows, 'created_at' => current_time('mysql'),
+            ), array('%d', '%d', '%d', '%d', '%s'));
+        }
+    }
+    return rest_ensure_response(array('success' => true, 'data' => progreso_equip_get_panels_subzona($subzone)));
+}
+
+function progreso_equip_get_panels_subzona($subzone) {
+    global $wpdb;
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('panels') . " WHERE subzone = %d ORDER BY numero ASC", $subzone
+    ), ARRAY_A);
+    return array_map(function($r) {
+        return array('id' => intval($r['id']), 'subzone' => intval($r['subzone']), 'numero' => intval($r['numero']), 'cols' => intval($r['cols']), 'rows' => intval($r['rows']));
+    }, $rows);
 }
 
 // POST /equipacion/panels/{id}/guardar — "Guardar panel" de la revisión (punto 2): manda la
