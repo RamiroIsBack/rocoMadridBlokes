@@ -25929,7 +25929,12 @@ function progreso_equip_stats_equipacion_semanal($request) {
     $claves_color = array('INTRO', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO');
     $vacio_colores = array_fill_keys($claves_color, 0);
     if (!$semanas) {
-        return rest_ensure_response(array('success' => true, 'weeks' => array(), 'objetivoEquipo' => progreso_equip_objetivo_equipo()));
+        return rest_ensure_response(array(
+            'success' => true, 'weeks' => array(), 'objetivoEquipo' => progreso_equip_objetivo_equipo(),
+            'objetivoMesColores' => progreso_equip_objetivo_mes_colores(),
+            'paredAhoraPorColor' => progreso_equip_pared_por_color_total(),
+            'colocadoEnRangoPorColor' => array(),
+        ));
     }
     $ultima_semana = end($semanas);
     $rango_fin = date('Y-m-d', strtotime($ultima_semana) + 6 * 86400);
@@ -26050,6 +26055,12 @@ function progreso_equip_stats_equipacion_semanal($request) {
     $hecho_por_semana_workerid = array();
     $hecho_por_semana_sinlink = array();
     $nombre_mostrado_por_clave = array();
+    // 20/12 ("Por color" con objetivo mensual, bug reportado "colocados en el rango" = "en la
+    // pared ahora"): total simple por color de blokes con post_date dentro de [$desde,$rango_fin],
+    // sin pasar por el reparto por persona/semana de arriba (que redirige por bloque enlazado) —
+    // así es imposible que termine mezclándose con progreso_equip_pared_por_color_total() (que no
+    // filtra por fecha, solo por lo que hay publicado AHORA).
+    $colocado_en_rango_por_color = array();
     foreach ($post_ids as $post_id) {
         $post_id = intval($post_id);
         $fecha = get_post_field('post_date', $post_id);
@@ -26058,6 +26069,7 @@ function progreso_equip_stats_equipacion_semanal($request) {
         $color_raw = (string) (get_field('bloke_color', $post_id) ?: '');
         $color = progreso_equip_color_key_desde_bloke($tipo, $color_raw);
         if (!$color) continue;
+        $colocado_en_rango_por_color[$color] = ($colocado_en_rango_por_color[$color] ?? 0) + 1;
 
         $link = $semana_y_worker_por_post[$post_id] ?? null;
         if ($link && in_array($link['ws'], $semanas, true)) {
@@ -26147,6 +26159,7 @@ function progreso_equip_stats_equipacion_semanal($request) {
         // pedido (van en la misma respuesta para no añadir otra llamada).
         'objetivoMesColores' => progreso_equip_objetivo_mes_colores(),
         'paredAhoraPorColor' => progreso_equip_pared_por_color_total(),
+        'colocadoEnRangoPorColor' => $colocado_en_rango_por_color,
     ));
 }
 
@@ -26212,6 +26225,45 @@ function progreso_equip_distribuir_objetivo_color_zona($total_objetivo_zona, $ob
     return $suelo;
 }
 
+// 20/12 (bug reportado: "Última vez: nunca" en todas las zonas): progreso_equip_calcular_zona_semana()
+// ya se usaba para proyectar la PRÓXIMA vez de una zona; esta es la misma idea hacia atrás, para
+// cuando la semana real en la tabla `weeks` no tiene zona_id guardado (semanas antiguas, de antes
+// de que la rotación se guardase por semana) — tres niveles, del más al menos fiable: 1) la última
+// semana real (no de prueba) con ese zona_id; 2) si no hay ninguna, proyectar la rotación hacia
+// atrás semana a semana hasta que encaje con esta zona; 3) si la rotación tampoco alcanza tan
+// atrás, la fecha del bloke más reciente publicado en alguna de sus subzonas.
+function progreso_equip_ultima_vez_zona($zona_id, $subzone_ids, $hoy, $monday_hoy) {
+    global $wpdb;
+    $tabla_weeks = progreso_equip_table('weeks');
+    $real = $wpdb->get_var($wpdb->prepare(
+        "SELECT start_date FROM $tabla_weeks WHERE zona_id = %d AND is_test = 0 AND start_date <= %s ORDER BY start_date DESC LIMIT 1",
+        $zona_id, $hoy
+    ));
+    if ($real) return array('fecha' => $real, 'fuente' => 'semana');
+
+    $cursor = date('Y-m-d', strtotime($monday_hoy) - 7 * 86400);
+    for ($i = 0; $i < 104; $i++) {
+        if (intval(progreso_equip_calcular_zona_semana($cursor)) === intval($zona_id)) {
+            return array('fecha' => $cursor, 'fuente' => 'rotacion');
+        }
+        $cursor = date('Y-m-d', strtotime($cursor) - 7 * 86400);
+    }
+
+    if ($subzone_ids) {
+        switch_to_blog(1);
+        $ph = implode(',', array_fill(0, count($subzone_ids), '%d'));
+        $fecha_bloke = $wpdb->get_var($wpdb->prepare(
+            "SELECT MAX(p.post_date) FROM {$wpdb->posts} p
+             INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = 'bloke_subsala'
+             WHERE p.post_type = 'blokes' AND p.post_status = 'publish' AND m.meta_value IN ($ph)",
+            ...$subzone_ids
+        ));
+        restore_current_blog();
+        if ($fecha_bloke) return array('fecha' => substr($fecha_bloke, 0, 10), 'fuente' => 'bloke');
+    }
+    return array('fecha' => null, 'fuente' => null);
+}
+
 // GET /equipacion/stats/zonas: por cada zona activa, lo puesto en la pared frente al objetivo
 // de Normas (zonasCatalog), con el desglose por subzona y color, intro/trave, última vez que
 // se equipó y próxima vez que le toca (proyectando progreso_equip_calcular_zona_semana semana a
@@ -26258,10 +26310,8 @@ function progreso_equip_stats_zonas() {
             if (($por_color[$ck] ?? 0) < $obj) $colores_faltan[] = $ck;
         }
 
-        $ultima = $wpdb->get_var($wpdb->prepare(
-            "SELECT start_date FROM $tabla_weeks WHERE zona_id = %d AND is_test = 0 AND start_date <= %s ORDER BY start_date DESC LIMIT 1",
-            $z['id'], $hoy
-        ));
+        $subzone_ids_zona = array_map(function($sz) { return $sz['subzone']; }, $z['subzonas']);
+        $ultima_info = progreso_equip_ultima_vez_zona(intval($z['id']), $subzone_ids_zona, $hoy, $monday_hoy);
         $proxima = null;
         if (intval($z['id']) !== intval($zona_actual)) {
             $cursor = $monday_hoy;
@@ -26279,7 +26329,7 @@ function progreso_equip_stats_zonas() {
             'porColor' => $por_color,
             'introObjetivo' => intval($z['intros']), 'travesiaObjetivo' => intval($z['travesias']),
             'introPuesta' => $intro_puesta, 'travesiaPuesta' => $trave_puesta,
-            'ultimaVez' => $ultima ?: null, 'proximaVez' => $proxima,
+            'ultimaVez' => $ultima_info['fecha'], 'ultimaVezFuente' => $ultima_info['fuente'], 'proximaVez' => $proxima,
             'objetivoColorZona' => $objetivo_color_zona, 'coloresFaltan' => $colores_faltan,
         );
     }
@@ -26291,7 +26341,6 @@ function progreso_equip_stats_zonas() {
             $asignaciones = array();
             $planificados_blokes = 0; $planifica_intro = false; $planifica_trave = false;
             foreach ($detalle['assignments'] as $a) {
-                if (!$a['blocksObjetivo']) continue; // null o 0 = no le toca "Poner bloques" esta semana
                 $planificados = array();
                 foreach (($a['blocks'] ?? array()) as $b) {
                     $estado = $b['blokePostId'] ? 'publicado' : ($b['done'] ? 'puesto' : 'pendiente');
@@ -26300,9 +26349,14 @@ function progreso_equip_stats_zonas() {
                     if ($b['tipo'] === 'intro') $planifica_intro = true;
                     if ($b['tipo'] === 'trave') $planifica_trave = true;
                 }
+                // 20/12 (bug reportado: Álvaro/Sara no salían): incluye a quien tenga algo
+                // planificado/puesto/publicado esta semana aunque "Poner bloques" sea 0 o null —
+                // mismo criterio que "Objetivos cumplidos" (progreso_equip_stats_equipacion_semanal):
+                // si el objetivo real es 0, el objetivo pasa a ser lo planificado.
+                if (!$a['blocksObjetivo'] && !$planificados) continue;
                 $asignaciones[] = array(
                     'workerId' => $a['workerId'], 'workerName' => $a['workerName'],
-                    'blocksObjetivo' => $a['blocksObjetivo'], 'planificados' => $planificados,
+                    'blocksObjetivo' => $a['blocksObjetivo'] ?: count($planificados), 'planificados' => $planificados,
                     'pendienteSemanaAnterior' => $a['pendienteSemanaAnterior'],
                 );
             }

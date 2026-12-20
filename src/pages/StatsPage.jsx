@@ -59,17 +59,26 @@ async function eqsApi(path) {
   if (!res.ok) throw new Error(json?.message || `Error ${res.status}`)
   return json
 }
+// 20/12 (bug reportado: "Semana en curso" salía con 3 columnas en vez de 2): formatea en fecha
+// LOCAL (no toISOString, que pasa a UTC y en Madrid en invierno/verano adelanta o atrasa el
+// día si la hora local está cerca de la medianoche — con `desde` siempre a las 00:00 locales
+// pasaba siempre, empujando `desde` un día hacia atrás y, al caer en domingo, el "lunes de esa
+// semana" del backend lo movía una semana entera más atrás).
+function eqsFechaLocal(d) {
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
 // Lunes (ISO) de la semana que contiene `d`.
 function eqsLunesDe(d) {
   const date = new Date(d)
   const dow = date.getDay() || 7 // 1=lunes..7=domingo
   if (dow > 1) date.setDate(date.getDate() - (dow - 1))
-  return date.toISOString().slice(0, 10)
+  return eqsFechaLocal(date)
 }
 function eqsSumarDias(fecha, dias) {
   const d = new Date(fecha + 'T00:00:00')
   d.setDate(d.getDate() + dias)
-  return d.toISOString().slice(0, 10)
+  return eqsFechaLocal(d)
 }
 function eqsEtiquetaSemana(weekStart) {
   const d = new Date(weekStart + 'T00:00:00')
@@ -78,6 +87,9 @@ function eqsEtiquetaSemana(weekStart) {
 
 const EQZ_COLOR_ORDEN = ['VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO']
 const eqzFecha = iso => iso ? iso.split('-').reverse().join('/') : null
+// 20/12 (bug reportado "Última vez: nunca"): de dónde sale la fecha cuando la semana real no
+// tiene zona_id guardado — ver progreso_equip_ultima_vez_zona() en el backend.
+const EQZ_FUENTE_LABEL = { rotacion: '(estimado por rotación)', bloke: '(estimado por el último bloke)' }
 
 // "Estado de las zonas" (Estadísticas, 20/12): cómo está cada zona de la rotación AHORA MISMO en
 // la pared frente al objetivo de Normas, y quién tiene que poner qué esta semana — ver el
@@ -143,12 +155,21 @@ function ZonaCard({ zona, semanaActual, onAbrir }) {
             const publicados = a.planificados.filter(p => p.estado === 'publicado').length
             const puestos    = a.planificados.filter(p => p.estado === 'puesto').length
             const pendientes = a.planificados.filter(p => p.estado === 'pendiente').length
+            const total  = a.planificados.length
+            const faltan = Math.max(0, a.blocksObjetivo - total)
+            const partes = []
+            if (publicados > 0) partes.push(`${publicados} publicado${publicados === 1 ? '' : 's'}`)
+            if (puestos > 0) partes.push(`${puestos} puesto${puestos === 1 ? '' : 's'}`)
+            if (pendientes > 0) partes.push(`${pendientes} pendiente${pendientes === 1 ? '' : 's'}`)
+            if (faltan === 0 && total > 0) partes.push('✓')
             return (
               <div key={a.workerId} className="eqz-persona">
-                <strong>{a.workerName}</strong> — objetivo {a.blocksObjetivo}:
-                {' '}{publicados} publicado{publicados === 1 ? '' : 's'} ✓ ·
-                {' '}{puestos} puesto{puestos === 1 ? '' : 's'} ✓ ·
-                {' '}{pendientes} pendiente{pendientes === 1 ? '' : 's'}
+                <strong>{a.workerName}</strong> — objetivo {a.blocksObjetivo}: {partes.join(' · ')}
+                {faltan > 0 && (
+                  <span className="eqz-warn">
+                    {partes.length > 0 ? ' · ' : ' '}Faltan {faltan}{total === 0 ? ' (sin planificar)' : ''}
+                  </span>
+                )}
                 {a.pendienteSemanaAnterior && (
                   <span className="eqz-warn eqz-persona__arrastre">
                     {' '}· Falta de la semana anterior: {a.pendienteSemanaAnterior.total}
@@ -159,16 +180,18 @@ function ZonaCard({ zona, semanaActual, onAbrir }) {
           })}
           {(semanaActual.sinPlanificar.blokes > 0 || semanaActual.sinPlanificar.intro || semanaActual.sinPlanificar.trave) && (
             <p className="eqz-warn eqz-card__falta">
-              Sin planificar:
-              {semanaActual.sinPlanificar.blokes > 0 && ` ${semanaActual.sinPlanificar.blokes} blokes`}
-              {semanaActual.sinPlanificar.intro && ' · 1 intro'}
-              {semanaActual.sinPlanificar.trave && ' · 1 trave'}
+              Sin planificar: {[
+                semanaActual.sinPlanificar.blokes > 0 ? `${semanaActual.sinPlanificar.blokes} blokes` : null,
+                semanaActual.sinPlanificar.intro ? '1 intro' : null,
+                semanaActual.sinPlanificar.trave ? '1 trave' : null,
+              ].filter(Boolean).join(' · ')}
             </p>
           )}
         </div>
       ) : (
         <p className="eqz-card__rotacion">
-          Última vez: {eqzFecha(zona.ultimaVez) || 'nunca'} · Próxima vez: {eqzFecha(zona.proximaVez) || 'sin calcular'}
+          Última vez: {eqzFecha(zona.ultimaVez) || 'nunca'}{zona.ultimaVez && EQZ_FUENTE_LABEL[zona.ultimaVezFuente] && ` ${EQZ_FUENTE_LABEL[zona.ultimaVezFuente]}`}
+          {' '}· Próxima vez: {eqzFecha(zona.proximaVez) || 'sin calcular'}
         </p>
       )}
     </div>
@@ -259,6 +282,7 @@ function EquipacionPorSemanasSection() {
   const objetivoEquipo = data?.objetivoEquipo || { blokesSemana: 10, traveSemana: 1, introSemana: 1 }
   const objetivoMesColores = data?.objetivoMesColores || {}
   const paredAhoraPorColor = data?.paredAhoraPorColor || {}
+  const colocadoEnRangoPorColor = data?.colocadoEnRangoPorColor || {}
 
   const todosEquipadores = useMemo(() => {
     const vistos = new Map()
@@ -314,16 +338,16 @@ function EquipacionPorSemanasSection() {
   }, [semanas, coloresPermitidos, equipadoresSel])
 
   // 20/12 (punto 4, "Equipación por semanas"): ya no es hecho vs planificado — es el objetivo
-  // mensual fijo (Normas → Escala de dificultad) frente a lo que hay en la pared AHORA (los dos
-  // vienen ya calculados del backend, independientes del rango), más lo colocado en el rango
-  // elegido, sumado solo entre los equipadores seleccionados. Intro y Blanco no entran.
+  // mensual fijo (Normas → Escala de dificultad) frente a lo que hay en la pared AHORA, más lo
+  // colocado en el rango elegido (los tres ya vienen calculados del backend: `ahora` y `objetivo`
+  // sin fecha, `colocadoEnRangoPorColor` filtrado por fecha de publicación, no por lo que hay en
+  // la pared — bug reportado 20/12 de que salía igual que "ahora"). Intro y Blanco no entran.
   const filasPorColor = useMemo(() => EQS_COLORES_OBJETIVO.map(ck => {
-    let colocadoEnRango = 0
-    semanas.forEach(w => w.porPersona.filter(personaIncluida).forEach(p => { colocadoEnRango += p.hecho?.[ck] || 0 }))
     const objetivo = objetivoMesColores[ck] ?? 0
     const ahora = paredAhoraPorColor[ck] ?? 0
+    const colocadoEnRango = colocadoEnRangoPorColor[ck] ?? 0
     return { color: ck, label: EQS_COLOR_LABEL[ck], ahora, objetivo, diferencia: ahora - objetivo, colocadoEnRango }
-  }), [semanas, equipadoresSel, objetivoMesColores, paredAhoraPorColor])
+  }), [objetivoMesColores, paredAhoraPorColor, colocadoEnRangoPorColor])
 
   const colorCelda = (hecho, objetivo) => {
     if (objetivo === null || objetivo === undefined) return 'eqs__celda--sin-objetivo'
