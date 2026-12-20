@@ -77,6 +77,7 @@ export function diarioPendientes(data, hoy) {
   const yo = (data.me?.name || '').toLowerCase()
   const paraMi = it => !it.assignee || (yo && (yo.includes(it.assignee.toLowerCase()) || it.assignee.toLowerCase().includes(yo.split(' ')[0])))
   return data.items.filter(it => {
+    if (it.kind === 'evento_solicitud') return true
     if (!isOpen(it)) return false
     if (it.kind === 'recordatorio') return paraMi(it) && (!it.due_date || it.due_date <= hoy)
     if (!data.me?.can_manage) return false

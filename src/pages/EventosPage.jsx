@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   useEventsAccess, useBookings, createBooking, importBookings, updateBooking, deleteBooking, saveEventSettings,
   getSsaBlock, setSsaBlock, createSsaTest, deleteSsaTest,
@@ -445,6 +446,7 @@ function SettingsPanel({ settings, onSaved }) {
         {num('min_price', 'Reserva mínima (€)')}
         {num('deposit_pct', 'Señal (%)')}
         {num('monitors_pay', 'Pago a monitores por defecto (€)')}
+        {num('web_deposit_fixed', 'Señal fija en reservas de cumpleaños desde la web (€)')}
         <label className="ev-field"><span>Franjas de fin de semana</span>
           <input className="pr-input ev-input" value={f.slots} onChange={e => setF(x => ({ ...x, slots: e.target.value }))} placeholder="11:00, 17:00" />
         </label>
@@ -505,6 +507,16 @@ export default function EventosPage() {
   const [feedback, setFeedback] = useState('')
 
   const bookings = useMemo(() => data?.bookings ?? [], [data])
+
+  // Enlace directo desde un aviso del Diario (?open=<id>): abre esa reserva una vez al cargar.
+  const [searchParams, setSearchParams] = useSearchParams()
+  useEffect(() => {
+    const openId = searchParams.get('open')
+    if (!openId || !bookings.length) return
+    const b = bookings.find(x => x.id === openId)
+    if (b) { setEditing(b); setWeek(weekStart(b.date)) }
+    setSearchParams(prev => { const p = new URLSearchParams(prev); p.delete('open'); return p }, { replace: true })
+  }, [bookings]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!can) {
     return (

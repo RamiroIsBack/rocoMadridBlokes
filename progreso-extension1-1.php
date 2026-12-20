@@ -32305,11 +32305,12 @@ function events_save_access($request) {
 
 function events_default_settings() {
     return array(
-        'price_per_kid' => 15,
-        'min_price'     => 180,
-        'deposit_pct'   => 30,
-        'monitors_pay'  => 80,
-        'slots'         => array('11:00', '17:00'),
+        'price_per_kid'     => 15,
+        'min_price'         => 180,
+        'deposit_pct'       => 30,
+        'monitors_pay'      => 80,
+        'web_deposit_fixed' => 54,
+        'slots'             => array('11:00', '17:00'),
     );
 }
 
@@ -32321,7 +32322,7 @@ function events_get_settings() {
 function events_save_settings($request) {
     $body = $request->get_json_params();
     $s    = events_get_settings();
-    foreach (array('price_per_kid', 'min_price', 'deposit_pct', 'monitors_pay') as $k) {
+    foreach (array('price_per_kid', 'min_price', 'deposit_pct', 'monitors_pay', 'web_deposit_fixed') as $k) {
         if (isset($body[$k]) && is_numeric($body[$k])) $s[$k] = round(max(0, floatval($body[$k])), 2);
     }
     if (isset($body['slots']) && is_array($body['slots'])) {
@@ -32490,6 +32491,7 @@ function events_ssa_sync() {
         $rows[intval($r['id'])] = $r;
     }
     $list  = events_get_bookings();
+    $deposito_fijo_web = events_get_settings()['web_deposit_fixed'] ?? null;
     $seen  = get_option('blokes_events_ssa_seen', array());
     $seen  = is_array($seen) ? $seen : array();
     $tz    = wp_timezone();
@@ -32585,17 +32587,21 @@ function events_ssa_sync() {
 
         $info = json_decode((string) $r['customer_information'], true);
         $info = is_array($info) ? array_change_key_case($info, CASE_LOWER) : array();
+        // 20/12 (Ramiro): la web no pide la señal, así que entra sola con la fija de cumpleaños
+        // (ajustable en Tarifas y franjas) y sin pagar, para que salga en «Señal sin pagar».
         $b = events_clean_booking(array(
-            'date'     => $date,
-            'time'     => $time,
-            'end_time' => $end ? $end->format('H:i') : '',
-            'type'     => 'cumpleanos',
-            'status'   => 'solicitud',
-            'origin'   => 'web',
-            'contact'  => $info['name'] ?? '',
-            'email'    => $info['email'] ?? '',
-            'phone'    => $info['phone'] ?? '',
-            'notes'    => trim(($info['notes'] ?? '') . "\nReserva hecha en la web."),
+            'date'         => $date,
+            'time'         => $time,
+            'end_time'     => $end ? $end->format('H:i') : '',
+            'type'         => 'cumpleanos',
+            'status'       => 'solicitud',
+            'origin'       => 'web',
+            'contact'      => $info['name'] ?? '',
+            'email'        => $info['email'] ?? '',
+            'phone'        => $info['phone'] ?? '',
+            'deposit'      => $deposito_fijo_web,
+            'deposit_paid' => false,
+            'notes'        => trim(($info['notes'] ?? '') . "\nReserva hecha en la web."),
         ));
         if (!$b) continue;
         $b['id']         = wp_generate_uuid4();
@@ -32741,6 +32747,66 @@ function events_delete_booking($request) {
     $list = array_values(array_filter($all, function($x) use ($id) { return $x['id'] !== $id; }));
     events_save_bookings($list);
     return rest_ensure_response(array('success' => true));
+}
+
+// 20/12 (Ramiro): el pedido del producto «Señal reserva cumpleaños» (8249) marca sola la señal
+// como pagada y pasa la reserva a Confirmada, enlazando por email del cliente con la reserva
+// pendiente (señal sin pagar, sin cancelar) de fecha más próxima. Si no hay ninguna reserva con
+// la que enlazar con seguridad, queda un aviso en el Diario para que lo marque Eva o Juan a mano.
+// Guarda en el pedido que ya se procesó (igual que el resto del fichero, p. ej. _rm_metodo_cobro)
+// para no repetirlo si el gancho se dispara más de una vez.
+define('BLOKES_EVENTS_DEPOSIT_PRODUCT_ID', 8249);
+
+add_action('woocommerce_payment_complete', function($order_id) {
+    $order = wc_get_order($order_id);
+    if (!$order || $order->get_meta('_blokes_evento_senal_procesada')) return;
+    $es_senal = false;
+    foreach ($order->get_items() as $item) {
+        if (intval($item->get_product_id()) === BLOKES_EVENTS_DEPOSIT_PRODUCT_ID) { $es_senal = true; break; }
+    }
+    if (!$es_senal) return;
+    $order->update_meta_data('_blokes_evento_senal_procesada', current_time('mysql'));
+    $order->save();
+    events_marcar_senal_cobrada($order);
+}, 20);
+
+function events_marcar_senal_cobrada($order) {
+    $email = sanitize_email(strtolower(trim($order->get_billing_email())));
+    $hoy   = wp_date('Y-m-d');
+    $list  = events_get_bookings();
+    $candidata = null;
+    if ($email !== '') {
+        foreach ($list as $i => $b) {
+            if (strtolower((string) ($b['email'] ?? '')) !== $email) continue;
+            if (($b['status'] ?? '') === 'cancelada' || !empty($b['deposit_paid'])) continue;
+            if (($b['date'] ?? '') < $hoy) continue;
+            if ($candidata === null || $b['date'] < $list[$candidata]['date']) $candidata = $i;
+        }
+    }
+    if ($candidata === null) {
+        diario_items_ensure_table();
+        global $wpdb;
+        $now = current_time('mysql');
+        $wpdb->insert(diario_items_table(), array(
+            'kind' => 'recordatorio',
+            'title' => 'Marcar a mano la señal del pedido #' . $order->get_id(),
+            'detail' => 'Se ha cobrado la señal de reserva de cumpleaños (pedido #' . $order->get_id() . ($email !== '' ? ', ' . $email : '') . ') pero no se ha podido enlazar sola con ninguna reserva de Eventos pendiente de señal. Búscala en Eventos y márcala a mano.',
+            'status' => 'pendiente', 'urgent' => 1, 'qty' => '', 'due_date' => '',
+            'assignee' => '', 'requester' => 'Sistema', 'answer' => '',
+            'created_by' => 'Sistema (auto)', 'created_uid' => 0, 'updated_by' => 'Sistema (auto)',
+            'created_at' => $now, 'updated_at' => $now,
+        ));
+        return;
+    }
+    $b = $list[$candidata];
+    $b['deposit_paid'] = true;
+    $b['deposit_date'] = $hoy;
+    if ($b['status'] === 'solicitud') $b['status'] = 'confirmada';
+    $b['updated_at'] = current_time('mysql');
+    $b['updated_by'] = 'Automático (pedido #' . $order->get_id() . ')';
+    $list[$candidata] = $b;
+    events_save_bookings($list);
+    if (events_ssa_block_on()) events_ssa_sync();
 }
 
 // ============================================================
@@ -33113,11 +33179,19 @@ function diario_access_list() {
     return array_values(array_unique(array_map('strtolower', $all)));
 }
 
-function diario_can_view() {
+// Acceso completo al Diario (equipo, listas, peticiones, compras, recordatorios, horarios...).
+function diario_full_access() {
     if (in_array(blokes_get_app_role(), array('socio', 'gestion', 'profesor'))) return true;
     if (!is_user_logged_in()) return false;
     $email = strtolower(trim(wp_get_current_user()->user_email));
     return $email !== '' && in_array($email, array_map('strtolower', diario_access_list()));
+}
+
+// 20/12 (Ramiro): quien solo tiene acceso a Eventos (events_can_access) también puede abrir el
+// Diario, pero reducido — solo ve el aviso de solicitudes de eventos (diario_eventos_avisos),
+// nunca peticiones, compras, recordatorios, equipo ni horarios de nadie.
+function diario_can_view() {
+    return diario_full_access() || events_can_access();
 }
 
 add_action('rest_api_init', function() {
@@ -33856,20 +33930,68 @@ function diario_team_update($request) {
     return rest_ensure_response(array('success' => true, 'team' => diario_team()));
 }
 
+// Aviso de solicitudes de eventos (20/12, Ramiro): una por cada reserva de Eventos en estado
+// «Solicitud» (de la web o apuntada a mano), con enlace directo a la reserva. No se guarda en
+// ninguna tabla propia — se calcula al vuelo a partir de Eventos, así que al pasarla a
+// Confirmada o Cancelada deja de salir sola, sin tocar nada aquí.
+function diario_eventos_avisos() {
+    $out = array();
+    foreach (events_get_bookings() as $b) {
+        if (($b['status'] ?? '') !== 'solicitud') continue;
+        $quien  = trim((string) ($b['honoree'] ?? '')) ?: trim((string) ($b['contact'] ?? ''));
+        $cuando = trim(($b['date'] ?? '') . ($b['time'] ? ' ' . $b['time'] : ''));
+        $detalle = trim($cuando . (($b['origin'] ?? '') === 'web' ? ' · pedida desde la web' : ''));
+        $creado = (string) ($b['created_at'] ?? ($b['updated_at'] ?? ''));
+        $out[] = array(
+            'id'         => 'evento-' . $b['id'],
+            'kind'       => 'evento_solicitud',
+            'title'      => 'Nueva solicitud de evento' . ($quien !== '' ? ': ' . $quien : ''),
+            'detail'     => $detalle,
+            'status'     => 'pendiente',
+            'urgent'     => false,
+            'qty'        => '',
+            'due_date'   => $b['date'] ?? '',
+            'assignee'   => '',
+            'requester'  => '',
+            'answer'     => '',
+            'created_by' => $b['created_by'] ?? (($b['origin'] ?? '') === 'web' ? 'Web' : ''),
+            'mine'       => false,
+            'updated_by' => '',
+            'created_at' => $creado,
+            'updated_at' => (string) ($b['updated_at'] ?? $creado),
+            'closed_at'  => null,
+            'bookingId'  => $b['id'],
+        );
+    }
+    usort($out, function($a, $x) { return strcmp($x['created_at'], $a['created_at']); });
+    return $out;
+}
+
 function diario_items_list() {
     global $wpdb;
     diario_items_ensure_table();
-    $since = gmdate('Y-m-d H:i:s', time() - 60 * DAY_IN_SECONDS);
-    $rows  = $wpdb->get_results($wpdb->prepare(
-        "SELECT * FROM " . diario_items_table() . " WHERE closed_at IS NULL OR closed_at >= %s ORDER BY created_at DESC LIMIT 500",
-        $since
-    ), ARRAY_A);
-    $rows = array_values(array_filter((array) $rows, 'diario_item_visible'));
+    $full = diario_full_access();
+    $rows = array();
+    if ($full) {
+        $since = gmdate('Y-m-d H:i:s', time() - 60 * DAY_IN_SECONDS);
+        $rows  = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM " . diario_items_table() . " WHERE closed_at IS NULL OR closed_at >= %s ORDER BY created_at DESC LIMIT 500",
+            $since
+        ), ARRAY_A);
+        $rows = array_values(array_filter((array) $rows, 'diario_item_visible'));
+    }
+    $items = array_map('diario_item_out', $rows);
+    if (events_can_access()) $items = array_merge(diario_eventos_avisos(), $items);
     $u = wp_get_current_user();
     return rest_ensure_response(array(
-        'items' => array_map('diario_item_out', $rows),
-        'me'    => array('name' => $u && $u->ID ? ($u->display_name ?: $u->user_login) : '', 'can_manage' => diario_can_manage(), 'is_socio' => blokes_es_socio()),
-        'team'  => diario_team(),
+        'items' => $items,
+        'me'    => array(
+            'name'        => $u && $u->ID ? ($u->display_name ?: $u->user_login) : '',
+            'can_manage'  => $full ? diario_can_manage() : false,
+            'is_socio'    => blokes_es_socio(),
+            'diario_full' => $full,
+        ),
+        'team'  => $full ? diario_team() : array(),
     ));
 }
 

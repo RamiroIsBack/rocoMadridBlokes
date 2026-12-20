@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import {
   useDiarioAccess, useDiarioItems, createDiarioItem, updateDiarioItem, deleteDiarioItem, updateDiarioTeam,
   DIARIO_KINDS, STATUS_LABELS, isOpen,
@@ -146,6 +147,35 @@ function SemanaRoco() {
           <CalendarioPage embedded />
         </div>
       )}
+    </section>
+  )
+}
+
+// ─── Avisos de eventos (20/12): solicitudes nuevas de Eventos, calculadas al vuelo ──────────
+// (kind «evento_solicitud»). Solo enlazan a la reserva; no pasan por Guardar/Borrar ni por
+// cambio de estado — desaparecen solas al pasar la reserva a Confirmada o Cancelada.
+function AvisosEventos({ avisos }) {
+  if (!avisos.length) return null
+  return (
+    <section className="dash-card" id="diario-eventos">
+      <div className="dash-card__head">
+        <span className="dash-card__icon">🎉</span>
+        <h2 className="dash-card__title">Solicitudes de eventos</h2>
+        <span className="dash-bubble">{avisos.length}</span>
+      </div>
+      <ul className="dash-list">
+        {avisos.map(it => (
+          <li key={it.id} className="dash-item">
+            <Link to={`/eventos?open=${it.bookingId}&tab=reservas`} className="dash-item__main">
+              <DateBadge iso={it.due_date || it.created_at.slice(0, 10)} />
+              <span className="dash-item__text">
+                <span className="dash-item__title">{it.title}</span>
+                <span className="dash-item__sub">{it.detail}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -549,12 +579,31 @@ export default function DiarioPage() {
     )
   }
 
+  const avisosEventos = (data?.items ?? []).filter(it => it.kind === 'evento_solicitud')
+  const nombre = (window.blokesSiteData?.userName || data?.me?.name || '').split(' ')[0]
+
+  // Acceso solo por la lista de Eventos (sin ser socio, gestión, profe ni estar en la lista del
+  // Diario): versión reducida, solo el aviso de solicitudes — nada de peticiones, compras,
+  // recordatorios, equipo ni horarios de nadie.
+  if (data && data.me && data.me.diario_full === false) {
+    return (
+      <div className="dash dash--wide">
+        <header className="dash__head">
+          <h1 className="dash__title">{nombre ? `Hola, ${nombre}` : 'Diario'}</h1>
+          <p className="dash__claim">Avisos de Eventos</p>
+        </header>
+        {error && <p className="dash-error">No se pudo cargar: {error}</p>}
+        <AvisosEventos avisos={avisosEventos} />
+        {avisosEventos.length === 0 && <p className="dash-empty">No hay solicitudes de eventos pendientes.</p>}
+      </div>
+    )
+  }
+
   const items  = data?.items ?? []
   const abiert = k => items.filter(it => k.includes(it.kind) && isOpen(it))
   const pet    = abiert(['peticion', 'sugerencia'])
   const comp   = abiert(['compra'])
   const recHoy = abiert(['recordatorio']).filter(it => !it.due_date || it.due_date <= hoy)
-  const nombre = (window.blokesSiteData?.userName || data?.me?.name || '').split(' ')[0]
   const fecha  = new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })
   // Nombres para «¿Quién lo pide?» y «¿Para quién?»: el equipo y los que ya se han usado
   const nombres  = [...new Set([data?.me?.name, ...(data?.team ?? []).filter(p => !p.hidden).map(p => p.name), ...items.flatMap(it => [it.requester, it.assignee])].filter(Boolean))].sort()
@@ -578,6 +627,7 @@ export default function DiarioPage() {
 
       {vista === 'inicio' && (
         <>
+          <AvisosEventos avisos={avisosEventos} />
           <SemanaRoco />
 
           <div className="dash-tiles">
