@@ -1171,3 +1171,171 @@
         max-width: 100%;
     }
 }
+
+.eqs__dif--falta { color: var(--state-bad); font-weight: 700; }
+.eqs__dif--sobra { color: #f59e0b; font-weight: 700; }
+
+/* "Estado de las zonas" (20/12) — una tarjeta por zona de la rotación. */
+.eqz-section { margin-bottom: 24px; }
+
+.eqz-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+    margin-top: 12px;
+}
+
+.eqz-card {
+    border: 1px solid var(--color-border);
+    border-left: 4px solid var(--eqz-color, #999);
+    border-radius: 10px;
+    padding: 14px 16px;
+    background: var(--color-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.eqz-card__head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+}
+
+.eqz-card__swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--eqz-color, #999);
+    flex: none;
+}
+
+.eqz-card__nombre {
+    margin: 0;
+    font-size: 1.05rem;
+    flex: 1;
+}
+
+.eqz-card__ahora {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--eqz-color, #999) 24%, transparent);
+    color: var(--color-text-primary);
+}
+
+.eqz-card__total {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-weight: 600;
+}
+
+.eqz-card__subzonas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-weight: 400;
+    font-size: 0.82rem;
+}
+
+.eqz-chip {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    white-space: nowrap;
+}
+
+.eqz-chip--falta {
+    background: color-mix(in srgb, var(--state-bad) 20%, transparent);
+    color: var(--state-bad);
+    font-weight: 700;
+}
+
+.eqz-card__colores {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.eqz-chip-color {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    background: color-mix(in srgb, var(--chip-color, #999) 24%, transparent);
+    border: 1px solid var(--chip-color, #999);
+    white-space: nowrap;
+}
+
+.eqz-chip-color--falta {
+    background: color-mix(in srgb, var(--state-bad) 22%, transparent);
+    border-color: var(--state-bad);
+    color: var(--state-bad);
+    font-weight: 700;
+}
+
+.eqz-card__sincolor {
+    font-size: 0.82rem;
+    color: var(--color-text-secondary);
+    margin: 0;
+}
+
+.eqz-card__it {
+    display: flex;
+    gap: 14px;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.eqz-warn {
+    color: var(--state-bad);
+    font-weight: 700;
+}
+
+.eqz-card__falta {
+    margin: 0;
+    font-size: 0.82rem;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--state-bad) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--state-bad) 40%, transparent);
+}
+
+.eqz-card__semana {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-top: 1px solid var(--color-border);
+    padding-top: 10px;
+}
+
+.eqz-persona {
+    font-size: 0.85rem;
+}
+
+.eqz-persona__arrastre {
+    display: block;
+}
+
+.eqz-card__rotacion {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--color-text-secondary);
+    border-top: 1px solid var(--color-border);
+    padding-top: 10px;
+}
+
+@media (max-width: 480px) {
+    .eqz-grid {
+        grid-template-columns: 1fr;
+    }
+}

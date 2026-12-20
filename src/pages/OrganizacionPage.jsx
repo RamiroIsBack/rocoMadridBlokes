@@ -362,6 +362,13 @@ export default function OrganizacionPage() {
   // tareas son de la semana, no de un día concreto. "Semana" es ahora la vista por defecto.
   const [view, setView] = useState('semana') // 'semana' | 'tareas' | 'normas' | 'compe'
   useTabParam('vista', v => ['semana', 'tareas', 'normas', 'compe'].includes(v), setView)
+  // 20/12 (enlace desde "Estado de las zonas" en Estadísticas): ?fecha=AAAA-MM-DD abre esa
+  // semana en el tablero, una vez, igual que ?open= en Eventos.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const fechaParam = searchParams.get('fecha')
+  const limpiarFechaParam = useCallback(() => {
+    setSearchParams(prev => { const p = new URLSearchParams(prev); p.delete('fecha'); return p }, { replace: true })
+  }, [setSearchParams])
   const [workerId, setWorkerId] = useState(() => {
     try { return Number(localStorage.getItem(WHOAMI_KEY)) || null } catch { return null }
   })
@@ -477,7 +484,7 @@ export default function OrganizacionPage() {
             Semana — antes se pintaba después de SemanaView, con ningún motivo técnico para eso. */}
         {view === 'semana' && <MiParteCompesHoy config={config} competitions={competitions} />}
 
-        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} onConfigChanged={reloadConfig} />}
+        {view === 'semana' && <SemanaView config={config} workers={workers} workerId={workerId} canEdit={canEdit} canManage={canManage} isSocio={isSocio} onWorkersChanged={reloadWorkers} onConfigChanged={reloadConfig} openDate={fechaParam} onDateOpened={limpiarFechaParam} />}
         {view === 'tareas' && <TareasView config={config} workers={workers} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'normas' && <NormasView config={config} canManage={isSocio} onConfigChanged={reloadConfig} />}
         {view === 'compe' && <CompeView config={config} workers={workers} canManage={canManage} workerId={workerId} />}
@@ -1171,7 +1178,7 @@ function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBloc
 }
 
 // ─── Semana ───────────────────────────────────────────────────────────
-function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, onWorkersChanged, onConfigChanged }) {
+function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, onWorkersChanged, onConfigChanged, openDate, onDateOpened }) {
   const isMobile = useIsMobile()
   const [weeks, setWeeks] = useState([])
   const [detail, setDetail] = useState(null)
@@ -1249,6 +1256,15 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     openWeek(w.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weeks, selectedDate])
+
+  // Enlace desde "Estado de las zonas" (Estadísticas, 20/12): ?fecha=AAAA-MM-DD abre esa semana
+  // una vez (si ya existe) y limpia el parámetro, igual que ?open= en Eventos.
+  useEffect(() => {
+    if (!openDate || !weeks.length) return
+    selectWeek(openDate)
+    onDateOpened?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openDate, weeks])
 
   // Si se pide abrir otra semana (o recargar la misma) antes de que responda la petición
   // anterior, esa respuesta vieja no debe pisar a la nueva al llegar tarde — guardamos solo la
@@ -4248,7 +4264,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
   const guardar = async () => {
     setSaving(true)
     try {
-      await api('PUT', '/equipacion/normas/grades', { grades: filas.map(g => ({ colorKey: g.color, rango: g.range, aviso: g.aviso || '', nota: g.nota || '', planificado: !!g.planificado })) })
+      await api('PUT', '/equipacion/normas/grades', { grades: filas.map(g => ({ colorKey: g.color, rango: g.range, aviso: g.aviso || '', nota: g.nota || '', planificado: !!g.planificado, objetivoMes: g.objetivoMes === null || g.objetivoMes === undefined || g.objetivoMes === '' ? null : Number(g.objetivoMes) })) })
       onConfigChanged(); setDirty(false); setEditando(false)
     } catch (e) { showToast(e.message || 'No se ha podido guardar.') } finally { setSaving(false) }
   }
@@ -4265,7 +4281,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
         )}
       </div>
       <table className="org__grade-table">
-        <thead><tr><th>Color</th><th>Grado</th><th>Nota</th><th>¿Se planifica?</th><th>Aviso</th>{!editar && <th />}</tr></thead>
+        <thead><tr><th>Color</th><th>Grado</th><th>Nota</th><th>¿Se planifica?</th><th>Aviso</th><th>Objetivo/mes</th>{!editar && <th />}</tr></thead>
         <tbody>
           {filas.map(g => (
             <tr key={g.color}>
@@ -4276,6 +4292,11 @@ function GradesSection({ config, canManage, onConfigChanged }) {
                   <td><input type="text" value={g.nota || ''} onChange={e => actualizar(g.color, 'nota', e.target.value)} className="org__subzona-num" style={{ width: 80 }} /></td>
                   <td><input type="checkbox" checked={!!g.planificado} onChange={e => actualizar(g.color, 'planificado', e.target.checked)} /></td>
                   <td><input type="text" value={g.aviso || ''} onChange={e => actualizar(g.color, 'aviso', e.target.value)} className="org__subzona-num" style={{ width: 160 }} /></td>
+                  <td>
+                    {g.objetivoMes === null || g.objetivoMes === undefined ? '—' : (
+                      <input type="number" min="0" value={g.objetivoMes} onChange={e => actualizar(g.color, 'objetivoMes', e.target.value)} className="org__subzona-num" style={{ width: 60 }} />
+                    )}
+                  </td>
                 </>
               ) : (
                 <>
@@ -4283,6 +4304,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
                   <td>{g.nota || ''}</td>
                   <td>{g.planificado ? 'Sí' : 'No'}</td>
                   <td>{g.aviso ? `⚠ ${g.aviso}` : ''}</td>
+                  <td>{g.objetivoMes ?? '—'}</td>
                   <td>
                     {!canManage && (
                       <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === g.color ? null : g.color)}>Proponer cambio</button>

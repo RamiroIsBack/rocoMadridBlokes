@@ -21,7 +21,31 @@ const EQS_COLOR_HEX = { INTRO: '#8b5cf6', VERDE: '#10b981', AZUL: '#3b82f6', AMA
 const EQS_COLOR_TIPO = { INTRO: 'intro', BLANCO: 'trave', VERDE: 'bloke', AZUL: 'bloke', AMARILLO: 'bloke', ROJO: 'bloke', NEGRO: 'bloke' }
 const EQS_TIPOS = ['bloke', 'intro', 'trave']
 const EQS_TIPO_LABEL = { bloke: 'Bloke', intro: 'Intro', trave: 'Trave' }
-const EQS_RANGOS = [4, 8, 12, 26, 52]
+// 20/12 (Ramiro, rango de "Equipación por semanas"): 4 opciones con nombre en vez de un número de
+// semanas suelto; "Semana en curso" (por defecto) son 2 columnas, la actual y la anterior.
+const EQS_RANGO_OPCIONES = [
+  { key: 'semana', label: 'Semana en curso', semanas: 2 },
+  { key: 'mes', label: '1 mes', semanas: 4 },
+  { key: 'trimestre', label: '3 meses', semanas: 13 },
+  { key: 'anio', label: '1 año', semanas: 52 },
+]
+// Los 5 colores de bloke normal con objetivo mensual (Normas → Escala de dificultad); INTRO y
+// BLANCO no entran (BLANCO es solo de compes) — ver progreso_equip_objetivo_mes_colores().
+const EQS_COLORES_OBJETIVO = ['AZUL', 'AMARILLO', 'VERDE', 'ROJO', 'NEGRO']
+// Orden de filas pedido para "Objetivos cumplidos": estas 4 primero (en este orden), luego el
+// resto alfabético.
+const EQS_ORDEN_PRIORITARIO = ['alvaro', 'ana', 'sara', 'edu']
+const eqsClaveNombre = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+function eqsOrdenPersonas(a, b) {
+  const ia = EQS_ORDEN_PRIORITARIO.indexOf(eqsClaveNombre(a.nombre))
+  const ib = EQS_ORDEN_PRIORITARIO.indexOf(eqsClaveNombre(b.nombre))
+  if (ia !== -1 || ib !== -1) {
+    if (ia === -1) return 1
+    if (ib === -1) return -1
+    return ia - ib
+  }
+  return a.nombre.localeCompare(b.nombre, 'es')
+}
 
 function eqsAuthHeaders() {
   const nonce = window.blokesSiteData?.clubNonce || window.blokesSiteData?.nonce || ''
@@ -52,13 +76,159 @@ function eqsEtiquetaSemana(weekStart) {
   return d.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' })
 }
 
+const EQZ_COLOR_ORDEN = ['VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO']
+const eqzFecha = iso => iso ? iso.split('-').reverse().join('/') : null
+
+// "Estado de las zonas" (Estadísticas, 20/12): cómo está cada zona de la rotación AHORA MISMO en
+// la pared frente al objetivo de Normas, y quién tiene que poner qué esta semana — ver el
+// encargo completo de Ramiro del 20/12. Autocontenida como EquipacionPorSemanasSection, pero
+// abierta por defecto (es lo primero que se quiere ver al entrar) y sin filtros: pide sus datos
+// ya resueltos a GET /equipacion/stats/zonas.
+function ZonaCard({ zona, semanaActual, onAbrir }) {
+  const subzonasConFalta = zona.subzonas.filter(s => s.puestos < s.bloquesObjetivo)
+  return (
+    <div className="eqz-card" style={{ '--eqz-color': zona.color || '#999' }}>
+      <button type="button" className="eqz-card__head" onClick={onAbrir}>
+        <span className="eqz-card__swatch" />
+        <h3 className="eqz-card__nombre">{zona.nombre}</h3>
+        {zona.esZonaActual && <span className="eqz-card__ahora">Esta semana</span>}
+      </button>
+
+      <div className="eqz-card__total">
+        <span className={zona.totalPuestos < zona.totalObjetivo ? 'eqz-warn' : ''}>
+          {zona.totalPuestos}/{zona.totalObjetivo} blokes
+        </span>
+        <span className="eqz-card__subzonas">
+          {zona.subzonas.map(s => (
+            <span key={s.subzone} className={s.puestos < s.bloquesObjetivo ? 'eqz-chip eqz-chip--falta' : 'eqz-chip'}>
+              {s.nombre} · {s.puestos}/{s.bloquesObjetivo}
+            </span>
+          ))}
+        </span>
+      </div>
+
+      <div className="eqz-card__colores">
+        {EQZ_COLOR_ORDEN.filter(ck => zona.porColor[ck] || zona.objetivoColorZona?.[ck]).map(ck => {
+          const objetivo = zona.objetivoColorZona?.[ck]
+          const falta = zona.coloresFaltan?.includes(ck)
+          return (
+            <span key={ck} className={falta ? 'eqz-chip-color eqz-chip-color--falta' : 'eqz-chip-color'} style={{ '--chip-color': EQS_COLOR_HEX[ck] }}>
+              {EQS_COLOR_LABEL[ck]} {zona.porColor[ck] || 0}{objetivo ? `/${objetivo}` : ''}
+            </span>
+          )
+        })}
+        {!Object.keys(zona.porColor).length && !zona.coloresFaltan?.length && <span className="eqz-card__sincolor">Sin blokes puestos todavía</span>}
+      </div>
+
+      <div className="eqz-card__it">
+        <span className={zona.introObjetivo > 0 && !zona.introPuesta ? 'eqz-warn' : ''}>
+          {zona.introObjetivo > 0 ? (zona.introPuesta ? 'Intro ✓' : 'Falta intro') : 'Sin intro'}
+        </span>
+        <span className={zona.travesiaObjetivo > 0 && !zona.travesiaPuesta ? 'eqz-warn' : ''}>
+          {zona.travesiaObjetivo > 0 ? (zona.travesiaPuesta ? 'Trave ✓' : 'Falta trave') : 'Sin trave'}
+        </span>
+      </div>
+
+      {subzonasConFalta.length > 0 && (
+        <p className="eqz-warn eqz-card__falta">
+          Faltan {subzonasConFalta.reduce((n, s) => n + (s.bloquesObjetivo - s.puestos), 0)} blokes
+          ({subzonasConFalta.map(s => `${s.nombre} ${s.bloquesObjetivo - s.puestos}`).join(', ')})
+        </p>
+      )}
+
+      {semanaActual ? (
+        <div className="eqz-card__semana">
+          {semanaActual.asignaciones.length === 0 && <p className="eqz-card__sincolor">Nadie tiene que poner bloques esta semana.</p>}
+          {semanaActual.asignaciones.map(a => {
+            const publicados = a.planificados.filter(p => p.estado === 'publicado').length
+            const puestos    = a.planificados.filter(p => p.estado === 'puesto').length
+            const pendientes = a.planificados.filter(p => p.estado === 'pendiente').length
+            return (
+              <div key={a.workerId} className="eqz-persona">
+                <strong>{a.workerName}</strong> — objetivo {a.blocksObjetivo}:
+                {' '}{publicados} publicado{publicados === 1 ? '' : 's'} ✓ ·
+                {' '}{puestos} puesto{puestos === 1 ? '' : 's'} ✓ ·
+                {' '}{pendientes} pendiente{pendientes === 1 ? '' : 's'}
+                {a.pendienteSemanaAnterior && (
+                  <span className="eqz-warn eqz-persona__arrastre">
+                    {' '}· Falta de la semana anterior: {a.pendienteSemanaAnterior.total}
+                  </span>
+                )}
+              </div>
+            )
+          })}
+          {(semanaActual.sinPlanificar.blokes > 0 || semanaActual.sinPlanificar.intro || semanaActual.sinPlanificar.trave) && (
+            <p className="eqz-warn eqz-card__falta">
+              Sin planificar:
+              {semanaActual.sinPlanificar.blokes > 0 && ` ${semanaActual.sinPlanificar.blokes} blokes`}
+              {semanaActual.sinPlanificar.intro && ' · 1 intro'}
+              {semanaActual.sinPlanificar.trave && ' · 1 trave'}
+            </p>
+          )}
+        </div>
+      ) : (
+        <p className="eqz-card__rotacion">
+          Última vez: {eqzFecha(zona.ultimaVez) || 'nunca'} · Próxima vez: {eqzFecha(zona.proximaVez) || 'sin calcular'}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function EstadoZonasSection() {
+  const [abierto, setAbierto] = useState(true)
+  const [data, setData] = useState(null)
+  const [cargando, setCargando] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  useEffect(() => {
+    if (!abierto || data || cargando) return
+    setCargando(true); setErrorMsg('')
+    eqsApi('/equipacion/stats/zonas')
+      .then(json => setData(json))
+      .catch(e => setErrorMsg(e.message || 'No se han podido cargar las zonas.'))
+      .finally(() => setCargando(false))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [abierto])
+
+  const zonas = data?.zonas || []
+  const semanaActual = data?.semanaActual || null
+  const abrir = fecha => { window.location.href = `/tareas/organizacion?vista=semana${fecha ? `&fecha=${fecha}` : ''}` }
+
+  return (
+    <div className="stats-monthly eqz-section">
+      <div className="stats-monthly__header">
+        <h2>Estado de las zonas</h2>
+        <button className="stats-filters__toggle" onClick={() => setAbierto(v => !v)}>
+          {abierto ? 'Cerrar ▲' : 'Ver estado de las zonas ▼'}
+        </button>
+      </div>
+      {abierto && (
+        <>
+          {cargando && !data && <p className="stats-page__subtitle">Cargando…</p>}
+          {errorMsg && <p className="stats-page__error">{errorMsg}</p>}
+          {data && (
+            <div className="eqz-grid">
+              {zonas.map(z => (
+                <ZonaCard key={z.id} zona={z} semanaActual={z.esZonaActual ? semanaActual : null}
+                  onAbrir={() => abrir(z.esZonaActual ? null : (z.proximaVez || z.ultimaVez))} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 // "Equipación por semanas" (Tareas y setter → Estadísticas, 19/12): blokes publicados (hecho) vs
 // planificado, por semana/persona/color, con filtros de tipo/equipador/color — ver el encargo
 // completo de Ramiro del 19/12. Autocontenido: pide sus propios datos a
 // GET /equipacion/stats/semanas, no depende de `cards` (que son solo blog 1 vía REST pública).
 function EquipacionPorSemanasSection() {
   const [abierto, setAbierto] = useState(false)
-  const [rango, setRango] = useState(12)
+  const [rango, setRango] = useState('semana')
+  const rangoSemanas = EQS_RANGO_OPCIONES.find(o => o.key === rango)?.semanas ?? 2
   const [data, setData] = useState(null)
   const [cargando, setCargando] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -72,18 +242,23 @@ function EquipacionPorSemanasSection() {
     let cancelado = false
     setCargando(true); setErrorMsg('')
     const hasta = eqsLunesDe(new Date())
-    const desde = eqsSumarDias(hasta, -(rango - 1) * 7)
+    const desde = eqsSumarDias(hasta, -(rangoSemanas - 1) * 7)
     eqsApi(`/equipacion/stats/semanas?desde=${desde}&hasta=${hasta}`)
       .then(json => { if (!cancelado) setData(json.data || json) })
       .catch(e => { if (!cancelado) setErrorMsg(e.message || 'No se han podido cargar los datos.') })
       .finally(() => { if (!cancelado) setCargando(false) })
     return () => { cancelado = true }
-  }, [abierto, rango])
+  }, [abierto, rangoSemanas])
 
   const toggleEn = (setFn, valor) => setFn(cur => cur.includes(valor) ? cur.filter(v => v !== valor) : [...cur, valor])
 
   const semanas = data?.weeks || []
+  // 20/12: las tablas muestran la semana más reciente a la izquierda (`semanas` llega del backend
+  // ordenada de más antigua a más reciente).
+  const semanasOrdenadas = useMemo(() => [...semanas].reverse(), [semanas])
   const objetivoEquipo = data?.objetivoEquipo || { blokesSemana: 10, traveSemana: 1, introSemana: 1 }
+  const objetivoMesColores = data?.objetivoMesColores || {}
+  const paredAhoraPorColor = data?.paredAhoraPorColor || {}
 
   const todosEquipadores = useMemo(() => {
     const vistos = new Map()
@@ -121,28 +296,34 @@ function EquipacionPorSemanasSection() {
         hechoPorColor: p.hecho, planificadoPorColor: p.planificado,
       }
     }))
-    return Array.from(porPersona.values()).sort((a, b) => a.nombre.localeCompare(b.nombre))
+    return Array.from(porPersona.values()).sort(eqsOrdenPersonas)
   }, [semanas, coloresPermitidos, equipadoresSel])
 
   // 19/12 ("Subzonas más visual", punto 4): el objetivo de cada semana es el de su propia zona
   // de la rotación (lo manda ya calculado el backend, `w.objetivoSemana`) — `objetivoEquipo` solo
   // es el valor por defecto de Normas para semanas sin zona, ya no uno fijo para todas.
-  const totalesEquipoPorSemana = useMemo(() => semanas.map(w => {
-    const personas = w.porPersona.filter(personaIncluida)
-    const hecho = { bloke: 0, intro: 0, trave: 0 }
-    personas.forEach(p => coloresPermitidos.forEach(ck => { hecho[EQS_COLOR_TIPO[ck]] += p.hecho?.[ck] || 0 }))
-    return { weekStart: w.weekStart, hecho, objetivoSemana: w.objetivoSemana || objetivoEquipo }
-  }), [semanas, coloresPermitidos, equipadoresSel])
+  const totalEquipoPorSemanaMap = useMemo(() => {
+    const m = new Map()
+    semanas.forEach(w => {
+      const personas = w.porPersona.filter(personaIncluida)
+      const hecho = { bloke: 0, intro: 0, trave: 0 }
+      personas.forEach(p => coloresPermitidos.forEach(ck => { hecho[EQS_COLOR_TIPO[ck]] += p.hecho?.[ck] || 0 }))
+      m.set(w.weekStart, { hecho, objetivoSemana: w.objetivoSemana || objetivoEquipo })
+    })
+    return m
+  }, [semanas, coloresPermitidos, equipadoresSel])
 
-  // Punto 4: tabla por color — hecho vs planificado, sumado en todo el rango visible.
-  const filasPorColor = useMemo(() => EQS_COLOR_KEYS.filter(ck => coloresPermitidos.includes(ck)).map(ck => {
-    let hecho = 0, planificado = 0
-    semanas.forEach(w => w.porPersona.filter(personaIncluida).forEach(p => {
-      hecho += p.hecho?.[ck] || 0
-      planificado += p.planificado?.[ck] || 0
-    }))
-    return { color: ck, label: EQS_COLOR_LABEL[ck], hecho, planificado }
-  }), [semanas, coloresPermitidos, equipadoresSel])
+  // 20/12 (punto 4, "Equipación por semanas"): ya no es hecho vs planificado — es el objetivo
+  // mensual fijo (Normas → Escala de dificultad) frente a lo que hay en la pared AHORA (los dos
+  // vienen ya calculados del backend, independientes del rango), más lo colocado en el rango
+  // elegido, sumado solo entre los equipadores seleccionados. Intro y Blanco no entran.
+  const filasPorColor = useMemo(() => EQS_COLORES_OBJETIVO.map(ck => {
+    let colocadoEnRango = 0
+    semanas.forEach(w => w.porPersona.filter(personaIncluida).forEach(p => { colocadoEnRango += p.hecho?.[ck] || 0 }))
+    const objetivo = objetivoMesColores[ck] ?? 0
+    const ahora = paredAhoraPorColor[ck] ?? 0
+    return { color: ck, label: EQS_COLOR_LABEL[ck], ahora, objetivo, diferencia: ahora - objetivo, colocadoEnRango }
+  }), [semanas, equipadoresSel, objetivoMesColores, paredAhoraPorColor])
 
   const colorCelda = (hecho, objetivo) => {
     if (objetivo === null || objetivo === undefined) return 'eqs__celda--sin-objetivo'
@@ -165,11 +346,10 @@ function EquipacionPorSemanasSection() {
         <>
           <div className="eqs__filtros">
             <label className="eqs__rango">
-              Últimas
-              <select value={rango} onChange={e => setRango(Number(e.target.value))}>
-                {EQS_RANGOS.map(n => <option key={n} value={n}>{n}</option>)}
+              Rango
+              <select value={rango} onChange={e => setRango(e.target.value)}>
+                {EQS_RANGO_OPCIONES.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
               </select>
-              semanas
             </label>
             <div className="eqs__chips">
               <span className="eqs__chips-label">Tipo:</span>
@@ -217,14 +397,14 @@ function EquipacionPorSemanasSection() {
                   <thead>
                     <tr>
                       <th>Persona</th>
-                      {semanas.map(w => <th key={w.weekStart}>{eqsEtiquetaSemana(w.weekStart)}</th>)}
+                      {semanasOrdenadas.map(w => <th key={w.weekStart}>{eqsEtiquetaSemana(w.weekStart)}</th>)}
                     </tr>
                   </thead>
                   <tbody>
                     {filasPersonas.map(fp => (
                       <tr key={fp.key}>
                         <td>{fp.nombre}</td>
-                        {semanas.map(w => {
+                        {semanasOrdenadas.map(w => {
                           const c = fp.porSemana[w.weekStart]
                           const dKey = `${w.weekStart}|${fp.key}`
                           if (!c) return <td key={w.weekStart}>—</td>
@@ -249,29 +429,36 @@ function EquipacionPorSemanasSection() {
                     ))}
                     <tr className="eqs__fila-equipo">
                       <td>Equipo (vs objetivo de la zona de esa semana)</td>
-                      {totalesEquipoPorSemana.map(t => (
-                        <td key={t.weekStart} title={`Objetivo: ${t.objetivoSemana.blokesSemana} bloke + ${t.objetivoSemana.traveSemana} trave + ${t.objetivoSemana.introSemana} intro`}>
-                          {t.hecho.bloke}/{t.objetivoSemana.blokesSemana}b · {t.hecho.trave}/{t.objetivoSemana.traveSemana}t · {t.hecho.intro}/{t.objetivoSemana.introSemana}i
-                        </td>
-                      ))}
+                      {semanasOrdenadas.map(w => {
+                        const t = totalEquipoPorSemanaMap.get(w.weekStart)
+                        if (!t) return <td key={w.weekStart}>—</td>
+                        return (
+                          <td key={w.weekStart} title={`Objetivo: ${t.objetivoSemana.blokesSemana} bloke + ${t.objetivoSemana.traveSemana} trave + ${t.objetivoSemana.introSemana} intro`}>
+                            {t.hecho.bloke}/{t.objetivoSemana.blokesSemana}b · {t.hecho.trave}/{t.objetivoSemana.traveSemana}t · {t.hecho.intro}/{t.objetivoSemana.introSemana}i
+                          </td>
+                        )
+                      })}
                     </tr>
                   </tbody>
                 </table>
               </div>
 
-              <h3 className="eqs__subtitulo">Por color (hecho vs planificado, rango seleccionado)</h3>
+              <h3 className="eqs__subtitulo">Por color (objetivo mensual de Normas, rango seleccionado)</h3>
               <div className="stats-monthly__scroll">
                 <table className="stats-monthly__table">
                   <thead>
-                    <tr><th>Color</th><th>Hecho</th><th>Planificado</th><th>Diferencia</th></tr>
+                    <tr><th>Color</th><th>En la pared ahora</th><th>Objetivo/mes</th><th>Diferencia</th><th>Colocados en el rango</th></tr>
                   </thead>
                   <tbody>
                     {filasPorColor.map(f => (
                       <tr key={f.color}>
                         <td><span style={{ color: EQS_COLOR_HEX[f.color] }}>●</span> {f.label}</td>
-                        <td>{f.hecho}</td>
-                        <td>{f.planificado}</td>
-                        <td>{f.hecho - f.planificado}</td>
+                        <td>{f.ahora}</td>
+                        <td>{f.objetivo}</td>
+                        <td className={f.diferencia < 0 ? 'eqs__dif--falta' : f.diferencia > 0 ? 'eqs__dif--sobra' : ''}>
+                          {f.diferencia > 0 ? `+${f.diferencia}` : f.diferencia}
+                        </td>
+                        <td>{f.colocadoEnRango}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -498,6 +685,8 @@ export default function StatsPage() {
       </div>
 
       <div className="stats-page__content">
+        <EstadoZonasSection />
+
         {/* Summary Cards */}
         <div className="stats-page__summary">
           <div className="stats-summary__card">

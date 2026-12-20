@@ -1843,6 +1843,13 @@ add_action('rest_api_init', function() {
         'methods' => 'GET', 'callback' => 'progreso_equip_stats_equipacion_semanal', 'permission_callback' => $equip_perm,
     ));
 
+    // 20/12 (Ramiro, Estadísticas "Estado de las zonas"): zonasCatalog + lo puesto AHORA en la
+    // pared, frente al objetivo de Normas, más la semana activa — lectura normal, igual que el
+    // resto de Organización/Estadísticas.
+    register_rest_route('progreso/v1', '/equipacion/stats/zonas', array(
+        'methods' => 'GET', 'callback' => 'progreso_equip_get_stats_zonas', 'permission_callback' => $equip_perm,
+    ));
+
     register_rest_route('progreso/v1', '/equipacion/competitions', array(
         'methods' => 'GET', 'callback' => 'progreso_equip_get_competitions', 'permission_callback' => $equip_perm,
     ));
@@ -22362,8 +22369,22 @@ function progreso_equip_grades() {
         $out = array('color' => $g['color'], 'range' => $c ? $c['rango'] : '', 'order' => $g['order'], 'planificado' => $c ? (bool) $c['planificado'] : true);
         if ($c && $c['aviso']) $out['aviso'] = $c['aviso'];
         if ($c && $c['nota']) $out['nota'] = $c['nota'];
+        $out['objetivoMes'] = ($c && $c['objetivo_mes'] !== null) ? intval($c['objetivo_mes']) : null;
         return $out;
     }, $fijos);
+}
+
+// 20/12 (Ramiro, "Por color" con objetivo mensual): solo los 5 colores de bloke normal tienen
+// objetivo (VERDE/AZUL/AMARILLO/ROJO/NEGRO) — INTRO y BLANCO (travesía/compes) se quedan fuera,
+// igual que ya quedan fuera de bloquesObjetivo en Normas → Subzonas de trabajo.
+function progreso_equip_objetivo_mes_colores() {
+    $out = array();
+    foreach (progreso_equip_grades() as $g) {
+        if (in_array($g['color'], array('VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO'), true) && $g['objetivoMes'] !== null) {
+            $out[$g['color']] = $g['objetivoMes'];
+        }
+    }
+    return $out;
 }
 
 // PUT /equipacion/normas/grades — solo UPDATE de una de las 7 claves fijas (rango/aviso/nota/
@@ -22379,12 +22400,15 @@ function progreso_equip_update_grades_campos($request) {
         if (!in_array($color_key, $claves_validas, true)) continue;
         $aviso = trim((string) ($g['aviso'] ?? ''));
         $nota = trim((string) ($g['nota'] ?? ''));
+        $objetivo_mes = $g['objetivoMes'] ?? null;
+        $objetivo_mes = ($objetivo_mes === null || $objetivo_mes === '') ? null : max(0, intval($objetivo_mes));
         $wpdb->update($table, array(
             'rango' => sanitize_text_field((string) ($g['rango'] ?? '')),
             'aviso' => $aviso !== '' ? sanitize_text_field($aviso) : null,
             'nota' => $nota !== '' ? sanitize_text_field($nota) : null,
             'planificado' => empty($g['planificado']) ? 0 : 1,
-        ), array('color_key' => $color_key), array('%s', '%s', '%s', '%d'), array('%s'));
+            'objetivo_mes' => $objetivo_mes,
+        ), array('color_key' => $color_key), array('%s', '%s', '%s', '%d', '%d'), array('%s'));
     }
     return rest_ensure_response(array('success' => true, 'grades' => progreso_equip_grades()));
 }
@@ -23204,7 +23228,12 @@ function progreso_equip_ensure_tables() {
     // semanas se abre uno nuevo, contando desde el INICIO del anterior) y tasks.cycle_id (qué
     // ciclo cubre cada tarea diaria de este modo) — ver progreso_equip_create_week() paso 3.5 y
     // progreso_equip_cerrar_ciclo_tarea().
-    $version = '42';
+    // v43 (20/12, Ramiro — "Por color" con objetivo mensual): columna nueva
+    // equip_grades_campos.objetivo_mes (cuántos blokes de ese color al mes — Azul 9, Amarillo 8,
+    // Verde 6, Rojo 5, Negro 4 = 32; INTRO y BLANCO se quedan sin objetivo, BLANCO es solo de
+    // compes), editable solo por socios desde Normas → Escala de dificultad. Migración de abajo
+    // rellena los 5 valores de partida en las filas que ya existían antes de esta columna.
+    $version = '43';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23635,11 +23664,12 @@ function progreso_equip_ensure_tables() {
     // tabla nunca gana ni pierde filas desde la interfaz (progreso_equip_update_grades_campos()
     // solo hace UPDATE, nunca INSERT/DELETE, de una clave que no sea una de las 7).
     dbDelta("CREATE TABLE " . progreso_equip_table('equip_grades_campos') . " (
-        color_key   varchar(20)  NOT NULL,
-        rango       varchar(100) NOT NULL DEFAULT '',
-        aviso       varchar(255) NULL,
-        nota        varchar(255) NULL,
-        planificado tinyint(1)   NOT NULL DEFAULT 1,
+        color_key    varchar(20)  NOT NULL,
+        rango        varchar(100) NOT NULL DEFAULT '',
+        aviso        varchar(255) NULL,
+        nota         varchar(255) NULL,
+        planificado  tinyint(1)   NOT NULL DEFAULT 1,
+        objetivo_mes smallint(5)  UNSIGNED NULL,
         PRIMARY KEY (color_key)
     ) {$charset};");
 
@@ -23681,6 +23711,7 @@ function progreso_equip_ensure_tables() {
     progreso_equip_seed_task_types_if_empty();
     progreso_equip_seed_subzonas_if_empty();
     progreso_equip_seed_grades_campos_if_empty();
+    progreso_equip_migrar_objetivo_mes_colores();
     progreso_equip_seed_rules_if_empty();
     progreso_equip_seed_checklist_if_empty();
     progreso_equip_seed_objetivo_equipo_if_empty();
@@ -23908,19 +23939,38 @@ function progreso_equip_seed_grades_campos_if_empty() {
     if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
     $seed = array(
         array('color_key' => 'INTRO',    'rango' => 'III',     'planificado' => 0),
-        array('color_key' => 'VERDE',    'rango' => 'IV/V',    'planificado' => 1),
-        array('color_key' => 'AZUL',     'rango' => 'V+/6A',   'planificado' => 1),
-        array('color_key' => 'AMARILLO', 'rango' => '6A+/6B+', 'planificado' => 1, 'aviso' => 'Están quedando muy duros'),
-        array('color_key' => 'ROJO',     'rango' => '6C/7A',   'planificado' => 1),
-        array('color_key' => 'NEGRO',    'rango' => '7A+/7B',  'planificado' => 1),
+        array('color_key' => 'VERDE',    'rango' => 'IV/V',    'planificado' => 1, 'objetivo_mes' => 6),
+        array('color_key' => 'AZUL',     'rango' => 'V+/6A',   'planificado' => 1, 'objetivo_mes' => 9),
+        array('color_key' => 'AMARILLO', 'rango' => '6A+/6B+', 'planificado' => 1, 'aviso' => 'Están quedando muy duros', 'objetivo_mes' => 8),
+        array('color_key' => 'ROJO',     'rango' => '6C/7A',   'planificado' => 1, 'objetivo_mes' => 5),
+        array('color_key' => 'NEGRO',    'rango' => '7A+/7B',  'planificado' => 1, 'objetivo_mes' => 4),
         array('color_key' => 'BLANCO',   'rango' => '7B+/7C',  'planificado' => 0, 'nota' => 'compes'),
     );
     foreach ($seed as $g) {
         $wpdb->insert($table, array(
             'color_key' => $g['color_key'], 'rango' => $g['rango'],
             'aviso' => $g['aviso'] ?? null, 'nota' => $g['nota'] ?? null, 'planificado' => $g['planificado'],
-        ), array('%s', '%s', '%s', '%s', '%d'));
+            'objetivo_mes' => $g['objetivo_mes'] ?? null,
+        ), array('%s', '%s', '%s', '%s', '%d', '%d'));
     }
+}
+
+// Migración (20/12, "Por color" con objetivo mensual): las filas de equip_grades_campos que ya
+// existían antes de la columna objetivo_mes (todas las instalaciones en producción, sembradas
+// bajo v39) se quedan con objetivo_mes = NULL tras el dbDelta de arriba — se rellenan aquí, una
+// sola vez, con los mismos valores de partida que progreso_equip_seed_grades_campos_if_empty()
+// usaría en una instalación nueva. Ramiro podrá ajustarlos después desde Normas.
+function progreso_equip_migrar_objetivo_mes_colores() {
+    if (get_option('blokes_equip_objetivo_mes_colores_20_12')) return;
+    global $wpdb;
+    $table = progreso_equip_table('equip_grades_campos');
+    $defaults = array('VERDE' => 6, 'AZUL' => 9, 'AMARILLO' => 8, 'ROJO' => 5, 'NEGRO' => 4);
+    foreach ($defaults as $color_key => $n) {
+        $wpdb->query($wpdb->prepare(
+            "UPDATE $table SET objetivo_mes = %d WHERE color_key = %s AND objetivo_mes IS NULL", $n, $color_key
+        ));
+    }
+    update_option('blokes_equip_objetivo_mes_colores_20_12', true, false);
 }
 
 // Semilla de las normas — mismo texto que ya devolvía la función hardcodeada progreso_equip_rules().
@@ -26090,7 +26140,190 @@ function progreso_equip_stats_equipacion_semanal($request) {
         );
     }
 
-    return rest_ensure_response(array('success' => true, 'weeks' => $semanas_out, 'objetivoEquipo' => progreso_equip_objetivo_equipo()));
+    return rest_ensure_response(array(
+        'success' => true, 'weeks' => $semanas_out, 'objetivoEquipo' => progreso_equip_objetivo_equipo(),
+        // 20/12 (Ramiro, "Por color" con objetivo mensual): objetivo fijo (Normas → Escala de
+        // dificultad) y lo que hay AHORA en la pared, los dos independientes del rango de fechas
+        // pedido (van en la misma respuesta para no añadir otra llamada).
+        'objetivoMesColores' => progreso_equip_objetivo_mes_colores(),
+        'paredAhoraPorColor' => progreso_equip_pared_por_color_total(),
+    ));
+}
+
+// 20/12 (Ramiro, Estadísticas "Estado de las zonas"): blokes publicados AHORA mismo en la pared
+// (blog 1), agrupados por subzona — mismo patrón de switch_to_blog(1)/get_field() que el resto
+// del fichero (ver progreso_equip_contar_blokes_reales_semana). «puestos» solo cuenta tipo
+// 'bloke' (lo que compara con bloquesObjetivo); intro/trave se llevan aparte: intro como
+// bandera, trave dentro de porColor bajo la clave BLANCO (progreso_equip_color_key_desde_bloke
+// la reserva solo para travesías, nunca para un bloke normal).
+function progreso_equip_pared_por_subzona() {
+    global $wpdb;
+    switch_to_blog(1);
+    $post_ids = $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_type = 'blokes' AND post_status = 'publish'");
+    $out = array();
+    foreach ($post_ids as $post_id) {
+        $post_id = intval($post_id);
+        $subsala = intval(get_field('bloke_subsala', $post_id));
+        if (!$subsala) continue;
+        $tipo      = (string) (get_field('bloke_tipo', $post_id) ?: 'bloke');
+        $color_raw = (string) (get_field('bloke_color', $post_id) ?: '');
+        $key       = progreso_equip_color_key_desde_bloke($tipo, $color_raw);
+        if (!isset($out[$subsala])) $out[$subsala] = array('puestos' => 0, 'porColor' => array(), 'intro' => false);
+        if ($tipo === 'intro') { $out[$subsala]['intro'] = true; continue; }
+        if ($tipo === 'bloke') $out[$subsala]['puestos']++;
+        if ($key) $out[$subsala]['porColor'][$key] = ($out[$subsala]['porColor'][$key] ?? 0) + 1;
+    }
+    restore_current_blog();
+    return $out;
+}
+
+// 20/12 (Ramiro, "Por color" con objetivo mensual): total en la pared ahora mismo de cada color,
+// sumando todas las subzonas de progreso_equip_pared_por_subzona() — para comparar contra el
+// objetivo mensual fijo (Azul 9, Amarillo 8, Verde 6, Rojo 5, Negro 4) sea cual sea el rango de
+// fechas elegido en "Equipación por semanas".
+function progreso_equip_pared_por_color_total() {
+    $total = array();
+    foreach (progreso_equip_pared_por_subzona() as $p) {
+        foreach ($p['porColor'] as $k => $n) $total[$k] = ($total[$k] ?? 0) + $n;
+    }
+    return $total;
+}
+
+// 20/12 (Ramiro, "Estado de las zonas" con objetivo por color): reparte el objetivo mensual de
+// cada color entre las zonas, proporcional al tamaño de cada zona (sus bloques de Normas) sobre
+// el total de blokes mensuales — método del resto mayor para que cada zona sume exactamente su
+// totalBloques (p.ej. Pasillo 8, Salón izq. 8, Salón der. 12, Cueva 4, sobre 32 en total).
+function progreso_equip_distribuir_objetivo_color_zona($total_objetivo_zona, $objetivo_mes_colores, $total_mes) {
+    if ($total_mes <= 0 || $total_objetivo_zona <= 0) return array_fill_keys(array_keys($objetivo_mes_colores), 0);
+    $suelo = array(); $restos = array(); $suma_suelo = 0;
+    foreach ($objetivo_mes_colores as $color => $n) {
+        $parte = $n * $total_objetivo_zona / $total_mes;
+        $suelo[$color] = (int) floor($parte);
+        $restos[$color] = $parte - $suelo[$color];
+        $suma_suelo += $suelo[$color];
+    }
+    $restante = $total_objetivo_zona - $suma_suelo;
+    arsort($restos);
+    foreach (array_keys($restos) as $color) {
+        if ($restante <= 0) break;
+        $suelo[$color]++;
+        $restante--;
+    }
+    return $suelo;
+}
+
+// GET /equipacion/stats/zonas: por cada zona activa, lo puesto en la pared frente al objetivo
+// de Normas (zonasCatalog), con el desglose por subzona y color, intro/trave, última vez que
+// se equipó y próxima vez que le toca (proyectando progreso_equip_calcular_zona_semana semana a
+// semana); y, de la zona de la semana ACTUAL, quién tiene que poner bloques, su plan (estado
+// publicado/puesto/pendiente, ya resuelto en progreso_equip_build_week_detail), el arrastre de
+// la semana anterior (pendienteSemanaAnterior, ya calculado ahí) y si falta planificar algo
+// para llegar al objetivo.
+function progreso_equip_stats_zonas() {
+    global $wpdb;
+    $zonas       = progreso_equip_zonas_catalog();
+    $pared       = progreso_equip_pared_por_subzona();
+    $objetivo_mes_colores = progreso_equip_objetivo_mes_colores();
+    $total_mes_colores    = array_sum($objetivo_mes_colores);
+    $hoy         = current_time('Y-m-d');
+    $monday_hoy  = progreso_equip_monday_of($hoy);
+    $tabla_weeks = progreso_equip_table('weeks');
+
+    $week_row   = $wpdb->get_row($wpdb->prepare(
+        "SELECT id, zona_id FROM $tabla_weeks WHERE start_date = %s LIMIT 1", $monday_hoy
+    ), ARRAY_A);
+    $zona_actual = ($week_row && $week_row['zona_id']) ? intval($week_row['zona_id']) : progreso_equip_calcular_zona_semana($monday_hoy);
+
+    $out = array();
+    foreach ($zonas as $z) {
+        $total_puestos = 0;
+        $por_color     = array();
+        $intro_puesta  = false;
+        $subzonas = array();
+        foreach ($z['subzonas'] as $sz) {
+            $p = $pared[$sz['subzone']] ?? array('puestos' => 0, 'porColor' => array(), 'intro' => false);
+            $total_puestos += $p['puestos'];
+            foreach ($p['porColor'] as $k => $n) $por_color[$k] = ($por_color[$k] ?? 0) + $n;
+            if ($p['intro']) $intro_puesta = true;
+            $subzonas[] = array(
+                'subzone' => $sz['subzone'], 'nombre' => $sz['nombre'],
+                'bloquesObjetivo' => intval($sz['bloquesObjetivo']), 'puestos' => $p['puestos'],
+            );
+        }
+        $trave_puesta = ($por_color['BLANCO'] ?? 0) > 0;
+
+        $objetivo_color_zona = progreso_equip_distribuir_objetivo_color_zona(intval($z['totalBloques']), $objetivo_mes_colores, $total_mes_colores);
+        $colores_faltan = array();
+        foreach ($objetivo_color_zona as $ck => $obj) {
+            if (($por_color[$ck] ?? 0) < $obj) $colores_faltan[] = $ck;
+        }
+
+        $ultima = $wpdb->get_var($wpdb->prepare(
+            "SELECT start_date FROM $tabla_weeks WHERE zona_id = %d AND is_test = 0 AND start_date <= %s ORDER BY start_date DESC LIMIT 1",
+            $z['id'], $hoy
+        ));
+        $proxima = null;
+        if (intval($z['id']) !== intval($zona_actual)) {
+            $cursor = $monday_hoy;
+            for ($i = 0; $i < 52; $i++) {
+                $cursor = date('Y-m-d', strtotime($cursor) + 7 * 86400);
+                if (intval(progreso_equip_calcular_zona_semana($cursor)) === intval($z['id'])) { $proxima = $cursor; break; }
+            }
+        }
+
+        $out[intval($z['id'])] = array(
+            'id' => intval($z['id']), 'nombre' => $z['nombre'], 'color' => $z['color'], 'orden' => intval($z['orden']),
+            'esZonaActual' => intval($z['id']) === intval($zona_actual),
+            'subzonas' => $subzonas,
+            'totalPuestos' => $total_puestos, 'totalObjetivo' => intval($z['totalBloques']),
+            'porColor' => $por_color,
+            'introObjetivo' => intval($z['intros']), 'travesiaObjetivo' => intval($z['travesias']),
+            'introPuesta' => $intro_puesta, 'travesiaPuesta' => $trave_puesta,
+            'ultimaVez' => $ultima ?: null, 'proximaVez' => $proxima,
+            'objetivoColorZona' => $objetivo_color_zona, 'coloresFaltan' => $colores_faltan,
+        );
+    }
+
+    $semana_actual = null;
+    if ($week_row) {
+        $detalle = progreso_equip_build_week_detail(intval($week_row['id']));
+        if ($detalle) {
+            $asignaciones = array();
+            $planificados_blokes = 0; $planifica_intro = false; $planifica_trave = false;
+            foreach ($detalle['assignments'] as $a) {
+                if (!$a['blocksObjetivo']) continue; // null o 0 = no le toca "Poner bloques" esta semana
+                $planificados = array();
+                foreach (($a['blocks'] ?? array()) as $b) {
+                    $estado = $b['blokePostId'] ? 'publicado' : ($b['done'] ? 'puesto' : 'pendiente');
+                    $planificados[] = array('grade' => $b['grade'], 'isTraverse' => $b['isTraverse'], 'tipo' => $b['tipo'], 'estado' => $estado);
+                    if ($b['tipo'] === 'bloke' && $estado !== 'publicado') $planificados_blokes++;
+                    if ($b['tipo'] === 'intro') $planifica_intro = true;
+                    if ($b['tipo'] === 'trave') $planifica_trave = true;
+                }
+                $asignaciones[] = array(
+                    'workerId' => $a['workerId'], 'workerName' => $a['workerName'],
+                    'blocksObjetivo' => $a['blocksObjetivo'], 'planificados' => $planificados,
+                    'pendienteSemanaAnterior' => $a['pendienteSemanaAnterior'],
+                );
+            }
+            $zona_detalle  = $out[intval($detalle['zonaId'])] ?? null;
+            $faltan_blokes = $zona_detalle ? max(0, $zona_detalle['totalObjetivo'] - $zona_detalle['totalPuestos'] - $planificados_blokes) : 0;
+            $falta_intro   = $zona_detalle ? (!$zona_detalle['introPuesta'] && !$planifica_intro && $zona_detalle['introObjetivo'] > 0) : false;
+            $falta_trave   = $zona_detalle ? (!$zona_detalle['travesiaPuesta'] && !$planifica_trave && $zona_detalle['travesiaObjetivo'] > 0) : false;
+            $semana_actual = array(
+                'weekId' => $detalle['id'], 'startDate' => $detalle['startDate'], 'zonaId' => $detalle['zonaId'],
+                'asignaciones' => $asignaciones,
+                'sinPlanificar' => array('blokes' => $faltan_blokes, 'intro' => $falta_intro, 'trave' => $falta_trave),
+            );
+        }
+    }
+
+    return array('zonas' => array_values($out), 'semanaActual' => $semana_actual, 'objetivoMesColores' => $objetivo_mes_colores);
+}
+
+function progreso_equip_get_stats_zonas($request) {
+    progreso_equip_ensure_tables();
+    return rest_ensure_response(array_merge(array('success' => true), progreso_equip_stats_zonas()));
 }
 
 // 15/12 (Ramiro — "Organización tarda 10-15s en cargar"): lógica de progreso_equip_get_week_detail()
