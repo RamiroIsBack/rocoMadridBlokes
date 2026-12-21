@@ -24098,6 +24098,9 @@ function progreso_equip_ensure_tables() {
     // que les falten en las semanas del 21/12 y del 28/12, que ya existían de antes.
     progreso_equip_seed_patron_bloques_alvaro_sara();
     progreso_equip_backfill_patron_bloques_semanas_21_28_12();
+    // 21/12 (bug reportado — el patrón de Sara mandaba su bloque del jueves al miércoles): arregla
+    // lo que el backfill de arriba dejó mal puesto esas dos semanas.
+    progreso_equip_fix_patron_bloques_dias_reales_21_12();
 }
 
 // Migración de una sola vez (13/12, Ramiro): "Poner travesías" desaparece como tarea — las
@@ -24540,7 +24543,7 @@ function progreso_equip_backfill_patron_bloques_semanas_21_28_12() {
         $week_id = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$weeks_table} WHERE start_date = %s", $start_date));
         if (!$week_id) continue;
         $asignaciones = $wpdb->get_results($wpdb->prepare(
-            "SELECT a.id, a.blocks_objetivo, w.block_pattern FROM {$assignments_table} a
+            "SELECT a.id, a.worker_id, a.blocks_objetivo, w.block_pattern FROM {$assignments_table} a
              JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
              WHERE a.week_id = %d AND a.removed_at IS NULL", intval($week_id)
         ), ARRAY_A);
@@ -24554,7 +24557,10 @@ function progreso_equip_backfill_patron_bloques_semanas_21_28_12() {
                 $assignment_id
             ));
             if ($ya_tiene > 0) continue; // ya se habían creado (p. ej. migración repetida en pruebas)
-            $dates = progreso_equip_assignment_work_dates($assignment_id);
+            // 21/12 (bug "el patrón ignora que no trabaja los miércoles"): días de SIEMPRE de la
+            // persona, no de la asignación de esta semana — ver progreso_equip_worker_pattern_
+            // work_dates().
+            $dates = progreso_equip_worker_pattern_work_dates(intval($a['worker_id']), $start_date);
             $bloques_creados = 0;
             foreach ($patron as $code => $n) {
                 if (!isset($day_offset[$code])) continue;
@@ -24575,6 +24581,91 @@ function progreso_equip_backfill_patron_bloques_semanas_21_28_12() {
         }
     }
     update_option('blokes_equip_patron_bloques_21_28_12', 1, false);
+}
+
+// 21/12 (Ramiro, bug reportado — "patrón de bloques", Sara): progreso_equip_backfill_patron_
+// bloques_semanas_21_28_12() (justo arriba) usaba progreso_equip_assignment_work_dates(), que
+// puede llevar un cambio puntual de días de la ASIGNACIÓN de esa semana — para Sara (patrón mar
+// 1 · jue 1) su bloque del jueves cayó el miércoles, porque el 24 y el 31 cierran (Nochebuena/
+// Nochevieja, cierra_vacaciones) y esos días de trabajo de la asignación incluían miércoles,
+// distinto de sus días de SIEMPRE (tue,thu). Esta migración recalcula, SOLO para las semanas del
+// 21/12 y del 28/12 y solo los bloques "sin especificar" que aún nadie ha tocado (done=0), con
+// los días de SIEMPRE de la persona (progreso_equip_worker_pattern_work_dates(), ya corregido) —
+// si la fecha que les toca de verdad es distinta de la que tienen puesta, borra y vuelve a
+// crearlos en su sitio (misma cantidad). De paso, borra cualquier tarea "subir_webapp" (fijada o
+// no) de esa semana que se quede sin ningún bloque bajo ella tras el arreglo — el 24 y el 31 no
+// van a tener bloques nunca mientras sigan cerrados, así que la tarea fijada a mano ahí ya no
+// tiene sentido; progreso_equip_sincronizar_subir_webapp_semana() pondrá sola la que falte en el
+// día correcto en la siguiente lectura de la semana.
+function progreso_equip_fix_patron_bloques_dias_reales_21_12() {
+    if (get_option('blokes_equip_patron_bloques_fix_dias_reales_1')) return;
+    global $wpdb;
+    $weeks_table = progreso_equip_table('weeks');
+    $assignments_table = progreso_equip_table('assignments');
+    $blocks_table = progreso_equip_table('blocks');
+    $tasks_table = progreso_equip_table('tasks');
+    $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+    foreach (array('2026-12-21', '2026-12-28') as $start_date) {
+        $week_id = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$weeks_table} WHERE start_date = %s", $start_date));
+        if (!$week_id) continue;
+        $week_id = intval($week_id);
+        $asignaciones = $wpdb->get_results($wpdb->prepare(
+            "SELECT a.id, a.worker_id, w.block_pattern FROM {$assignments_table} a
+             JOIN " . progreso_equip_table('workers') . " w ON w.id = a.worker_id
+             WHERE a.week_id = %d AND a.removed_at IS NULL", $week_id
+        ), ARRAY_A);
+        foreach ($asignaciones as $a) {
+            $patron = progreso_equip_decodificar_patron_bloques($a['block_pattern'] ?? null);
+            $patron_total = array_sum($patron);
+            if ($patron_total <= 0) continue;
+            $assignment_id = intval($a['id']);
+
+            $existentes = $wpdb->get_results($wpdb->prepare(
+                "SELECT id, done, block_date FROM {$blocks_table} WHERE assignment_id = %d AND grade_color = 'SIN_DEFINIR'",
+                $assignment_id
+            ), ARRAY_A);
+            if (!$existentes) continue; // esta persona no se vio afectada (p. ej. Álvaro, que ya salía bien)
+            foreach ($existentes as $b) { if (!empty($b['done'])) continue 2; } // alguno ya hecho: no se toca nada de esta asignación
+
+            $dates_correctos = progreso_equip_worker_pattern_work_dates(intval($a['worker_id']), $start_date);
+            $fechas_correctas = array();
+            foreach ($patron as $code => $n) {
+                if (!isset($day_offset[$code])) continue;
+                $fecha_bruta = date('Y-m-d', strtotime($start_date) + $day_offset[$code] * 86400);
+                $destino = progreso_equip_fecha_patron_bloque($fecha_bruta, $dates_correctos);
+                for ($i = 0; $i < $n; $i++) $fechas_correctas[] = $destino;
+            }
+            if (count($existentes) !== count($fechas_correctas)) continue; // algo no cuadra (p. ej. el patrón cambió después) — mejor no tocar a ciegas
+
+            $fechas_actuales = array_map(function($b) { return $b['block_date']; }, $existentes);
+            sort($fechas_actuales);
+            $fechas_correctas_ordenadas = $fechas_correctas;
+            sort($fechas_correctas_ordenadas);
+            if ($fechas_actuales === $fechas_correctas_ordenadas) continue; // ya estaba bien puesto
+
+            $ids = array_map(function($b) { return intval($b['id']); }, $existentes);
+            $wpdb->query("DELETE FROM {$blocks_table} WHERE id IN (" . implode(',', $ids) . ")");
+            foreach ($fechas_correctas as $fecha) {
+                progreso_equip_insertar_bloque_sin_especificar($assignment_id, $fecha); // $fecha puede ser null: "sin planificar"
+            }
+
+            // Tareas "subir_webapp" de esta asignación que se quedan sin ningún bloque bajo su
+            // día tras el arreglo (p. ej. la fijada a mano al jueves, que ahora es un día cerrado
+            // sin bloques) — se borran aquí mismo (aunque estén fijadas: esto es un arreglo
+            // puntual de datos, no cambia cómo se comporta el sincronizador de cada semana).
+            $fechas_con_bloques_ahora = array_values(array_unique(array_filter($fechas_correctas)));
+            $tareas_subir = $wpdb->get_results($wpdb->prepare(
+                "SELECT id, task_date FROM {$tasks_table}
+                 WHERE assignment_id = %d AND task_type_id = 'subir_webapp' AND done = 0 AND status != 'descartada'",
+                $assignment_id
+            ), ARRAY_A);
+            foreach ($tareas_subir as $t) {
+                if (in_array($t['task_date'], $fechas_con_bloques_ahora, true)) continue;
+                $wpdb->delete($tasks_table, array('id' => intval($t['id'])), array('%d'));
+            }
+        }
+    }
+    update_option('blokes_equip_patron_bloques_fix_dias_reales_1', 1, false);
 }
 
 // POST /equipacion/migrar-principal-a-club — CAUSA ENCONTRADA por cowork (NOTAS_PARA_CODE_equipacion.md,
@@ -25864,6 +25955,32 @@ function progreso_equip_assignment_work_dates($assignment_id) {
     return $dates;
 }
 
+// 21/12 (Ramiro, bug "el patrón ignora que no trabaja los miércoles"): los días de trabajo PARA
+// EL PATRÓN de una persona son siempre los suyos de siempre (workers.work_days) — a diferencia
+// de progreso_equip_assignment_work_dates(), aquí NUNCA se usa un cambio puntual de work_days de
+// la asignación de esa semana. Un patrón describe el ritmo fijo de la persona (qué día de la
+// semana le tocan N bloques sin especificar); si una semana concreta tiene un cambio de días
+// puntual, eso no debería desplazar dónde caen sus bloques de patrón — si no, basta con que ese
+// cambio puntual se quede desactualizado (o nunca se haya tocado) para que el patrón mande un
+// bloque a un día que la persona ya no trabaja.
+function progreso_equip_worker_pattern_work_dates($worker_id, $start_date) {
+    global $wpdb;
+    $work_days_raw = $wpdb->get_var($wpdb->prepare(
+        "SELECT work_days FROM " . progreso_equip_table('workers') . " WHERE id = %d", intval($worker_id)
+    ));
+    $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+    $cerrados = blokes_club_days_cerrados($start_date, date('Y-m-d', strtotime($start_date) + 6 * 86400));
+    $dates = array();
+    foreach (array_filter(explode(',', (string) $work_days_raw)) as $wd) {
+        if (!isset($day_offset[$wd])) continue;
+        $d = date('Y-m-d', strtotime($start_date) + $day_offset[$wd] * 86400);
+        if (isset($cerrados[$d])) continue;
+        $dates[] = $d;
+    }
+    sort($dates);
+    return $dates;
+}
+
 // 21/12 (patrón semanal de bloques, punto 2): inserta un bloque "sin especificar" (solo día +
 // persona, sin color ni subzona — mismos valores que progreso_equip_create_block() cuando
 // sinEspecificar=true) ya fijado a $date (pinned=1), para que progreso_equip_recalcular_
@@ -26012,12 +26129,18 @@ function progreso_equip_create_week($request) {
         // patron_bloque()). Cada uno creado descuenta 1 del objetivo, igual que un bloque normal
         // (progreso_equip_create_block()) — si alguno no cupo (sin días de trabajo esa semana),
         // el objetivo se queda con lo que falte por crear a mano.
+        // 21/12 (bug "el patrón ignora que no trabaja los miércoles"): usa progreso_equip_
+        // worker_pattern_work_dates() (días de SIEMPRE de la persona), no $dates de aquí arriba
+        // (que puede llevar el cambio puntual de work_days de esta semana) — si no, un cambio de
+        // horario de esta semana concreta (o uno que se quedó desactualizado) puede mandar un
+        // bloque de patrón a un día que la persona en realidad no trabaja.
         if ($patron_total > 0) {
+            $patron_dates = progreso_equip_worker_pattern_work_dates($worker_id, $start_date);
             $bloques_creados = 0;
             foreach ($patron as $code => $n) {
                 if (!isset($day_offset[$code])) continue;
                 $fecha_bruta = date('Y-m-d', strtotime($start_date) + $day_offset[$code] * 86400);
-                $fecha_destino = progreso_equip_fecha_patron_bloque($fecha_bruta, $dates);
+                $fecha_destino = progreso_equip_fecha_patron_bloque($fecha_bruta, $patron_dates);
                 if ($fecha_destino === null) continue;
                 for ($i = 0; $i < $n; $i++) {
                     progreso_equip_insertar_bloque_sin_especificar($assignment_id, $fecha_destino);
