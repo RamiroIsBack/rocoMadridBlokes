@@ -282,7 +282,7 @@ function EquipacionPorSemanasSection() {
   const objetivoEquipo = data?.objetivoEquipo || { blokesSemana: 10, traveSemana: 1, introSemana: 1 }
   const objetivoMesColores = data?.objetivoMesColores || {}
   const paredAhoraPorColor = data?.paredAhoraPorColor || {}
-  const colocadoEnRangoPorColor = data?.colocadoEnRangoPorColor || {}
+  const objetivoIntroTrave = data?.objetivoIntroTrave || { intro: 0, trave: 0 }
 
   const todosEquipadores = useMemo(() => {
     const vistos = new Map()
@@ -338,16 +338,22 @@ function EquipacionPorSemanasSection() {
   }, [semanas, coloresPermitidos, equipadoresSel])
 
   // 20/12 (punto 4, "Equipación por semanas"): ya no es hecho vs planificado — es el objetivo
-  // mensual fijo (Normas → Escala de dificultad) frente a lo que hay en la pared AHORA, más lo
-  // colocado en el rango elegido (los tres ya vienen calculados del backend: `ahora` y `objetivo`
-  // sin fecha, `colocadoEnRangoPorColor` filtrado por fecha de publicación, no por lo que hay en
-  // la pared — bug reportado 20/12 de que salía igual que "ahora"). Intro y Blanco no entran.
-  const filasPorColor = useMemo(() => EQS_COLORES_OBJETIVO.map(ck => {
-    const objetivo = objetivoMesColores[ck] ?? 0
-    const ahora = paredAhoraPorColor[ck] ?? 0
-    const colocadoEnRango = colocadoEnRangoPorColor[ck] ?? 0
-    return { color: ck, label: EQS_COLOR_LABEL[ck], ahora, objetivo, diferencia: ahora - objetivo, colocadoEnRango }
-  }), [objetivoMesColores, paredAhoraPorColor, colocadoEnRangoPorColor])
+  // mensual fijo (Normas → Escala de dificultad) frente a lo que hay en la pared AHORA (los dos
+  // ya vienen calculados del backend, sin fecha — independientes del rango elegido).
+  // 21/12 ("Balance por color"): las intros no cuentan en la fila Verde (progreso_equip_pared_
+  // por_subzona las lleva aparte, bajo su propia clave INTRO) — aquí van en su propia fila al
+  // final, igual que Trave, con objetivo = una por zona (suma de objetivoIntroTrave, no fijo).
+  const filasPorColor = useMemo(() => {
+    const filas = EQS_COLORES_OBJETIVO.map(ck => {
+      const objetivo = objetivoMesColores[ck] ?? 0
+      const ahora = paredAhoraPorColor[ck] ?? 0
+      const label = ck === 'VERDE' ? 'Verde (sin intros)' : EQS_COLOR_LABEL[ck]
+      return { color: ck, label, ahora, objetivo, diferencia: ahora - objetivo }
+    })
+    filas.push({ color: 'INTRO', label: 'Intro', ahora: paredAhoraPorColor.INTRO ?? 0, objetivo: objetivoIntroTrave.intro, diferencia: (paredAhoraPorColor.INTRO ?? 0) - objetivoIntroTrave.intro })
+    filas.push({ color: 'BLANCO', label: 'Trave', ahora: paredAhoraPorColor.BLANCO ?? 0, objetivo: objetivoIntroTrave.trave, diferencia: (paredAhoraPorColor.BLANCO ?? 0) - objetivoIntroTrave.trave })
+    return filas
+  }, [objetivoMesColores, paredAhoraPorColor, objetivoIntroTrave])
 
   const colorCelda = (hecho, objetivo) => {
     if (objetivo === null || objetivo === undefined) return 'eqs__celda--sin-objetivo'
@@ -467,11 +473,11 @@ function EquipacionPorSemanasSection() {
                 </table>
               </div>
 
-              <h3 className="eqs__subtitulo">Por color (objetivo mensual de Normas, rango seleccionado)</h3>
+              <h3 className="eqs__subtitulo">Balance por color: lo que hay en la pared y lo que falta</h3>
               <div className="stats-monthly__scroll">
                 <table className="stats-monthly__table">
                   <thead>
-                    <tr><th>Color</th><th>En la pared ahora</th><th>Objetivo/mes</th><th>Diferencia</th><th>Colocados en el rango</th></tr>
+                    <tr><th>Color</th><th>En la pared ahora</th><th>Objetivo</th><th>Diferencia</th></tr>
                   </thead>
                   <tbody>
                     {filasPorColor.map(f => (
@@ -482,12 +488,12 @@ function EquipacionPorSemanasSection() {
                         <td className={f.diferencia < 0 ? 'eqs__dif--falta' : f.diferencia > 0 ? 'eqs__dif--sobra' : ''}>
                           {f.diferencia > 0 ? `+${f.diferencia}` : f.diferencia}
                         </td>
-                        <td>{f.colocadoEnRango}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              <p className="eqs__nota-intros">Las intros cuentan como verde en Distribución por color, pero aquí van en su propia fila.</p>
             </>
           )}
         </>

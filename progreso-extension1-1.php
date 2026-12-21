@@ -26677,11 +26677,19 @@ function progreso_equip_stats_equipacion_semanal($request) {
     }
     $claves_color = array('INTRO', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO');
     $vacio_colores = array_fill_keys($claves_color, 0);
+    // 21/12 ("Balance por color", filas Intro/Trave): objetivo = una por zona, suma de los
+    // objetivos de intro/travesía de cada zona activa (Normas → Zonas), no un número fijo.
+    $objetivo_intro_trave = array('intro' => 0, 'trave' => 0);
+    foreach (progreso_equip_zonas_catalog() as $z) {
+        $objetivo_intro_trave['intro'] += intval($z['intros']);
+        $objetivo_intro_trave['trave'] += intval($z['travesias']);
+    }
     if (!$semanas) {
         return rest_ensure_response(array(
             'success' => true, 'weeks' => array(), 'objetivoEquipo' => progreso_equip_objetivo_equipo(),
             'objetivoMesColores' => progreso_equip_objetivo_mes_colores(),
             'paredAhoraPorColor' => progreso_equip_pared_por_color_total(),
+            'objetivoIntroTrave' => $objetivo_intro_trave,
             'colocadoEnRangoPorColor' => array(),
         ));
     }
@@ -26908,6 +26916,7 @@ function progreso_equip_stats_equipacion_semanal($request) {
         // pedido (van en la misma respuesta para no añadir otra llamada).
         'objetivoMesColores' => progreso_equip_objetivo_mes_colores(),
         'paredAhoraPorColor' => progreso_equip_pared_por_color_total(),
+        'objetivoIntroTrave' => $objetivo_intro_trave,
         'colocadoEnRangoPorColor' => $colocado_en_rango_por_color,
     ));
 }
@@ -26931,7 +26940,14 @@ function progreso_equip_pared_por_subzona() {
         $color_raw = (string) (get_field('bloke_color', $post_id) ?: '');
         $key       = progreso_equip_color_key_desde_bloke($tipo, $color_raw);
         if (!isset($out[$subsala])) $out[$subsala] = array('puestos' => 0, 'porColor' => array(), 'intro' => false);
-        if ($tipo === 'intro') { $out[$subsala]['intro'] = true; continue; }
+        // 21/12 ("Balance por color", fila Intro): antes esto solo marcaba la bandera `intro` sin
+        // sumar a porColor, así que progreso_equip_pared_por_color_total() nunca tenía la clave
+        // INTRO — hacía imposible saber cuántas intros hay puestas ahora mismo en total.
+        if ($tipo === 'intro') {
+            $out[$subsala]['intro'] = true;
+            $out[$subsala]['porColor']['INTRO'] = ($out[$subsala]['porColor']['INTRO'] ?? 0) + 1;
+            continue;
+        }
         if ($tipo === 'bloke') $out[$subsala]['puestos']++;
         if ($key) $out[$subsala]['porColor'][$key] = ($out[$subsala]['porColor'][$key] ?? 0) + 1;
     }

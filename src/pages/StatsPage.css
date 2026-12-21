@@ -1175,6 +1175,8 @@
 .eqs__dif--falta { color: var(--state-bad); font-weight: 700; }
 .eqs__dif--sobra { color: #f59e0b; font-weight: 700; }
 
+.eqs__nota-intros { font-size: 12px; color: var(--color-text-muted, #6b7280); margin-top: 6px; }
+
 /* "Estado de las zonas" (20/12) — una tarjeta por zona de la rotación. */
 .eqz-section { margin-bottom: 24px; }
 
