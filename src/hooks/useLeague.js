@@ -56,7 +56,17 @@ export function useLeague() {
     setUnseen([])
   }, [])
 
-  return { myLeague, leaderboard, unseen, loading, error, refetch: fetchAll, markSeen }
+  // 21/12 (Ramiro, reajuste único de ligas): aviso neutro aparte de promoted/demoted — nunca
+  // dispara LeaguePromotionDialog, solo se oculta de la ficha una vez descartado.
+  const dismissReorgAviso = useCallback(async () => {
+    setMyLeague(cur => cur ? { ...cur, reorgAviso: null } : cur)
+    await fetch(`${WP_URL}/wp-json/blokes/v1/leagues/me/reorg-seen`, {
+      method: 'POST',
+      headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+    })
+  }, [])
+
+  return { myLeague, leaderboard, unseen, loading, error, refetch: fetchAll, markSeen, dismissReorgAviso }
 }
 
 export function useLeaguesList() {

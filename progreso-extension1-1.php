@@ -19633,16 +19633,28 @@ function superadmin_clases_retencion($request) {
 
 // ── Instalación de tablas ─────────────────────────────────────
 add_action('plugins_loaded', function() {
-    if (get_option('blokes_leagues_db_version') !== '1.1') {
+    if (get_option('blokes_leagues_db_version') !== '1.2') {
         blokes_leagues_create_tables();
         blokes_leagues_seed();
         // v1.1 (Ramiro 12/11 11:55, NOTAS_PARA_CODE_ligas_incentivo.md): nuevos tipos de evento
         // bonus_nuevo/bonus_racha — el ENUM ya existente no lo coge dbDelta solo con el CREATE
         // TABLE (es flojo con los ENUM), así que se fuerza aquí una vez.
         global $wpdb;
+        // v1.2 (Ramiro 21/12, reparto de ligas en pirámide): tamaño de cada liga en % del total
+        // de escaladores con puntos en vez de un tope fijo de 4 (blokes_check_tier_overflow) —
+        // nuevo evento 'reorganizacion' para el aviso neutro del reajuste único (nunca
+        // promoted/demoted, no dispara LeaguePromotionDialog).
         $wpdb->query("ALTER TABLE {$wpdb->prefix}blokes_league_events
-            MODIFY event_type ENUM('promoted','demoted','top_scored','bonus_nuevo','bonus_racha') NOT NULL");
-        update_option('blokes_leagues_db_version', '1.1');
+            MODIFY event_type ENUM('promoted','demoted','top_scored','bonus_nuevo','bonus_racha','reorganizacion') NOT NULL");
+        $tabla_l = $wpdb->prefix . 'blokes_leagues';
+        $porcentajes_piramide = array(
+            'pedri' => 0.30, 'albarracin' => 0.25, 'fonte' => 0.18,
+            'yosemite' => 0.12, 'hueco' => 0.09, 'rocklands' => 0.06,
+        );
+        foreach ($porcentajes_piramide as $slug => $pct) {
+            $wpdb->update($tabla_l, array('size_pct' => $pct), array('slug' => $slug));
+        }
+        update_option('blokes_leagues_db_version', '1.2');
     }
 });
 
@@ -19658,6 +19670,7 @@ function blokes_leagues_create_tables() {
         tier         TINYINT UNSIGNED  NOT NULL,
         promo_pct    FLOAT             NOT NULL DEFAULT 0.30,
         demotion_pct FLOAT             NOT NULL DEFAULT 0.20,
+        size_pct     FLOAT             NOT NULL DEFAULT 0.1667,
         PRIMARY KEY (id),
         UNIQUE KEY tier (tier)
     ) $charset;");
@@ -19696,13 +19709,16 @@ function blokes_leagues_seed() {
     $table = $wpdb->prefix . 'blokes_leagues';
     if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
 
+    // 21/12 (Ramiro, reparto de ligas en pirámide): más gente en Pedri que en Rocklands — ver
+    // también el bloque de v1.2 en plugins_loaded, que fija estos mismos % en instalaciones ya
+    // existentes (aquí solo aplica a una instalación nueva, con la tabla vacía).
     $leagues = array(
-        array('Liga Pedri',      'pedri',      1),
-        array('Liga Albarracín', 'albarracin', 2),
-        array('Liga Fonte',      'fonte',      3),
-        array('Liga Yosemite',   'yosemite',   4),
-        array('Liga Hueco',      'hueco',      5),
-        array('Liga Rocklands',  'rocklands',  6),
+        array('Liga Pedri',      'pedri',      1, 0.30),
+        array('Liga Albarracín', 'albarracin', 2, 0.25),
+        array('Liga Fonte',      'fonte',      3, 0.18),
+        array('Liga Yosemite',   'yosemite',   4, 0.12),
+        array('Liga Hueco',      'hueco',      5, 0.09),
+        array('Liga Rocklands',  'rocklands',  6, 0.06),
     );
     foreach ($leagues as $lg) {
         $wpdb->insert($table, array(
@@ -19711,6 +19727,7 @@ function blokes_leagues_seed() {
             'tier'         => $lg[2],
             'promo_pct'    => 0.30,
             'demotion_pct' => 0.20,
+            'size_pct'     => $lg[3],
         ));
     }
 }
@@ -20024,14 +20041,53 @@ function blokes_recalculate_league_ranks($league_id) {
     }
 }
 
-// Promotes the top user out of a tier when it exceeds max 4.
+// 21/12 (Ramiro, reparto de ligas en pirámide): tamaño objetivo de cada liga, en función del
+// total de escaladores YA colocados en alguna liga (ahí no entran las cuentas de prueba, que
+// blokes_register_top_for_leagues nunca llega a insertar — ver blokes_es_cuenta_prueba) y del %
+// de esa liga (columna size_pct de wp_blokes_leagues, editable sin tocar código). Reparto por
+// "resto mayor": floor de cada % y el resto (siempre < nº de ligas) a las de mayor parte
+// fraccionaria, para que la suma de tamaños cuadre exacto con el total — nunca un hueco o un
+// sobrante por redondeo. Se recalcula en cada llamada (es barato, la tabla es pequeña): el total
+// no cambia al mover a una persona de una liga a otra, así que el objetivo tampoco.
+function blokes_league_sizes_objetivo() {
+    global $wpdb;
+    $ul = $wpdb->prefix . 'blokes_user_leagues';
+    $l  = $wpdb->prefix . 'blokes_leagues';
+
+    $total = (int) $wpdb->get_var("SELECT COUNT(*) FROM $ul");
+    $leagues = $wpdb->get_results("SELECT id, size_pct FROM $l");
+    if ($total <= 0 || !$leagues) return array();
+
+    $tamanos = array(); $fracs = array(); $asignado = 0;
+    foreach ($leagues as $lg) {
+        $exacto = $total * (float) $lg->size_pct;
+        $floor  = (int) floor($exacto);
+        $tamanos[(int) $lg->id] = $floor;
+        $fracs[(int) $lg->id]   = $exacto - $floor;
+        $asignado += $floor;
+    }
+    $resto = $total - $asignado;
+    arsort($fracs);
+    foreach (array_keys($fracs) as $lid) {
+        if ($resto <= 0) break;
+        $tamanos[$lid]++;
+        $resto--;
+    }
+    return $tamanos; // [league_id => tamaño objetivo]
+}
+
+// Promotes the top user out of a tier when it exceeds its tamaño objetivo (% de size_pct sobre
+// el total — antes era un tope fijo de 4, ver blokes_league_sizes_objetivo()).
 // Cascades upward until no tier overflows.
 function blokes_check_tier_overflow($league_id) {
     global $wpdb;
     $ul  = $wpdb->prefix . 'blokes_user_leagues';
     $l   = $wpdb->prefix . 'blokes_leagues';
     $ev  = $wpdb->prefix . 'blokes_league_events';
-    $max = 4;
+
+    $tamanos = blokes_league_sizes_objetivo();
+    $max = $tamanos[(int) $league_id] ?? null;
+    if ($max === null) return;
 
     $count = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $ul WHERE league_id = %d", $league_id));
     if ($count <= $max) return;
@@ -20067,6 +20123,79 @@ function blokes_check_tier_overflow($league_id) {
     }
 
     blokes_recalculate_league_ranks((int) $league_id);
+}
+
+// 21/12 (Ramiro, reajuste único de ligas): reordena a TODOS los ya colocados en alguna liga por
+// total_points DESC (desempate: last_updated ASC — quien lleva más tiempo con ese total fue
+// quien antes llegó a él, porque last_updated solo cambia cuando suben los puntos) y los reparte
+// en bloques según blokes_league_sizes_objetivo(), de arriba abajo (tier 6 Rocklands primero —
+// los de más puntos — hasta tier 1 Pedri último — los de menos). $aplicar = false (por defecto)
+// es solo simulación, no toca la tabla; $aplicar = true mueve de verdad y dispara el aviso.
+// Nunca genera eventos promoted/demoted (eso dispararía LeaguePromotionDialog en el frontend) —
+// un único evento 'reorganizacion' POR USUARIO, se haya movido o no, para que el aviso sea igual
+// de neutro para todos ("ahora estás en Liga X") y nadie se sienta señalado.
+function blokes_leagues_reorganizar($aplicar = false) {
+    global $wpdb;
+    $ul = $wpdb->prefix . 'blokes_user_leagues';
+    $l  = $wpdb->prefix . 'blokes_leagues';
+    $ev = $wpdb->prefix . 'blokes_league_events';
+
+    $miembros = $wpdb->get_results(
+        "SELECT user_id, league_id, total_points, last_updated FROM $ul
+         ORDER BY total_points DESC, last_updated ASC"
+    );
+    $total = count($miembros);
+    if ($total === 0) return array('total' => 0, 'afectados' => 0, 'ligas' => array());
+
+    $tamanos = blokes_league_sizes_objetivo();
+    $leagues_desc = $wpdb->get_results("SELECT id, name, slug, tier FROM $l ORDER BY tier DESC"); // Rocklands primero
+
+    $asignaciones = array(); // user_id => nueva league_id
+    $resultado = array();
+    $cursor = 0;
+    foreach ($leagues_desc as $lg) {
+        $n = $tamanos[(int) $lg->id] ?? 0;
+        $slice = array_slice($miembros, $cursor, $n);
+        $cursor += $n;
+        foreach ($slice as $m) $asignaciones[(int) $m->user_id] = (int) $lg->id;
+        $resultado[(int) $lg->tier] = array(
+            'leagueId'  => (int) $lg->id,
+            'name'      => $lg->name,
+            'slug'      => $lg->slug,
+            'tier'      => (int) $lg->tier,
+            'size'      => count($slice),
+            'minPoints' => $slice ? (int) end($slice)->total_points : null,
+            'maxPoints' => $slice ? (int) $slice[0]->total_points : null,
+        );
+    }
+    ksort($resultado); // de Pedri (1) a Rocklands (6), para que se lea en orden de la pirámide
+
+    if (!$aplicar) {
+        return array('total' => $total, 'afectados' => null, 'ligas' => array_values($resultado));
+    }
+
+    $now = current_time('mysql');
+    $afectados = 0;
+    foreach ($miembros as $m) {
+        $nueva_liga = $asignaciones[(int) $m->user_id] ?? (int) $m->league_id;
+        if ($nueva_liga !== (int) $m->league_id) {
+            $wpdb->update($ul, array('league_id' => $nueva_liga, 'last_updated' => $now), array('user_id' => (int) $m->user_id));
+            $afectados++;
+        }
+        $wpdb->insert($ev, array(
+            'user_id'              => (int) $m->user_id,
+            'event_type'           => 'reorganizacion',
+            'from_league_id'       => (int) $m->league_id,
+            'to_league_id'         => $nueva_liga,
+            'points_at_event'      => (int) $m->total_points,
+            'triggered_by_user_id' => null,
+            'created_at'           => $now,
+            'seen'                 => 0,
+        ));
+    }
+    foreach ($leagues_desc as $lg) blokes_recalculate_league_ranks((int) $lg->id);
+
+    return array('total' => $total, 'afectados' => $afectados, 'ligas' => array_values($resultado));
 }
 
 // ── REST endpoints de ligas ───────────────────────────────────
@@ -20109,6 +20238,36 @@ add_action('rest_api_init', function() {
         'args'                => array(
             'force' => array('type' => 'boolean', 'default' => false),
         ),
+    ));
+
+    // 21/12 (Ramiro, reajuste único de ligas): GET de solo lectura para la simulación (nunca
+    // toca la tabla) y POST para aplicarla de verdad — exige confirm=true a propósito, para que
+    // no se dispare por accidente igual que /leagues/initial-placement con force.
+    register_rest_route('blokes/v1', '/leagues/reorganizar-simulacion', array(
+        'methods'             => 'GET',
+        'callback'            => function() { return rest_ensure_response(blokes_leagues_reorganizar(false)); },
+        'permission_callback' => function() { return blokes_get_app_role() === 'socio'; },
+    ));
+    register_rest_route('blokes/v1', '/leagues/reorganizar', array(
+        'methods'             => 'POST',
+        'callback'            => function($request) {
+            if (!$request->get_param('confirm')) {
+                return new WP_Error('confirm_required', 'Falta confirm=true.', array('status' => 400));
+            }
+            return rest_ensure_response(blokes_leagues_reorganizar(true));
+        },
+        'permission_callback' => function() { return blokes_get_app_role() === 'socio'; },
+        'args'                => array(
+            'confirm' => array('type' => 'boolean', 'default' => false),
+        ),
+    ));
+
+    // Marca visto el aviso neutro de reorganización en la ficha de liga propia (no es un
+    // promoted/demoted, no usa /leagues/me/events/seen).
+    register_rest_route('blokes/v1', '/leagues/me/reorg-seen', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_api_mark_reorg_seen',
+        'permission_callback' => 'is_user_logged_in',
     ));
 
     // Saca a un usuario de su liga sin tocar a nadie más — p. ej. revertir
@@ -20202,6 +20361,7 @@ function blokes_api_get_my_league() {
     $uid = get_current_user_id();
     $ul  = $wpdb->prefix . 'blokes_user_leagues';
     $l   = $wpdb->prefix . 'blokes_leagues';
+    $ev  = $wpdb->prefix . 'blokes_league_events';
 
     $row = $wpdb->get_row($wpdb->prepare(
         "SELECT ul.total_points, ul.rank_in_league, ul.zone,
@@ -20216,6 +20376,19 @@ function blokes_api_get_my_league() {
     // apuntar el top.
     $info = blokes_liga_siguiente_info((int) $row->league_id, (int) $row->total_points);
 
+    // 21/12 (Ramiro, reajuste único de ligas): aviso neutro del reajuste, si lo hay y no se ha
+    // visto todavía — nunca pasa por /leagues/me/events (eso dispararía LeaguePromotionDialog).
+    $reorg = $wpdb->get_row($wpdb->prepare(
+        "SELECT ev.id, lt.name AS to_league
+         FROM $ev ev LEFT JOIN $l lt ON lt.id = ev.to_league_id
+         WHERE ev.user_id = %d AND ev.event_type = 'reorganizacion' AND ev.seen = 0
+         ORDER BY ev.created_at DESC LIMIT 1", $uid
+    ));
+    $reorg_aviso = $reorg ? array(
+        'id'    => (int) $reorg->id,
+        'texto' => "Hemos reorganizado las ligas: ahora estás en {$reorg->to_league}. ¡A por la siguiente!",
+    ) : null;
+
     return rest_ensure_response(array(
         'leagueId'        => (int) $row->league_id,
         'name'            => $row->name,
@@ -20227,6 +20400,7 @@ function blokes_api_get_my_league() {
         'rachaSemanas'    => blokes_calcular_racha_semanas($uid),
         'pointsToPromote' => $info['pointsToPromote'],
         'nextLeagueName'  => $info['nextLeagueName'],
+        'reorgAviso'      => $reorg_aviso,
     ));
 }
 
@@ -20298,7 +20472,25 @@ function blokes_api_get_my_events() {
 function blokes_api_mark_events_seen() {
     global $wpdb;
     $uid = get_current_user_id();
-    $wpdb->update("{$wpdb->prefix}blokes_league_events", array('seen' => 1), array('user_id' => $uid, 'seen' => 0));
+    $ev  = $wpdb->prefix . 'blokes_league_events';
+    // 21/12: solo promoted/demoted — igual que el GET de arriba. Si no se filtrara por tipo,
+    // ver el diálogo de ascenso/bajada se llevaría por delante el aviso de reorganización (otro
+    // tipo de evento) sin que el usuario llegara a verlo.
+    $wpdb->query($wpdb->prepare(
+        "UPDATE $ev SET seen = 1 WHERE user_id = %d AND seen = 0 AND event_type IN ('promoted','demoted')", $uid
+    ));
+    return rest_ensure_response(array('ok' => true));
+}
+
+// Aviso neutro del reajuste único de ligas (reorgAviso en /leagues/me) — se marca visto aparte,
+// nunca junto a promoted/demoted.
+function blokes_api_mark_reorg_seen() {
+    global $wpdb;
+    $uid = get_current_user_id();
+    $ev  = $wpdb->prefix . 'blokes_league_events';
+    $wpdb->query($wpdb->prepare(
+        "UPDATE $ev SET seen = 1 WHERE user_id = %d AND seen = 0 AND event_type = 'reorganizacion'", $uid
+    ));
     return rest_ensure_response(array('ok' => true));
 }
 

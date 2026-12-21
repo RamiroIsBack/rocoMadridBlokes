@@ -40,6 +40,38 @@
   margin-top: 3px;
 }
 
+/* 21/12 (Ramiro, reajuste único de ligas): aviso neutro, nunca un diálogo de ascenso — tono
+   informativo (azul), no de éxito (verde, como .league-incentivo) ni de bajada (naranja, como
+   LeaguePromotionDialog). */
+.league-reorg-aviso {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  margin: 0 0 20px;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid #3b82f6;
+}
+.league-reorg-aviso p {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  margin: 0;
+}
+.league-reorg-aviso button {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid #3b82f6;
+  background: transparent;
+  color: #3b82f6;
+  font-weight: 700;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
 /* Opciones 2 y 4 de NOTAS_PARA_CODE_ligas_incentivo.md */
 .league-incentivo {
   padding: 10px 18px;

@@ -124,7 +124,7 @@ function OtherLeagues({ classmateIds }) {
 }
 
 export default function LeaguesPage() {
-  const { myLeague, leaderboard, unseen, loading, error, markSeen } = useLeague()
+  const { myLeague, leaderboard, unseen, loading, error, markSeen, dismissReorgAviso } = useLeague()
   const { data: classData } = useClassProgress(!!window.blokesSiteData?.isLoggedIn)
   const sd = window.blokesSiteData || {}
   const [showLigasTutorial, setShowLigasTutorial] = useState(() => !tutorialSeen(LIGAS_TUTORIAL_KEY))
@@ -175,6 +175,15 @@ export default function LeaguesPage() {
       {/* Promotion / demotion dialogs */}
       {unseen.length > 0 && (
         <LeaguePromotionDialog event={unseen[0]} onClose={markSeen} />
+      )}
+
+      {/* 21/12 (Ramiro, reajuste único de ligas): aviso neutro, no un diálogo de ascenso —
+          banner descartable en la propia ficha, nunca la "tele" de LeaguePromotionDialog. */}
+      {myLeague.reorgAviso && (
+        <div className="league-reorg-aviso">
+          <p>{myLeague.reorgAviso.texto}</p>
+          <button type="button" onClick={dismissReorgAviso}>Entendido</button>
+        </div>
       )}
 
       {/* League header */}
