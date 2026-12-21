@@ -23834,8 +23834,10 @@ function progreso_equip_ensure_tables() {
     // v42 (19/12, "Cada día hasta terminar"): un ciclo = un periodo abierto de una tarea con
     // periodicidad_modo 'ciclo', desde que se abre (start_date) hasta que alguien pulsa "Terminado
     // del todo" en la tarjeta (closed_at/closed_by) — mientras esté abierto, progreso_equip_
-    // create_week() le sigue creando tareas diarias (tasks.cycle_id) en cada semana nueva; cerrado,
-    // no se abre uno nuevo hasta que toque según ciclo_semanas, contando desde este mismo start_date.
+    // create_week() (semana nueva) y progreso_equip_sincronizar_tareas_ciclo_semana() (semana ya
+    // creada) le siguen creando tareas diarias (tasks.cycle_id); cerrado, no se abre uno nuevo
+    // hasta que toque según ciclo_semanas, contando desde su cierre (21/12: antes contaba desde
+    // este mismo start_date aunque se alargara — ver el comentario junto al paso 3.6).
     dbDelta("CREATE TABLE " . progreso_equip_table('task_cycles') . " (
         id            bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
         task_type_id  varchar(40)         NOT NULL,
@@ -25126,6 +25128,71 @@ function progreso_equip_sincronizar_subir_webapp_semana($week_id, $assignments) 
     }
 }
 
+// 21/12 (Ramiro, "tareas de ciclo en semanas ya creadas"): las tareas diarias de un tipo en modo
+// 'ciclo' (p. ej. "Dar grasa a los tornillos Allen...") solo se generaban al CREAR la semana —
+// si el ciclo se abre (o el tipo pasa a 'ciclo') cuando la semana ya existía, esa persona se
+// quedaba con la tarea vieja (sin cycle_id, sin botón "Terminado del todo"). Igual que
+// progreso_equip_sincronizar_subir_webapp_semana(), se llama cada vez que se carga la semana:
+// mientras haya un ciclo abierto para ese tipo, una tarea fijada por cada día de trabajo real
+// (desde hoy, nunca hacia atrás) de cada persona preferida, sustituyendo cualquier tarea vieja
+// de ese mismo tipo/día que no sea ya de este ciclo (sin tocar lo ya hecho). Abrir un ciclo
+// nuevo sigue siendo solo cosa de progreso_equip_create_week(), paso 3.6 — aquí nunca se abre
+// uno, solo se reparte el que ya esté abierto.
+function progreso_equip_sincronizar_tareas_ciclo_semana($week_id, $assignments) {
+    global $wpdb;
+    $tasks_table = progreso_equip_table('tasks');
+    $cycles_table = progreso_equip_table('task_cycles');
+    $tipos = array_filter(progreso_equip_task_types(), function($t) {
+        return !empty($t['recurring']) && ($t['periodicidadModo'] ?? 'semanas') === 'ciclo';
+    });
+    if (!$tipos) return;
+    $today = current_time('Y-m-d');
+    $assignments_por_worker = array();
+    foreach ($assignments as $a) $assignments_por_worker[intval($a['worker_id'])][] = $a;
+
+    foreach ($tipos as $type) {
+        $ciclo_abierto = $wpdb->get_row($wpdb->prepare(
+            "SELECT * FROM {$cycles_table} WHERE task_type_id = %s AND closed_at IS NULL ORDER BY start_date DESC LIMIT 1",
+            $type['id']
+        ), ARRAY_A);
+        if (!$ciclo_abierto) continue;
+        $cycle_id = intval($ciclo_abierto['id']);
+        foreach ($type['preferredWorkers'] as $wid) {
+            foreach (($assignments_por_worker[$wid] ?? array()) as $a) {
+                $assignment_id = intval($a['id']);
+                $dates = array_values(array_filter(
+                    progreso_equip_assignment_work_dates($assignment_id),
+                    function($d) use ($today) { return $d >= $today; }
+                ));
+                if (!$dates) continue;
+                $existentes = $wpdb->get_results($wpdb->prepare(
+                    "SELECT id, task_date, done, cycle_id FROM {$tasks_table}
+                     WHERE assignment_id = %d AND task_type_id = %s AND task_date IS NOT NULL
+                     AND status != 'descartada' AND moved_to_task_id IS NULL",
+                    $assignment_id, $type['id']
+                ), ARRAY_A);
+                $por_fecha = array();
+                foreach ($existentes as $e) $por_fecha[$e['task_date']][] = $e;
+                foreach ($dates as $date) {
+                    $ya_de_este_ciclo = false;
+                    foreach (($por_fecha[$date] ?? array()) as $f) {
+                        if (intval($f['cycle_id'] ?? 0) === $cycle_id) { $ya_de_este_ciclo = true; continue; }
+                        if (!empty($f['done'])) continue; // no se toca lo ya hecho
+                        $wpdb->delete($tasks_table, array('id' => intval($f['id'])), array('%d'));
+                    }
+                    if ($ya_de_este_ciclo) continue;
+                    $wpdb->insert($tasks_table, array(
+                        'assignment_id' => $assignment_id, 'task_type_id' => $type['id'], 'task_date' => $date,
+                        'params' => wp_json_encode(new stdClass()), 'done' => 0, 'pinned' => 1,
+                        'status' => 'pendiente', 'original_date' => $date, 'original_worker_id' => intval($a['worker_id']),
+                        'sort_order' => 300, 'cycle_id' => $cycle_id,
+                    ), array('%d', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%d', '%d', '%d'));
+                }
+            }
+        }
+    }
+}
+
 function progreso_equip_get_workers() {
     global $wpdb;
     progreso_equip_ensure_tables();
@@ -26264,8 +26331,11 @@ function progreso_equip_create_week($request) {
     // tarea por cada día de trabajo de la persona preferida, ya fijada a ese día), pero dentro de
     // un ciclo que sigue abierto varias semanas — se usa el ciclo ya abierto de este tipo si lo
     // hay; si no hay ninguno abierto, solo se abre uno nuevo cuando ya han pasado ciclo_semanas
-    // desde el INICIO del último (cerrado o no) — si el último sigue abierto, nunca se abre otro
-    // encima, sigue siendo el mismo hasta "Terminado del todo" (progreso_equip_cerrar_ciclo_tarea()).
+    // desde el CIERRE del último, si está cerrado (si el último sigue abierto, nunca se abre otro
+    // encima, sigue siendo el mismo hasta "Terminado del todo" — progreso_equip_cerrar_ciclo_
+    // tarea()). 21/12 (Ramiro, "que no se junten dos tandas si una se alarga"): antes contaba
+    // desde el INICIO del anterior aunque se alargara; ahora, si ya está cerrado, cuenta desde su
+    // cierre — un ciclo que se alarga ya no se come parte del siguiente.
     $cycles_table = progreso_equip_table('task_cycles');
     foreach ($task_types as $type) {
         if (empty($type['recurring']) || ($type['periodicidadModo'] ?? 'semanas') !== 'ciclo') continue;
@@ -26281,7 +26351,8 @@ function progreso_equip_create_week($request) {
             $ciclo_semanas = max(1, intval($type['cicloSemanas'] ?: 13));
             $toca_abrir = true;
             if ($ultimo) {
-                $semanas_pasadas = floor((strtotime($start_date) - strtotime($ultimo['start_date'])) / (7 * 86400));
+                $base = !empty($ultimo['closed_at']) ? date('Y-m-d', strtotime($ultimo['closed_at'])) : $ultimo['start_date'];
+                $semanas_pasadas = floor((strtotime($start_date) - strtotime($base)) / (7 * 86400));
                 $toca_abrir = $semanas_pasadas >= $ciclo_semanas;
             }
             if (!$toca_abrir) continue; // el anterior ya está cerrado y todavía no toca otro
@@ -26897,6 +26968,11 @@ function progreso_equip_build_week_detail($week_id) {
     // columna por un despliegue a medias), no se puede devolver 200 con horas a 0 en silencio —
     // se deja subir la Exception, cada llamador decide qué hacer (progreso_equip_get_week_detail()
     // la convierte en 500; el listado simplemente no embebe el detalle de esa semana).
+    // 21/12 ("tareas de ciclo en semanas ya creadas"): antes del primer reparto, pone al día las
+    // tareas de cualquier tipo en modo 'ciclo' con un ciclo abierto — así, si la semana ya existía
+    // de antes de abrirse ese ciclo (o de que el tipo pasara a 'ciclo'), entran en el reparto de
+    // horas de hoy mismo con su cycle_id correcto.
+    progreso_equip_sincronizar_tareas_ciclo_semana($week_id, $assignments);
     $hours_summary_por_assignment = progreso_equip_recalcular_apilado_semana($week_id, $assignments);
 
     // 21/12 (patrón semanal de bloques, punto 3): ya con la fecha final de cada bloque, pone
