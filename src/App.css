@@ -418,11 +418,23 @@
   align-items: center;
 }
 
-.app-header__salas {
+/* 21/12: marco con la proporción real del dibujo (1704×608) — mismo arreglo que ya usa
+   .map-compe-frame para mapa-equipacion.jpg, ver su comentario más abajo. Así la caja del <img>
+   SIEMPRE coincide con el dibujo (sin letterbox) y las burbujas, ahora dentro de este mismo
+   marco, caen justo donde tocan sea cual sea el ancho de pantalla. */
+.app-header__salas-plano {
+  position: relative;
   height: 200px;
+  max-width: 100%;
+  aspect-ratio: 1704 / 608;
+  margin: 0 auto;
+}
+
+.app-header__salas {
   width: 100%;
-  max-width: none;
+  height: 100%;
   object-fit: contain;
+  display: block;
 }
 
 /* Mapa plegable (Ramiro, 09/11 06:26: en móvil/tablet se pliega por defecto). En ordenador
@@ -463,6 +475,28 @@
 .map-bubble-group--resaltada { animation: subsala-pulso 1s ease-in-out 3; }
 .map-bubble--marcador {
   width: 26px; height: 26px; background: #fbbf24; border-color: #fff;
+}
+/* 21/12 (Ramiro, "las intros salen como un verde más"): borde discontinuo + "i" para
+   distinguirla de un bloque verde normal, igual que la travesía ya se distingue por ir en blanco. */
+.map-bubble--intro {
+  position: relative;
+  border-style: dashed;
+  border-color: #fff;
+}
+.map-bubble--intro::after {
+  content: 'i';
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  font-size: 9px;
+  font-weight: 800;
+  font-style: italic;
+  color: #fff;
+  background: rgba(0,0,0,0.55);
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  line-height: 1;
 }
 @keyframes subsala-pulso {
   0%, 100% { transform: scale(1); }
@@ -579,7 +613,7 @@
     max-width: 100vw;
     margin-left: calc(50% - 50vw);
   }
-  .app-header .app-header__salas-wrap .app-header__salas {
+  .app-header .app-header__salas-wrap .app-header__salas-plano {
     width: 100%; height: auto; max-height: none;
   }
   .app-header .app-header__salas-wrap .map-compe-frame {
@@ -641,7 +675,7 @@
     width: auto;
   }
 
-  .app-header__salas {
+  .app-header__salas-plano {
     height: 200px;
   }
 
@@ -768,12 +802,12 @@
   .app-header__link-hint { display: none; } /* texto largo de promo, prescindible aquí */
   .app-header__mapa-toggle { display: block; }
   .app-header__salas-wrap { justify-content: center; }
-  .app-header__salas { height: 140px; }
   /* 01/12 (Ramiro, tras prueba): con height fijo + aspect-ratio, el ancho resultante (~393px)
      se salía de pantallas más estrechas (scroll lateral), en portrait y en landscape. Igual que
      el arreglo de landscape extremo de más abajo: ancho 100% del contenedor y alto automático
      por aspect-ratio, así nunca es más ancho que la pantalla. */
   .map-compe-frame { width: 100%; height: auto; }
+  .app-header__salas-plano { width: 100%; height: auto; }
 
   .app-nav__list {
     flex-wrap: nowrap;
@@ -1469,7 +1503,7 @@
 @media (min-width: 1125px) {
   /* Más protagonismo al plano: más grande, misma proporción (4:1) para que las burbujas no se muevan */
   .app-header__salas-wrap { max-width: 960px; }
-  .app-header__salas { height: 240px; }
+  .app-header__salas-plano { height: 240px; }
   .map-compe-frame { height: 240px; }
 }
 

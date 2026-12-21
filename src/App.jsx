@@ -45,13 +45,20 @@ const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.
 
 const PRODUCT_NAMES = { 'Classes': 'Clases', 'Single Days': 'Días sueltos' }
 
+// 21/12 (Ramiro): % calculados sobre el dibujo real (1704×608 — salas-rocomadrid-estilo-retro.png),
+// no a ojo. Con .app-header__salas-plano (App.css) ya arreglado para que su caja tenga siempre
+// esta misma proporción, estos % quedan siempre sobre el plano de verdad, da igual el ancho.
 const SUBSALA_POSITIONS = {
   '1': { top: '5%',   left: '50%',  transform: 'translateX(-50%)' },
   '2': { top: '5%',   left: '18%',  transform: 'translateX(-50%)' },
-  '3': { top: '52%',  left: '23.5%', transform: 'translateX(-50%)' },
-  '4': { top: '52%',  left: '52%',  transform: 'translateX(-50%)' },
-  '5': { bottom: '5%', right: '32.5%', transform: 'translateX(50%)' },
-  '6': { bottom: '5%', left: '46.5%', transform: 'translateX(-50%)' },
+  '3': { top: '49%',  left: '21.5%', transform: 'translateX(-50%)' },
+  '4': { top: '49%',  left: '50.5%',  transform: 'translateX(-50%)' },
+  // P5: pegada al lado izquierdo de su barra vertical (que empieza en ~55% del ancho), por
+  // encima del número «5» (más abajo, hacia el 85%) y por debajo de la fila de P4 (49%).
+  '5': { top: '63%', left: '48%' },
+  // P6: antes "bottom: 5%" la dejaba pisando el panel (que ya ocupa hasta el 97% de alto) —
+  // ahora sube justo encima de su borde superior (81%).
+  '6': { top: '74%',  left: '40.6%', transform: 'translateX(-50%)' },
   '7': { bottom: '5%', left: '18%', transform: 'translateX(-50%)' },
   '8': { top: '44.5%', right: '18%', transform: 'translateX(50%)' },
 }
@@ -82,6 +89,10 @@ const COLOR_BUBBLE = {
   red:    { bg: '#dc2626', text: '#fff' },
   black:  { bg: '#1f2937', text: '#fff' },
   blanco: { bg: '#e5e7eb', text: '#1f2937' },
+  // 21/12 (Ramiro, "las intros salen como un verde más"): misma familia de color que un verde
+  // normal (intro siempre es grado fácil), pero con su propia clave para poder distinguirla con
+  // un borde en el mapa de la cabecera — ver .map-bubble--intro en App.css.
+  intro:  { bg: '#15803d', text: '#fff' },
 }
 
 function buildLoginUrl(sd) {
@@ -174,7 +185,9 @@ export default function App() {
       const sub = String(card.subsala || '').trim()
       if (!sub) return
       if (!acc[sub]) acc[sub] = {}
-      const color = card.color || 'green'
+      // 21/12: una intro cuenta aparte de un verde normal (misma familia de color, ver
+      // COLOR_BUBBLE.intro), para que su burbuja en el mapa lleve el borde distinto.
+      const color = card.tipo === 'intro' ? 'intro' : (card.color || 'green')
       acc[sub][color] = (acc[sub][color] || 0) + 1
     })
     return acc
@@ -266,45 +279,57 @@ export default function App() {
           mapa de la pared con los bloques reales. Al apagar la compe, vuelve solo
           (compeEstado deja de llegar activo y este bloque deja de pintarse). */}
       {mapaAbierto && compeEstado && <MapaCompeHeader bloques={compeEstado.bloques} />}
-      {mapaAbierto && !compeEstado && <img
-        src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
-        alt="Salas Rocoteca Madrid"
-        className="app-header__salas"
-      />}
-      {mapaAbierto && !compeEstado && Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
-        const colorCounts = subsalaStats[subsala]
-        const resaltada = subsalaResaltada === subsala
-        // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
-        // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
-        // enseña un marcador, para que resaltar no se quede sin efecto visible.
-        if (!colorCounts && !resaltada) return null
-        return (
-          <div
-            key={subsala}
-            className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
-            style={{ position: 'absolute', ...pos }}
-          >
-            {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
+      {/* 21/12 (Ramiro, "las burbujas de la subzona 5 salen fuera de su sitio"): antes el <img>
+          tenía width:100% + height fija, así que object-fit:contain dejaba franjas vacías
+          (letterbox) a los lados o arriba/abajo — las burbujas, posicionadas en % de esa caja
+          entera (no del dibujo real), se desplazaban tanto más cuanto mayor era esa franja.
+          Mismo arreglo que ya usa .map-compe-frame (modo compe) para mapa-equipacion.jpg: un
+          marco con la proporción real de la imagen (1704×608) — así su caja SIEMPRE coincide
+          con el dibujo, sin huecos, y las burbujas (ahora dentro de este mismo marco) caen justo
+          donde tocan sin importar el ancho de pantalla. */}
+      {mapaAbierto && !compeEstado && (
+        <div className="app-header__salas-plano">
+          <img
+            src="https://rocomadrid.com/wp-content/uploads/2026/03/salas-rocomadrid-estilo-retro.png"
+            alt="Salas Rocoteca Madrid"
+            className="app-header__salas"
+          />
+          {Object.entries(SUBSALA_POSITIONS).map(([subsala, pos]) => {
+            const colorCounts = subsalaStats[subsala]
+            const resaltada = subsalaResaltada === subsala
+            // Durante la compe los 16 bloques son borrador (sin contar en el mapa normal) —
+            // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
+            // enseña un marcador, para que resaltar no se quede sin efecto visible.
+            if (!colorCounts && !resaltada) return null
+            return (
               <div
-                key={color}
-                className="map-bubble"
-                style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text }}
+                key={subsala}
+                className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
+                style={{ position: 'absolute', ...pos }}
               >
-                {count}
+                {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
+                  <div
+                    key={color}
+                    className={`map-bubble${color === 'intro' ? ' map-bubble--intro' : ''}`}
+                    style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text }}
+                  >
+                    {count}
+                  </div>
+                )) : (
+                  <div className="map-bubble map-bubble--marcador" />
+                )}
+                {(hechosPorSubsala[subsala] || []).slice(0, 6).map((color, i) => (
+                  <span key={'hecho-' + i} className="map-sticker" title="Lo has completado"
+                    style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text, '--giro': ((i % 3) - 1) * 9 + 'deg' }}>✓</span>
+                ))}
+                {(hechosPorSubsala[subsala] || []).length > 6 && (
+                  <span className="map-sticker map-sticker--mas">+{hechosPorSubsala[subsala].length - 6}</span>
+                )}
               </div>
-            )) : (
-              <div className="map-bubble map-bubble--marcador" />
-            )}
-            {(hechosPorSubsala[subsala] || []).slice(0, 6).map((color, i) => (
-              <span key={'hecho-' + i} className="map-sticker" title="Lo has completado"
-                style={{ background: COLOR_BUBBLE[color]?.bg, color: COLOR_BUBBLE[color]?.text, '--giro': ((i % 3) - 1) * 9 + 'deg' }}>✓</span>
-            ))}
-            {(hechosPorSubsala[subsala] || []).length > 6 && (
-              <span className="map-sticker map-sticker--mas">+{hechosPorSubsala[subsala].length - 6}</span>
-            )}
-          </div>
-        )
-      })}
+            )
+          })}
+        </div>
+      )}
     </>
   )
 
