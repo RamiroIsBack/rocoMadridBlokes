@@ -4453,7 +4453,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
   const guardar = async () => {
     setSaving(true)
     try {
-      await api('PUT', '/equipacion/normas/grades', { grades: filas.map(g => ({ colorKey: g.color, rango: g.range, aviso: g.aviso || '', nota: g.nota || '', planificado: !!g.planificado, objetivoMes: g.objetivoMes === null || g.objetivoMes === undefined || g.objetivoMes === '' ? null : Number(g.objetivoMes) })) })
+      await api('PUT', '/equipacion/normas/grades', { grades: filas.map(g => ({ colorKey: g.color, rango: g.range, aviso: g.aviso || '', nota: g.nota || '', planificado: !!g.planificado, objetivoMes: g.objetivoMes === null || g.objetivoMes === undefined || g.objetivoMes === '' ? null : Number(g.objetivoMes), duracionMin: g.duracionMin === null || g.duracionMin === undefined || g.duracionMin === '' ? null : Number(g.duracionMin) })) })
       onConfigChanged(); setDirty(false); setEditando(false)
     } catch (e) { showToast(e.message || 'No se ha podido guardar.') } finally { setSaving(false) }
   }
@@ -4470,7 +4470,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
         )}
       </div>
       <table className="org__grade-table">
-        <thead><tr><th>Color</th><th>Grado</th><th>Nota</th><th>¿Se planifica?</th><th>Aviso</th><th>Objetivo/mes</th>{!editar && <th />}</tr></thead>
+        <thead><tr><th>Color</th><th>Grado</th><th>Nota</th><th>¿Se planifica?</th><th>Aviso</th><th>Objetivo/mes</th><th>Duración (min)</th>{!editar && <th />}</tr></thead>
         <tbody>
           {filas.map(g => (
             <tr key={g.color}>
@@ -4486,6 +4486,11 @@ function GradesSection({ config, canManage, onConfigChanged }) {
                       <input type="number" min="0" value={g.objetivoMes} onChange={e => actualizar(g.color, 'objetivoMes', e.target.value)} className="org__subzona-num" style={{ width: 60 }} />
                     )}
                   </td>
+                  <td>
+                    {g.color === 'BLANCO' ? (
+                      <input type="number" min="0" value={g.duracionMin ?? ''} onChange={e => actualizar(g.color, 'duracionMin', e.target.value)} className="org__subzona-num" style={{ width: 60 }} />
+                    ) : '—'}
+                  </td>
                 </>
               ) : (
                 <>
@@ -4494,6 +4499,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
                   <td>{g.planificado ? 'Sí' : 'No'}</td>
                   <td>{g.aviso ? `⚠ ${g.aviso}` : ''}</td>
                   <td>{g.objetivoMes ?? '—'}</td>
+                  <td>{g.color === 'BLANCO' ? (g.duracionMin ?? '—') : '—'}</td>
                   <td>
                     {!canManage && (
                       <button className="org__link-btn" onClick={() => setProponiendo(cur => cur === g.color ? null : g.color)}>Proponer cambio</button>

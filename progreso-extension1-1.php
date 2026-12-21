@@ -22595,6 +22595,9 @@ function progreso_equip_grades() {
         if ($c && $c['aviso']) $out['aviso'] = $c['aviso'];
         if ($c && $c['nota']) $out['nota'] = $c['nota'];
         $out['objetivoMes'] = ($c && $c['objetivo_mes'] !== null) ? intval($c['objetivo_mes']) : null;
+        // 21/12 ("travesías cuentan 30 min"): de momento solo se usa/edita para BLANCO — ver
+        // progreso_equip_recalcular_apilado_semana().
+        $out['duracionMin'] = ($c && $c['duracion_min'] !== null) ? intval($c['duracion_min']) : null;
         return $out;
     }, $fijos);
 }
@@ -22627,13 +22630,16 @@ function progreso_equip_update_grades_campos($request) {
         $nota = trim((string) ($g['nota'] ?? ''));
         $objetivo_mes = $g['objetivoMes'] ?? null;
         $objetivo_mes = ($objetivo_mes === null || $objetivo_mes === '') ? null : max(0, intval($objetivo_mes));
+        $duracion_min = $g['duracionMin'] ?? null;
+        $duracion_min = ($duracion_min === null || $duracion_min === '') ? null : max(0, intval($duracion_min));
         $wpdb->update($table, array(
             'rango' => sanitize_text_field((string) ($g['rango'] ?? '')),
             'aviso' => $aviso !== '' ? sanitize_text_field($aviso) : null,
             'nota' => $nota !== '' ? sanitize_text_field($nota) : null,
             'planificado' => empty($g['planificado']) ? 0 : 1,
             'objetivo_mes' => $objetivo_mes,
-        ), array('color_key' => $color_key), array('%s', '%s', '%s', '%d', '%d'), array('%s'));
+            'duracion_min' => $duracion_min,
+        ), array('color_key' => $color_key), array('%s', '%s', '%s', '%d', '%d', '%d'), array('%s'));
     }
     return rest_ensure_response(array('success' => true, 'grades' => progreso_equip_grades()));
 }
@@ -23487,7 +23493,12 @@ function progreso_equip_ensure_tables() {
     // texto libre, ver progreso_equip_duracion_tarea_tipo()) y tasks.zona_id (Pasillo/Salón
     // izquierda/Salón derecha/Cueva — independiente de la subzona de params, que sigue limitando
     // solo DENTRO de esa zona; por defecto, la zona de la semana).
-    $version = '45';
+    // v46 (21/12, Ramiro — "travesías cuentan 30 min, no el tiempo por bloque"): columna nueva
+    // equip_grades_campos.duracion_min — de momento solo se usa/edita para BLANCO (travesía);
+    // NULL = sin personalizar, cae al valor por defecto de la migración de abajo (30). Un bloque
+    // tipo 'trave' (grade_color BLANCO) resta esos minutos del día en progreso_equip_recalcular_
+    // apilado_semana() en vez del tiempo_per_block_min del equipador (eso se queda para blokes/intro).
+    $version = '46';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23929,6 +23940,7 @@ function progreso_equip_ensure_tables() {
         nota         varchar(255) NULL,
         planificado  tinyint(1)   NOT NULL DEFAULT 1,
         objetivo_mes smallint(5)  UNSIGNED NULL,
+        duracion_min smallint(5)  UNSIGNED NULL,
         PRIMARY KEY (color_key)
     ) {$charset};");
 
@@ -23971,6 +23983,7 @@ function progreso_equip_ensure_tables() {
     progreso_equip_seed_subzonas_if_empty();
     progreso_equip_seed_grades_campos_if_empty();
     progreso_equip_migrar_objetivo_mes_colores();
+    progreso_equip_migrar_duracion_trave();
     progreso_equip_seed_rules_if_empty();
     progreso_equip_seed_checklist_if_empty();
     progreso_equip_seed_objetivo_equipo_if_empty();
@@ -24225,15 +24238,30 @@ function progreso_equip_seed_grades_campos_if_empty() {
         array('color_key' => 'AMARILLO', 'rango' => '6A+/6B+', 'planificado' => 1, 'aviso' => 'Están quedando muy duros', 'objetivo_mes' => 8),
         array('color_key' => 'ROJO',     'rango' => '6C/7A',   'planificado' => 1, 'objetivo_mes' => 5),
         array('color_key' => 'NEGRO',    'rango' => '7A+/7B',  'planificado' => 1, 'objetivo_mes' => 4),
-        array('color_key' => 'BLANCO',   'rango' => '7B+/7C',  'planificado' => 0, 'nota' => 'compes'),
+        array('color_key' => 'BLANCO',   'rango' => '7B+/7C',  'planificado' => 0, 'nota' => 'compes', 'duracion_min' => 30),
     );
     foreach ($seed as $g) {
         $wpdb->insert($table, array(
             'color_key' => $g['color_key'], 'rango' => $g['rango'],
             'aviso' => $g['aviso'] ?? null, 'nota' => $g['nota'] ?? null, 'planificado' => $g['planificado'],
-            'objetivo_mes' => $g['objetivo_mes'] ?? null,
-        ), array('%s', '%s', '%s', '%s', '%d', '%d'));
+            'objetivo_mes' => $g['objetivo_mes'] ?? null, 'duracion_min' => $g['duracion_min'] ?? null,
+        ), array('%s', '%s', '%s', '%s', '%d', '%d', '%d'));
     }
+}
+
+// Migración (21/12, "travesías cuentan 30 min"): las filas de equip_grades_campos que ya
+// existían antes de la columna duracion_min se quedan con NULL tras el dbDelta de arriba —
+// BLANCO (travesía) se rellena aquí, una sola vez, con el mismo valor de partida que
+// progreso_equip_seed_grades_campos_if_empty() usaría en una instalación nueva. Editable después
+// desde Normas → Escala de dificultad.
+function progreso_equip_migrar_duracion_trave() {
+    if (get_option('blokes_equip_duracion_trave_21_12')) return;
+    global $wpdb;
+    $table = progreso_equip_table('equip_grades_campos');
+    $wpdb->query($wpdb->prepare(
+        "UPDATE $table SET duracion_min = %d WHERE color_key = 'BLANCO' AND duracion_min IS NULL", 30
+    ));
+    update_option('blokes_equip_duracion_trave_21_12', true, false);
 }
 
 // Migración (20/12, "Por color" con objetivo mensual): las filas de equip_grades_campos que ya
@@ -25095,6 +25123,13 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
     $tipos = $wpdb->get_results("SELECT id, tiempo_asignacion_min FROM " . progreso_equip_table('task_types'), ARRAY_A);
     $tiempo_por_tipo = array();
     foreach ($tipos as $t) $tiempo_por_tipo[$t['id']] = intval($t['tiempo_asignacion_min'] ?: 30);
+    // 21/12 ("travesías cuentan 30 min, no el tiempo por bloque"): una travesía (grade_color
+    // BLANCO) resta siempre esto del día, nunca el time_per_block_min del equipador — editable
+    // en Normas → Escala de dificultad (equip_grades_campos.duracion_min de BLANCO).
+    $tiempo_trave = 30;
+    foreach (progreso_equip_grades() as $g) {
+        if ($g['color'] === 'BLANCO' && $g['duracionMin'] !== null) { $tiempo_trave = intval($g['duracionMin']); break; }
+    }
 
     $resumenes = array();
     foreach ($assignments as $a) {
@@ -25123,7 +25158,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         ), ARRAY_A);
         if ($wpdb->last_error) throw new Exception('Error SQL leyendo tareas (apilado): ' . $wpdb->last_error);
         $blocks = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, block_date, done, sort_order, pinned FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d",
+            "SELECT id, block_date, done, sort_order, pinned, grade_color FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d",
             $assignment_id
         ), ARRAY_A);
         if ($wpdb->last_error) throw new Exception('Error SQL leyendo bloques (apilado): ' . $wpdb->last_error);
@@ -25153,7 +25188,8 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         foreach ($blocks as $b) {
             $piezas[] = array(
                 'kind' => 'block', 'id' => intval($b['id']), 'sort' => intval($b['sort_order']),
-                'dur' => $tiempo_bloque, 'congelada' => (bool) $b['done'] || !empty($b['pinned']), 'fecha_actual' => $b['block_date'],
+                'dur' => $b['grade_color'] === 'BLANCO' ? $tiempo_trave : $tiempo_bloque,
+                'congelada' => (bool) $b['done'] || !empty($b['pinned']), 'fecha_actual' => $b['block_date'],
             );
         }
         usort($piezas, function($x, $y) { return $x['sort'] <=> $y['sort'] ?: $x['id'] <=> $y['id']; });
