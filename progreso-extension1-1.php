@@ -22969,8 +22969,12 @@ function progreso_equip_create_loose_task($request) {
     progreso_equip_ensure_tables();
     $assignment_id = intval($request->get_param('assignmentId'));
     if (!$assignment_id) return new WP_Error('invalid_data', 'Falta assignmentId.', array('status' => 400));
-    $existe = $wpdb->get_var($wpdb->prepare("SELECT id FROM " . progreso_equip_table('assignments') . " WHERE id = %d", $assignment_id));
-    if (!$existe) return new WP_Error('not_found', 'Asignación no encontrada.', array('status' => 404));
+    $asignacion = $wpdb->get_row($wpdb->prepare(
+        "SELECT a.id, wk.zona_id FROM " . progreso_equip_table('assignments') . " a
+         JOIN " . progreso_equip_table('weeks') . " wk ON wk.id = a.week_id
+         WHERE a.id = %d", $assignment_id
+    ), ARRAY_A);
+    if (!$asignacion) return new WP_Error('not_found', 'Asignación no encontrada.', array('status' => 404));
 
     $date = sanitize_text_field((string) $request->get_param('date'));
     if (!$date || !strtotime($date)) return new WP_Error('invalid_data', 'Fecha no válida.', array('status' => 400));
@@ -22992,6 +22996,14 @@ function progreso_equip_create_loose_task($request) {
     $notas = trim((string) $request->get_param('notas'));
     if ($notas !== '') $params['notas'] = sanitize_text_field($notas);
 
+    // 21/12 ("tarea a mano: duración y zona", punto 2): zona por defecto, la de la semana de esta
+    // asignación (se puede elegir solo zona, o zona y subzona — subzona ya va en params arriba).
+    // Duración: null si no se manda (la tarjeta y el apilado usan entonces la del tipo de tarea
+    // del catálogo, o 30 si es texto libre — progreso_equip_duracion_tarea_tipo() ya hace eso).
+    $zona_id_raw = $request->get_param('zonaId');
+    $zona_id = ($zona_id_raw !== null && $zona_id_raw !== '') ? intval($zona_id_raw) : ($asignacion['zona_id'] !== null ? intval($asignacion['zona_id']) : null);
+    $duration_min = progreso_equip_sanear_minutos_tarea($request->get_param('durationMin'));
+
     // 21/12 (bug reportado — "POST con date 2026-12-23 quedó en el 21"): una tarea añadida a mano
     // siempre trae una fecha elegida a propósito; sin fijarla (pinned=1), progreso_equip_
     // recalcular_apilado_semana() la trataba como cualquier tarea sin hacer y la reapilaba por
@@ -23002,7 +23014,8 @@ function progreso_equip_create_loose_task($request) {
         'params' => wp_json_encode($params), 'done' => 0, 'status' => 'pendiente', 'original_date' => $date,
         'pinned' => 1, 'created_by' => progreso_equip_actor($request), 'created_at' => current_time('mysql'),
         'sort_order' => progreso_equip_siguiente_sort_order($assignment_id),
-    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%d', '%s', '%s', '%d'));
+        'duration_min' => $duration_min, 'zona_id' => $zona_id,
+    ), array('%d', '%s', '%s', '%s', '%d', '%s', '%d', '%s', '%s', '%d', '%d', '%d'));
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
@@ -23469,7 +23482,12 @@ function progreso_equip_ensure_tables() {
     // día => nº de bloques sin especificar que se crean solos cada semana para esa persona, p. ej.
     // {"mon":3,"wed":3}), editable solo por socios. Al crear una semana, progreso_equip_create_week()
     // la lee y crea esos bloques (y fija el objetivo de bloques de la semana a su suma).
-    $version = '44';
+    // v45 (21/12, Ramiro — "tarea a mano: duración y zona"): columnas nuevas tasks.duration_min
+    // (minutos de esa tarea en concreto, pasos de 5 — NULL = usa la del tipo de tarea, o 30 si es
+    // texto libre, ver progreso_equip_duracion_tarea_tipo()) y tasks.zona_id (Pasillo/Salón
+    // izquierda/Salón derecha/Cueva — independiente de la subzona de params, que sigue limitando
+    // solo DENTRO de esa zona; por defecto, la zona de la semana).
+    $version = '45';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -23568,6 +23586,8 @@ function progreso_equip_ensure_tables() {
         updated_by        varchar(100)        NULL,
         updated_at        datetime            NULL,
         cycle_id          bigint(20) UNSIGNED NULL,
+        duration_min      smallint(5) UNSIGNED NULL,
+        zona_id           bigint(20) UNSIGNED NULL,
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id),
         KEY task_date (task_date),
@@ -24973,6 +24993,15 @@ function progreso_equip_sanear_minutos_bloque($raw) {
     $min = max(0, (int) round(intval($raw) / 15) * 15);
     return $min > 0 ? $min : null;
 }
+// 21/12 ("tarea a mano: duración y zona"): duración de UNA tarea concreta (tasks.duration_min),
+// en pasos de 5 min (mínimo 5, igual que task_types.tiempo_asignacion_min desde el punto 8) —
+// null si no se manda (usa la del tipo, o 30 si es texto libre) o si llega vacío/0 (la quita,
+// vuelve a usar la del tipo).
+function progreso_equip_sanear_minutos_tarea($raw) {
+    if ($raw === null || $raw === '') return null;
+    $min = max(0, (int) round(intval($raw) / 5) * 5);
+    return $min > 0 ? $min : null;
+}
 // 21/12 (patrón semanal de bloques, punto 1): cuántos bloques sin especificar se crean solos
 // cada semana para esta persona en cada día — {"mon":3,"wed":3}. Solo días válidos y > 0; tope 6
 // (mismo rango que el selector de cantidad de "+ bloque" a mano).
@@ -25088,7 +25117,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         // tuviera ninguna tarea/bloque — "quedan 10h de 10h" con tareas asignadas, sin ningún
         // error visible). Un fallo de SQL aquí tiene que parar el cálculo, no devolver horas a 0.
         $tasks = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, task_type_id, task_date, done, competition_id, sort_order, pinned FROM " . progreso_equip_table('tasks') . "
+            "SELECT id, task_type_id, task_date, done, competition_id, sort_order, pinned, duration_min FROM " . progreso_equip_table('tasks') . "
              WHERE assignment_id = %d AND status != 'descartada' AND moved_to_task_id IS NULL",
             $assignment_id
         ), ARRAY_A);
@@ -25110,7 +25139,9 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         foreach ($tasks as $t) {
             $piezas[] = array(
                 'kind' => 'task', 'id' => intval($t['id']), 'sort' => intval($t['sort_order']),
-                'dur' => progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo),
+                // 21/12 ("tarea a mano: duración y zona", punto 2): duración propia de ESTA tarea
+                // si se puso (tasks.duration_min), si no la del tipo de tarea del catálogo.
+                'dur' => $t['duration_min'] !== null ? intval($t['duration_min']) : progreso_equip_duracion_tarea_tipo($t['task_type_id'], $tiempo_por_tipo),
                 // 21/12 (patrón semanal de bloques, punto 3): "subir_webapp" nunca se apila por
                 // capacidad como el resto — su día lo decide progreso_equip_sincronizar_
                 // subir_webapp_semana() (el último día con bloques), no el reparto por horas; solo
@@ -27184,6 +27215,12 @@ function progreso_equip_build_week_detail($week_id) {
                 // es de ese modo) — el frontend compara con el ciclo abierto de config.ciclos para
                 // pintar el progreso y el botón "Terminado del todo".
                 'cycleId' => isset($t['cycle_id']) && $t['cycle_id'] !== null ? intval($t['cycle_id']) : null,
+                // 21/12 ("tarea a mano: duración y zona", punto 2): duración propia de esta tarea
+                // (null = usa la del tipo de tarea, o 30 si es texto libre) y zona explícita
+                // (Pasillo/Salón izquierda/Salón derecha/Cueva) — el frontend resuelve el nombre
+                // contra config.zonas, igual que ya hace con taskTypeById.
+                'durationMin' => $t['duration_min'] !== null ? intval($t['duration_min']) : null,
+                'zonaId' => $t['zona_id'] !== null ? intval($t['zona_id']) : null,
             );
         }
         $blocks = $wpdb->get_results($wpdb->prepare(
@@ -27806,7 +27843,7 @@ function progreso_equip_update_task($request) {
     // pero editarla, moverla de persona, cambiarle el día, el texto o la subzona es solo de
     // Álvaro o un socio — esos campos SÍ llegan por este mismo endpoint, así que el filtro va
     // aquí dentro, no en el permission_callback de la ruta (que tiene que dejar pasar "done").
-    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona', 'objetivo', 'pinned');
+    $campos_restringidos = array('date', 'assignmentId', 'workerName', 'customText', 'notas', 'subzona', 'objetivo', 'pinned', 'durationMin', 'zonaId');
     foreach ($campos_restringidos as $campo) {
         if ($request->get_param($campo) !== null && !progreso_equip_puede_todo_compe()) {
             return new WP_Error('forbidden', 'Solo Álvaro, Eva o un socio puede editar, mover o cambiar de día una tarea.', array('status' => 403));
@@ -27838,6 +27875,19 @@ function progreso_equip_update_task($request) {
     // verdad respeta esto — aquí solo se guarda la columna.
     if ($request->get_param('pinned') !== null) {
         $upd['pinned'] = $request->get_param('pinned') ? 1 : 0;
+        $fmt[] = '%d';
+    }
+    // 21/12 ("tarea a mano: duración y zona", punto 2): se puede cambiar al editar, igual que la
+    // subzona — vacío/0 en durationMin vuelve a usar la del tipo de tarea; vacío en zonaId la
+    // deja sin zona explícita (aunque lo normal es tener siempre alguna, puesta por defecto al
+    // crearla).
+    if ($request->get_param('durationMin') !== null) {
+        $upd['duration_min'] = progreso_equip_sanear_minutos_tarea($request->get_param('durationMin'));
+        $fmt[] = '%d';
+    }
+    if ($request->get_param('zonaId') !== null) {
+        $zi = $request->get_param('zonaId');
+        $upd['zona_id'] = ($zi === '' ? null : intval($zi));
         $fmt[] = '%d';
     }
     if ($request->get_param('assignmentId') !== null) {

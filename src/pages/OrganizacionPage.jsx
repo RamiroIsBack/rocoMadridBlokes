@@ -162,6 +162,16 @@ function parseObjetivoBloques(raw) {
 function bloquesEfectivos(t, bloquesCreados) {
   return Math.max(parseObjetivoBloques(t.params?.objetivo), bloquesCreados)
 }
+// 21/12 ("tarea a mano: duración y zona"): «Zona» o «Zona · P5» — t.zonaId es la zona elegida
+// (o la de la semana por defecto), t.params.subzona (si la tiene) limita dentro de esa zona.
+function zonaTexto(t, config) {
+  const subRaw = t.params?.subzona
+  if (!t.zonaId) return subRaw ? `subzona: ${subRaw}` : null
+  const zona = (config?.zonasCatalog || []).find(z => z.id === t.zonaId)
+  if (!zona) return null
+  const sub = subRaw ? zona.subzonas.find(s => String(s.subzone) === String(subRaw)) : null
+  return sub ? `${zona.nombre} · ${sub.nombre}` : zona.nombre
+}
 function taskFullLabel(t, taskTypeById, worker, bloquesCreados) {
   const base = taskLabel(t, taskTypeById)
   if (t.taskTypeId === 'poner_bloques' && worker?.timePerBlockMin) {
@@ -1795,6 +1805,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             proponiendoHorasSemanaDe={proponiendoHorasSemanaDe}
             setProponiendoHorasSemanaDe={setProponiendoHorasSemanaDe}
             weekStart={detail.startDate}
+            weekZonaId={detail.zonaId}
             onPinTask={pinTask}
             onUnpinTask={unpinTask}
             onPinBlock={pinBlock}
@@ -1867,7 +1878,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
               } else {
                 tile = editingTask === t.id ? (
                   <TaskEditForm
-                    key={t.id} task={t} byWorkerId={workerId}
+                    key={t.id} task={t} byWorkerId={workerId} config={config}
                     assignments={detail.assignments} assignmentId={a.id}
                     onDone={() => { setEditingTask(null); openWeek(detail.id) }}
                     onCancel={() => setEditingTask(null)}
@@ -1877,7 +1888,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     key={t.id}
                     task={t}
                     typeName={taskFullLabel(t, taskTypeById, worker, a.blocks?.length || 0)}
-                    durationMin={taskTypeById[t.taskTypeId]?.tiempoAsignacionMin}
+                    durationMin={t.durationMin ?? taskTypeById[t.taskTypeId]?.tiempoAsignacionMin}
+                    zonaLabel={zonaTexto(t, config)}
                     isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
                     dragging={dragPieceKind === 'task' && dragPieceId === t.id}
                     postponing={postponing === t.id}
@@ -1977,6 +1989,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 {addingTaskFor === a.id && (
                   <LooseTaskForm
                     config={config} weekStart={detail.startDate} byWorkerId={workerId}
+                    defaultZonaId={detail.zonaId}
                     onDone={() => { setAddingTaskFor(null); openWeek(detail.id) }}
                     onCancel={() => setAddingTaskFor(null)}
                     assignmentId={a.id}
@@ -3101,20 +3114,43 @@ function TaskTypePicker({ types, value, onChange, placeholder }) {
   )
 }
 
-function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerId, onDone, onCancel }) {
+function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, defaultZonaId, byWorkerId, onDone, onCancel }) {
   const [taskTypeId, setTaskTypeId] = useState('')
   const [customText, setCustomText] = useState('')
   const [date, setDate] = useState(() => defaultTaskDate(defaultDate, weekStart))
+  // 21/12 ("tarea a mano: duración y zona", punto 2): por defecto, la zona de la semana — se
+  // puede elegir solo zona (subzona vacía, tarea para toda la zona) o zona + subzona, y al
+  // elegir zona el selector de subzonas solo enseña las suyas (zonas viene de config.zonasCatalog,
+  // cada una con sus subzonas ya resueltas — mismo dato que usa Normas → Zonas).
+  const zonas = config.zonasCatalog || []
+  const [zonaId, setZonaId] = useState(() => defaultZonaId ?? '')
+  const subzonasDeZona = zonaId !== '' ? (zonas.find(z => z.id === Number(zonaId))?.subzonas || []) : null
   const [subzona, setSubzona] = useState('')
+  const [durationMin, setDurationMin] = useState('')
   const [notas, setNotas] = useState('')
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
+
+  // Duración por defecto si se deja vacía (solo para el placeholder — lo decide de verdad el
+  // backend igual, ver progreso_equip_duracion_tarea_tipo()): la del tipo elegido, o 30 min si
+  // es texto libre.
+  const duracionPorDefecto = taskTypeId ? (config.taskTypes || []).find(t => t.id === taskTypeId)?.tiempoAsignacionMin ?? 30 : 30
+
+  const elegirZona = id => {
+    setZonaId(id)
+    if (id === '') return
+    const subs = zonas.find(z => z.id === Number(id))?.subzonas || []
+    if (subzona && !subs.some(s => String(s.subzone) === String(subzona))) setSubzona('')
+  }
 
   const submit = async () => {
     if (!taskTypeId && !customText.trim()) { setError('Elige un tipo del catálogo o escribe un texto.'); return }
     setSaving(true); setError(null)
     try {
-      await api('POST', '/equipacion/tasks', { assignmentId, date, taskTypeId, customText: customText.trim(), subzona: subzona || null, notas, byWorkerId })
+      await api('POST', '/equipacion/tasks', {
+        assignmentId, date, taskTypeId, customText: customText.trim(), subzona: subzona || null, notas,
+        zonaId: zonaId || null, durationMin: durationMin || null, byWorkerId,
+      })
       onDone()
     } catch (e) { setError(e.message) } finally { setSaving(false) }
   }
@@ -3134,10 +3170,23 @@ function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerI
       </div>
       <div className="org__add-row"><label>Día</label><input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
       <div className="org__add-row">
+        <label>Duración (min, opcional)</label>
+        <input type="number" min="5" step="5" value={durationMin} onChange={e => setDurationMin(e.target.value)} placeholder={`vacío = ${duracionPorDefecto} min`} />
+      </div>
+      <div className="org__add-row">
+        <label>Zona</label>
+        <select value={zonaId} onChange={e => elegirZona(e.target.value)}>
+          <option value="">— sin especificar —</option>
+          {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+        </select>
+      </div>
+      <div className="org__add-row">
         <label>Subzona (opcional)</label>
         <select value={subzona} onChange={e => setSubzona(e.target.value)}>
           <option value="">— sin especificar —</option>
-          {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>#{n}</option>)}
+          {(subzonasDeZona ?? [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ subzone: n, nombre: `#${n}` }))).map(s => (
+            <option key={s.subzone} value={s.subzone}>{s.nombre}</option>
+          ))}
         </select>
       </div>
       <div className="org__add-row"><label>Notas (opcional)</label><input type="text" value={notas} onChange={e => setNotas(e.target.value)} /></div>
@@ -3152,12 +3201,17 @@ function LooseTaskForm({ config, assignmentId, defaultDate, weekStart, byWorkerI
 
 // Editar una tarea que ya existe (Ramiro, 5/11 06:54): texto (si es de texto libre), notas, día
 // y, desde el tablero de Semana, persona. Solo manda lo que ha cambiado.
-function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onCancel }) {
+function TaskEditForm({ task, byWorkerId, config, assignments, assignmentId, onDone, onCancel }) {
   const esLibre = task.taskTypeId === 'custom'
   const esPonerBloques = task.taskTypeId === 'poner_bloques'
   const [texto, setTexto] = useState(task.params?.texto || '')
   const [notas, setNotas] = useState(task.params?.notas || '')
   const [subzona, setSubzona] = useState(task.params?.subzona || '')
+  // 21/12 ("tarea a mano: duración y zona", punto 2): editables igual que subzona.
+  const zonas = config?.zonasCatalog || []
+  const [zonaId, setZonaId] = useState(task.zonaId ?? '')
+  const subzonasDeZona = zonaId !== '' ? (zonas.find(z => z.id === Number(zonaId))?.subzonas || []) : null
+  const [durationMin, setDurationMin] = useState(task.durationMin ?? '')
   // 12/12 (punto 8, ronda 2): el objetivo de bloques de ESTA semana, editable aquí (incluido a 0,
   // para "esta semana no toca poner bloques" sin tener que borrar la tarea).
   const [objetivo, setObjetivo] = useState(() => esPonerBloques ? String(parseObjetivoBloques(task.params?.objetivo)) : '')
@@ -3165,6 +3219,13 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
   const [persona, setPersona] = useState(assignmentId)
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
+
+  const elegirZona = id => {
+    setZonaId(id)
+    if (id === '') return
+    const subs = zonas.find(z => z.id === Number(id))?.subzonas || []
+    if (subzona && !subs.some(s => String(s.subzone) === String(subzona))) setSubzona('')
+  }
 
   const submit = async () => {
     const body = { byWorkerId }
@@ -3174,6 +3235,8 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
     }
     if (notas.trim() !== (task.params?.notas || '')) body.notas = notas.trim()
     if (subzona !== (task.params?.subzona || '')) body.subzona = subzona || null
+    if (String(zonaId) !== String(task.zonaId ?? '')) body.zonaId = zonaId || null
+    if (String(durationMin) !== String(task.durationMin ?? '')) body.durationMin = durationMin || null
     if (esPonerBloques && Number(objetivo) !== parseObjetivoBloques(task.params?.objetivo)) body.objetivo = Number(objetivo) || 0
     if (date !== task.date) body.date = date
     if (assignments && persona !== assignmentId) body.assignmentId = persona
@@ -3190,10 +3253,23 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
       {esLibre && <div className="org__add-row"><label>Texto</label><input type="text" value={texto} onChange={e => setTexto(e.target.value)} /></div>}
       <div className="org__add-row"><label>Notas</label><input type="text" value={notas} onChange={e => setNotas(e.target.value)} placeholder="opcional" /></div>
       <div className="org__add-row">
+        <label>Duración (min, opcional)</label>
+        <input type="number" min="5" step="5" value={durationMin} onChange={e => setDurationMin(e.target.value)} placeholder="vacío = la del tipo de tarea" />
+      </div>
+      <div className="org__add-row">
+        <label>Zona</label>
+        <select value={zonaId} onChange={e => elegirZona(e.target.value)}>
+          <option value="">— sin especificar —</option>
+          {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+        </select>
+      </div>
+      <div className="org__add-row">
         <label>Subzona</label>
         <select value={subzona} onChange={e => setSubzona(e.target.value)}>
           <option value="">— sin especificar —</option>
-          {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>#{n}</option>)}
+          {(subzonasDeZona ?? [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ subzone: n, nombre: `#${n}` }))).map(s => (
+            <option key={s.subzone} value={s.subzone}>{s.nombre}</option>
+          ))}
         </select>
       </div>
       {esPonerBloques && (
@@ -3226,7 +3302,7 @@ function TaskEditForm({ task, byWorkerId, assignments, assignmentId, onDone, onC
 // siguiente"), y quedan marcadas "retrasada" para que no se pierda el
 // histórico de lo que se fue quedando atrás.
 function TaskTile({
-  task, typeName, durationMin, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
+  task, typeName, durationMin, zonaLabel, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
   otherAssignments, onReassign, diasSemana, onPinDay, onUnpin, pinning, cicloProgreso, onCerrarCiclo, cerrandoCiclo,
 }) {
   // 17/11 punto B.5: "se mantiene el arrastre con ratón. Además, Reasignar a… en el ⋯, para que
@@ -3247,7 +3323,7 @@ function TaskTile({
   const [paneles, setPaneles] = useState(false)
   // "objetivo" ya sale dentro de typeName (taskFullLabel, "Poner bloques · N bloques · Xh") —
   // no se repite aquí.
-  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo').map(([k, v]) => `${k}: ${v}`).join(' · ')
+  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo' && k !== 'subzona').map(([k, v]) => `${k}: ${v}`).join(' · ')
   const movedAway = task.status === 'retrasada' && task.movedToTaskId
   // Una tarea ya hecha no es "un atraso visible" — solo importa que quede constancia discreta
   // de que venía de antes (cowork, 11/11 05:40: en rojo a todo volumen parecía que Álvaro lo
@@ -3301,6 +3377,7 @@ function TaskTile({
       <div className="org__tile-body">
         <span className="org__tile-name">{typeName}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
+        {zonaLabel && <span className="org__tile-params">{zonaLabel}</span>}
         {params && <span className="org__tile-params">{params}</span>}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
@@ -3456,7 +3533,7 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 // táctil al arrastre del escritorio — mismo reassignTask() de siempre, solo cambia cómo se elige
 // a quién.
 function TaskLineaMovil({
-  task, typeName, durationMin, isMissed, canManage, canPostpone, postponing, deleting,
+  task, typeName, durationMin, zonaLabel, isMissed, canManage, canPostpone, postponing, deleting,
   onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
   onMoveUp, onMoveDown, diasSemana, pinning, onPinDay, onUnpin, cicloProgreso, onCerrarCiclo, cerrandoCiclo,
 }) {
@@ -3494,6 +3571,7 @@ function TaskLineaMovil({
         {task.competitionId && <span className="org__tm-compe-tag" title="Tarea de la compe">🏆</span>}
         <span className="org__tm-nombre">{typeName}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
+        {zonaLabel && <span className="org__tile-params">{zonaLabel}</span>}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
@@ -3604,7 +3682,7 @@ function MisTareasMovil({
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
   moverTarea, moverPieza, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
-  weekStart, onPinTask, onUnpinTask, onPinBlock, onUnpinBlock, pinningId,
+  weekStart, weekZonaId, onPinTask, onUnpinTask, onPinBlock, onUnpinBlock, pinningId,
   onCerrarCiclo, cerrandoCiclo,
   onAnadirBloqueSinEspecificar, creandoSinEspecificar,
 }) {
@@ -3648,7 +3726,7 @@ function MisTareasMovil({
       const idx = tareas.findIndex(x => x.id === t.id)
       return editingTask === t.id ? (
         <TaskEditForm
-          key={t.id} task={t} byWorkerId={myWorkerId}
+          key={t.id} task={t} byWorkerId={myWorkerId} config={config}
           assignments={assignments} assignmentId={a.id}
           onDone={() => { setEditingTask(null); onReload() }}
           onCancel={() => setEditingTask(null)}
@@ -3658,7 +3736,8 @@ function MisTareasMovil({
           key={t.id}
           task={t}
           typeName={taskFullLabel(t, taskTypeById, workerById[a.workerId], a.blocks?.length || 0)}
-          durationMin={taskTypeById[t.taskTypeId]?.tiempoAsignacionMin}
+          durationMin={t.durationMin ?? taskTypeById[t.taskTypeId]?.tiempoAsignacionMin}
+          zonaLabel={zonaTexto(t, config)}
           isMissed={!t.done && t.date < todayS && t.status !== 'retrasada' && !t.postponedCount}
           canManage={canManage}
           canPostpone={!t.done && !(t.status === 'retrasada' && t.movedToTaskId) && canManage}
@@ -3754,6 +3833,7 @@ function MisTareasMovil({
         {addingTaskFor === a.id && (
           <LooseTaskForm
             config={config} weekStart={undefined} byWorkerId={myWorkerId}
+            defaultZonaId={weekZonaId}
             onDone={() => { setAddingTaskFor(null); onReload() }}
             onCancel={() => setAddingTaskFor(null)}
             assignmentId={a.id}
