@@ -27630,13 +27630,29 @@ function progreso_equip_create_block($request) {
     $hold_set_ids  = $request->get_param('holdSetIds');
     $hold_set_ids  = is_array($hold_set_ids) ? array_map('intval', $hold_set_ids) : array();
 
+    // 21/12 (Ramiro, "bloques sin especificar"): solo día + persona, sin color ni subzona — Álvaro
+    // decide luego qué pone. Mismo endpoint que un bloque normal (a propósito, para no duplicar
+    // objetivo/horas/apilado), pero solo lo crea así un socio o el jefe (Álvaro) — el resto puede
+    // seguir añadiendo bloques normales (ya especificados) como hasta ahora.
+    $sin_especificar = (bool) $request->get_param('sinEspecificar');
+    if ($sin_especificar && !progreso_equip_es_jefe_o_socio()) {
+        return new WP_Error('forbidden', 'Solo un socio o el responsable de equipación puede crear un bloque sin especificar.', array('status' => 403));
+    }
+
     // 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app"): el tipo sustituye a la casilla
     // "Es travesía" — mismos valores que Crear bloke (bloke/intro/trave). INTRO y TRAVE fuerzan su
     // grado/color (ya no son colores elegibles de la escala) para no romper lo que lee grade_color
     // en el resto del código (apilado, histórico, etc.).
     $tipo = sanitize_text_field((string) $request->get_param('tipo'));
     if (!in_array($tipo, array('bloke', 'intro', 'trave'), true)) $tipo = 'bloke';
-    if ($tipo === 'intro') {
+    if ($sin_especificar) {
+        // Sin especificar es solo para bloques normales — intro/trave siempre llevan su color
+        // forzado, no tiene sentido "sin especificar" para ellos.
+        $tipo = 'bloke';
+        $grade = 'SIN_DEFINIR';
+        $subzone = 0;
+        $is_traverse = false;
+    } elseif ($tipo === 'intro') {
         $grade = 'VERDE';
         $is_traverse = false;
     } elseif ($tipo === 'trave') {
@@ -27652,13 +27668,14 @@ function progreso_equip_create_block($request) {
         }
     }
 
-    if (!$assignment_id || !$subzone || !$grade) {
+    if (!$assignment_id || (!$sin_especificar && (!$subzone || !$grade))) {
         return new WP_Error('invalid_data', 'Faltan datos del bloque.', array('status' => 400));
     }
 
-    // Aviso (no bloqueante): mismo juego de presas repetido en la misma subzona.
+    // Aviso (no bloqueante): mismo juego de presas repetido en la misma subzona. No aplica a
+    // "sin especificar" (subzone=0, no hay presas todavía).
     $warning = null;
-    if ($hold_set_ids) {
+    if ($hold_set_ids && $subzone) {
         $existing = $wpdb->get_results($wpdb->prepare(
             "SELECT hold_set_ids FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d AND subzone = %d",
             $assignment_id, $subzone
@@ -27675,8 +27692,23 @@ function progreso_equip_create_block($request) {
     // Bloques planificados (Ramiro, 11/11 04:27: "vale, hacerlo" — la tabla grado→presas que
     // Álvaro llevaba en Notion, dentro de "Poner bloques"): por defecto sigue creándose como
     // "ya puesto" (done=1, para no romper el uso de siempre), pero si se manda done=false se
-    // crea como plan — grado y presas decididos de antemano, pendiente de equipar de verdad.
-    $done = $request->get_param('done') === null ? 1 : ($request->get_param('done') ? 1 : 0);
+    // crea como plan — grado y presas decididos de antemano, pendiente de equipar de verdad. Un
+    // bloque sin especificar siempre arranca pendiente (done=0): todavía no hay nada que poner.
+    $done = $sin_especificar ? 0 : ($request->get_param('done') === null ? 1 : ($request->get_param('done') ? 1 : 0));
+
+    // 21/12 ("bloques sin especificar", pero también útil en general): si se manda blockDate, el
+    // bloque se crea ya fijado a ese día en concreto (mismo patrón que "📌 Mover a…" en
+    // progreso_equip_update_block) — sin esto, progreso_equip_recalcular_apilado_semana() decide
+    // el día más adelante y un "+ bloque" en el día X podría acabar mostrándose en otro.
+    $block_date = null; $pinned = 0;
+    $block_date_param = $request->get_param('blockDate');
+    if ($block_date_param) {
+        $bd = sanitize_text_field((string) $block_date_param);
+        if (!$bd || !strtotime($bd)) return new WP_Error('invalid_data', 'Fecha no válida.', array('status' => 400));
+        $block_date = date('Y-m-d', strtotime($bd));
+        $pinned = 1;
+    }
+
     $wpdb->insert(progreso_equip_table('blocks'), array(
         'assignment_id'   => $assignment_id,
         'subzone'         => $subzone,
@@ -27684,15 +27716,17 @@ function progreso_equip_create_block($request) {
         'hold_set_ids'    => implode(',', $hold_set_ids),
         'is_traverse'     => $is_traverse ? 1 : 0,
         'done'            => $done,
+        'pinned'          => $pinned,
         'uploaded_webapp' => 0,
         'created_at'      => current_time('mysql'),
-        // v30: sin día todavía — progreso_equip_recalcular_apilado_semana() le pone uno de
-        // verdad (y lo persiste) la próxima vez que se lea la semana, igual que a una tarea
-        // nueva. Comparte el mismo espacio de orden que las tareas, para que la pila los mezcle.
-        'block_date'      => null,
+        // v30: sin día todavía (block_date null) — progreso_equip_recalcular_apilado_semana() le
+        // pone uno de verdad (y lo persiste) la próxima vez que se lea la semana, igual que a una
+        // tarea nueva. Comparte el mismo espacio de orden que las tareas, para que la pila los
+        // mezcle. Si blockDate viene puesto, en vez de eso se fija aquí mismo (ver arriba).
+        'block_date'      => $block_date,
         'sort_order'      => progreso_equip_siguiente_sort_order($assignment_id),
         'tipo'            => $tipo,
-    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%s', '%s', '%d', '%s'));
+    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%s', '%d', '%s'));
 
     // v30 ("Cada bloque que se añade descuenta 1 del número de la cabecera"): nunca por debajo
     // de 0 — pasados el objetivo, los bloques de más siguen entrando pero el contador se queda

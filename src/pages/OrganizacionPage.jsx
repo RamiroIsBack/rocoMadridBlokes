@@ -29,6 +29,9 @@ const DAY_OFFSET = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 }
 const GRADE_COLOR = {
   INTRO: '#9ca3af', VERDE: '#22c55e', AZUL: '#3b82f6', AMARILLO: '#eab308',
   ROJO: '#ef4444', NEGRO: '#1f2937', BLANCO: '#e5e7eb',
+  // 21/12 ("bloques sin especificar"): casilla gris — ni es un color real de la escala ni cuenta
+  // como tal en Estado de las zonas/Por color (eso ya lo hace el backend, aquí es solo estilo).
+  SIN_DEFINIR: '#6b7280',
 }
 // Auditoría de contraste (cowork, 11/11 10:05, causa 5): texto blanco fijo sobre AMARILLO/VERDE
 // sale a 1.9-2.x. Negro en los fondos claros, blanco en los oscuros.
@@ -667,8 +670,9 @@ function BlockPileTile({
   const tipo = block.tipo || 'bloke'
   // INTRO/TRAVE ya no son colores de la escala (ver progreso_equip_grades en el backend) — usan
   // su propia etiqueta y los colores grises que ya existían en GRADE_COLOR/GRADE_TEXTO_OSCURO.
+  const sinEspecificar = block.grade === 'SIN_DEFINIR'
   const badgeKey = tipo === 'intro' ? 'INTRO' : tipo === 'trave' ? 'BLANCO' : block.grade
-  const badgeLabel = tipo === 'bloke' ? block.grade : TIPO_BLOQUE_LABEL[tipo]
+  const badgeLabel = sinEspecificar ? 'Bloque' : (tipo === 'bloke' ? block.grade : TIPO_BLOQUE_LABEL[tipo])
   return (
     <div
       className={`org__tile org__tile--bloque${!block.done ? ' org__block-row--planificado' : ''}${dragging ? ' org__tile--dragging' : ''}${cambiosSinVer.length ? ' org__tile--aviso' : ''}`}
@@ -685,7 +689,7 @@ function BlockPileTile({
           {!block.done && <span className="org__block-planificado-tag">planificado</span>}
           {block.pinned && <span className="org__block-planificado-tag" title="Fijado a este día: el apilado automático no lo mueve">📌 fijado</span>}
         </span>
-        <span className="org__tile-name">subzona {block.subzone}{holdsetNames ? ` · ${holdsetNames}` : ''}</span>
+        <span className="org__tile-name">{block.subzone ? `subzona ${block.subzone}` : 'sin especificar'}{holdsetNames ? ` · ${holdsetNames}` : ''}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         <span className="org__tile-bloque-estado" onPointerDown={e => e.stopPropagation()}>
           {block.done ? (
@@ -760,7 +764,9 @@ function BlockPileTile({
 // editar todavía, así que reabrir nunca puede duplicar (punto 6).
 function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished }) {
   const holdsetName = holdsets.find(h => h.id === (block.holdSetIds || [])[0])?.name || ''
-  const { sala, subsala } = salaSubsalaDesdeSubzona(block.subzone)
+  // 21/12 ("bloques sin especificar"): subzone=0 no es una subzona real — sin sala/subsala de
+  // partida, para no preseleccionar una #0 inexistente en Crear bloke.
+  const { sala, subsala } = block.subzone ? salaSubsalaDesdeSubzona(block.subzone) : { sala: undefined, subsala: undefined }
   const tipo = block.tipo || 'bloke'
   const color = tipo === 'trave' ? 'blanco' : tipo === 'intro' ? 'green' : (GRADE_TO_APP_COLOR[block.grade] || 'green')
   const initial = {
@@ -781,14 +787,19 @@ function PublicarBlokeModal({ block, workerName, holdsets, onClose, onPublished 
     const realGrade = realTipo === 'bloke' ? (APP_COLOR_TO_GRADE[resultado.color] || block.grade) : (realTipo === 'trave' ? 'BLANCO' : 'VERDE')
     const realHoldSetIds = holdsetIdsDesdeColorPresaSlug(resultado.colorPresa, holdsets)
     const cambios = []
-    if (realSubzone !== block.subzone) {
-      cambios.push({ campo: 'subzone', mensaje: `Cambio: subzona #${realSubzone} (planificado: #${block.subzone}).` })
-    }
-    if (realTipo !== tipo) {
-      cambios.push({ campo: 'tipo', mensaje: `Cambio: tipo ${TIPO_BLOQUE_LABEL[realTipo] || realTipo} (planificado: ${TIPO_BLOQUE_LABEL[tipo]}).` })
-    }
-    if (realGrade !== block.grade) {
-      cambios.push({ campo: 'grade', mensaje: `Cambio: color ${realGrade} (planificado: ${block.grade}).` })
+    // 21/12 ("bloques sin especificar"): nunca hubo un plan de verdad que comparar — subzona/tipo/
+    // color "cambiando" de SIN_DEFINIR/0 a lo publicado es la primera vez que se especifican, no
+    // un cambio sobre lo planificado.
+    if (block.grade !== 'SIN_DEFINIR') {
+      if (realSubzone !== block.subzone) {
+        cambios.push({ campo: 'subzone', mensaje: `Cambio: subzona #${realSubzone} (planificado: #${block.subzone}).` })
+      }
+      if (realTipo !== tipo) {
+        cambios.push({ campo: 'tipo', mensaje: `Cambio: tipo ${TIPO_BLOQUE_LABEL[realTipo] || realTipo} (planificado: ${TIPO_BLOQUE_LABEL[tipo]}).` })
+      }
+      if (realGrade !== block.grade) {
+        cambios.push({ campo: 'grade', mensaje: `Cambio: color ${realGrade} (planificado: ${block.grade}).` })
+      }
     }
     const antesIds = [...(block.holdSetIds || [])].sort((a, b) => a - b)
     const despuesIds = [...realHoldSetIds].sort((a, b) => a - b)
@@ -1197,6 +1208,9 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 4): revisión de
   // cambios/notas sin ver de toda la semana — abre/cierra la lista de la cabecera.
   const [verRevision, setVerRevision] = useState(false)
+  // 21/12 ("bloques sin especificar"): `${assignmentId}|${date}` mientras se crea, para
+  // desactivar el botón y no crear varios de golpe con un doble click.
+  const [creandoSinEspecificar, setCreandoSinEspecificar] = useState(null)
   useEffect(() => { api('GET', '/equipacion/holdsets').then(r => setHoldsets(r.data || [])).catch(() => {}) }, [])
   // Las semanas de prueba no salen en la lista normal del equipo (cowork las necesita para
   // probar sin dejar residuos) — este botón las enseña aparte para poder gestionarlas.
@@ -1299,6 +1313,21 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
   const marcarVisto = async logId => {
     try { await api('POST', `/equipacion/block-log/${logId}/visto`) } catch { showToast('No se ha podido marcar como visto.') }
     await openWeek(detail.id)
+  }
+
+  // 21/12 (Ramiro, "bloques sin especificar"): solo día + persona, sin color ni subzona — un
+  // "+ bloque" por click, tantas veces como bloques quiera dejar sin especificar ese día.
+  const anadirBloqueSinEspecificar = async (assignmentId, date) => {
+    const key = `${assignmentId}|${date}`
+    setCreandoSinEspecificar(key)
+    try {
+      await api('POST', '/equipacion/blocks', { assignmentId, blockDate: date, sinEspecificar: true, done: false })
+      await openWeek(detail.id)
+    } catch (e) {
+      showToast(e.message || 'No se ha podido crear el bloque.')
+    } finally {
+      setCreandoSinEspecificar(null)
+    }
   }
 
   // Tarea propuesta por el sistema, pero fijada "se puede mover si se
@@ -1773,6 +1802,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             pinningId={pinningId}
             onCerrarCiclo={cerrarCiclo}
             cerrandoCiclo={cerrandoCiclo}
+            onAnadirBloqueSinEspecificar={anadirBloqueSinEspecificar}
+            creandoSinEspecificar={creandoSinEspecificar}
           />
         ) : (
         <>
@@ -1964,6 +1995,15 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                         </p>
                         {dia.tareas.map(renderTarea)}
                         {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
+                        {/* 21/12 ("bloques sin especificar"): solo socio/jefe — el resto puede seguir
+                            añadiendo bloques normales (ya especificados) desde "+ Añadir bloque". */}
+                        {canManage && (
+                          <button
+                            type="button" className="org__link-btn org__day-group-add-bloque"
+                            onClick={() => anadirBloqueSinEspecificar(a.id, dia.date)}
+                            disabled={creandoSinEspecificar === `${a.id}|${dia.date}`}
+                          >+ bloque</button>
+                        )}
                       </div>
                     ))}
                     {grupos.sueltas.length > 0 && (
@@ -3506,6 +3546,7 @@ function MisTareasMovil({
   moverTarea, moverPieza, proponiendoHorasSemanaDe, setProponiendoHorasSemanaDe,
   weekStart, onPinTask, onUnpinTask, onPinBlock, onUnpinBlock, pinningId,
   onCerrarCiclo, cerrandoCiclo,
+  onAnadirBloqueSinEspecificar, creandoSinEspecificar,
 }) {
   const [abiertos, setAbiertos] = useState(() => new Set())
   const toggleAbierto = id => setAbiertos(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -3668,6 +3709,14 @@ function MisTareasMovil({
                 </p>
                 {dia.tareas.map(renderLinea)}
                 {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
+                {/* 21/12 ("bloques sin especificar"): solo socio/jefe, igual que en escritorio. */}
+                {canManage && (
+                  <button
+                    type="button" className="org__link-btn org__day-group-add-bloque"
+                    onClick={() => onAnadirBloqueSinEspecificar(a.id, dia.date)}
+                    disabled={creandoSinEspecificar === `${a.id}|${dia.date}`}
+                  >+ bloque</button>
+                )}
               </div>
             ))}
             {grupos.sueltas.length > 0 && (

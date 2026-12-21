@@ -717,6 +717,8 @@
   color: var(--color-text-secondary); margin: 0 0 4px; border-bottom: 1px solid var(--color-border); padding-bottom: 3px;
 }
 .org__day-group-vacio { font-size: 0.72rem; margin: 0 0 6px; }
+/* 21/12 ("bloques sin especificar"): pequeño y discreto, debajo de las tarjetas del día. */
+.org__day-group-add-bloque { display: block; font-size: 0.72rem; margin: 2px 0 8px; }
 /* 15/12 ("fijar una tarea o bloque a un día"): un día solo se pasa de horas por piezas FIJADAS
    (lo que no está fijado nunca supera la capacidad, el apilado las reparte en otro día) — el
    aviso es que el día se ponga en rojo, nunca mover la pieza fijada. */
