@@ -4668,13 +4668,14 @@ function TaskTypeEditForm({ form, setForm, config, workers, zonas, taskTypeId, o
           {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
         </select>
       </div>
-      {/* 11/12 (bloque 1, "tiempos, horas por equipador..."): tiempo por asignación (siempre, en
-          pasos de 15) y duración total para completarla (vacío = cabe en una sola asignación). */}
+      {/* 11/12 (bloque 1, "tiempos, horas por equipador..."): tiempo por asignación y duración
+          total para completarla (vacío = cabe en una sola asignación). 21/12 (bug reportado —
+          "Subir blokes a la app" a 5 min contaba 15): pasos de 5, no 15. */}
       <div className="org__add-row"><label>Tiempo por asignación (min)</label>
-        <input type="number" min="15" step="15" value={form.tiempoAsignacionMin ?? 30} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
+        <input type="number" min="5" step="5" value={form.tiempoAsignacionMin ?? 30} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
       </div>
       <div className="org__add-row"><label>Duración total para completarla (min, opcional)</label>
-        <input type="number" min="0" step="15" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
+        <input type="number" min="0" step="5" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
       </div>
       {workers?.length > 0 && (
         <div className="org__add-row org__add-row--holdsets">
@@ -4770,10 +4771,10 @@ function CreateTaskTypeForm({ config, zonas, onDone, onCancel }) {
         </select>
       </div>
       <div className="org__add-row"><label>Tiempo por asignación (min)</label>
-        <input type="number" min="15" step="15" value={form.tiempoAsignacionMin} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
+        <input type="number" min="5" step="5" value={form.tiempoAsignacionMin} onChange={e => set('tiempoAsignacionMin', Number(e.target.value))} />
       </div>
       <div className="org__add-row"><label>Duración total para completarla (min, opcional)</label>
-        <input type="number" min="0" step="15" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
+        <input type="number" min="0" step="5" value={form.durationMin} onChange={e => set('durationMin', e.target.value)} placeholder="vacío = cabe en una asignación" />
       </div>
       <label className="org__add-row org__add-row--check">
         <input type="checkbox" checked={form.leadOnly} onChange={e => set('leadOnly', e.target.checked)} />

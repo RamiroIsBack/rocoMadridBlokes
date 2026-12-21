@@ -22755,9 +22755,10 @@ function progreso_equip_create_task_type($request) {
     $subzone = $request->get_param('subzone');
     $duration = $request->get_param('durationMin');
     $zona_id = $request->get_param('zonaId');
-    // 11/12 (bloque 1): tiempo por asignación, en pasos de 15 min (mínimo 15) — y periodicidad
-    // "semana de compe y la siguiente" como alternativa a cada N semanas.
-    $tiempo_asignacion = max(15, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 15) * 15);
+    // 11/12 (bloque 1): tiempo por asignación, en pasos de 5 min (mínimo 5 — antes 15, "Subir
+    // bloques a la webapp" nunca cupo en menos de 15) — y periodicidad "semana de compe y la
+    // siguiente" como alternativa a cada N semanas.
+    $tiempo_asignacion = max(5, (int) round((intval($request->get_param('tiempoAsignacionMin')) ?: 30) / 5) * 5);
     $periodicidad_modo = in_array($request->get_param('periodicidadModo'), array('semanas', 'compe', 'bloques', 'diaria', 'ciclo'), true) ? $request->get_param('periodicidadModo') : 'semanas';
     $ciclo_semanas = $request->get_param('cicloSemanas');
     $insertado = $wpdb->insert($table, array(
@@ -22803,7 +22804,8 @@ function progreso_equip_update_task_type($request) {
         $upd['zona_id'] = ($zi === '' ? null : intval($zi)); $fmt[] = '%d';
     }
     if ($request->get_param('tiempoAsignacionMin') !== null) {
-        $upd['tiempo_asignacion_min'] = max(15, (int) round(intval($request->get_param('tiempoAsignacionMin')) / 15) * 15);
+        // 21/12 (bug reportado — "Subir blokes a la app" a 5 min contaba 15): pasos de 5, no 15.
+        $upd['tiempo_asignacion_min'] = max(5, (int) round(intval($request->get_param('tiempoAsignacionMin')) / 5) * 5);
         $fmt[] = '%d';
     }
     if ($request->get_param('periodicidadModo') !== null) {
@@ -24101,6 +24103,16 @@ function progreso_equip_ensure_tables() {
     // 21/12 (bug reportado — el patrón de Sara mandaba su bloque del jueves al miércoles): arregla
     // lo que el backfill de arriba dejó mal puesto esas dos semanas.
     progreso_equip_fix_patron_bloques_dias_reales_21_12();
+
+    // 21/12 (bug reportado — "duración mínima de 15 min"): tiempoAsignacionMin ya admite pasos de
+    // 5 min (antes 15) — "Subir bloques a la webapp" se había puesto a 5 min desde Normas, pero el
+    // backend lo redondeaba a 15 (max(15, round(5/15)*15) = 15). Una sola vez, lo deja en 5 de
+    // verdad; de ahora en adelante progreso_equip_update_task_type() ya respeta pasos de 5.
+    if (!get_option('blokes_equip_subir_webapp_5min_21_12')) {
+        $wpdb->update(progreso_equip_table('task_types'),
+            array('tiempo_asignacion_min' => 5), array('id' => 'subir_webapp'), array('%d'), array('%s'));
+        update_option('blokes_equip_subir_webapp_5min_21_12', 1, false);
+    }
 }
 
 // Migración de una sola vez (13/12, Ramiro): "Poner travesías" desaparece como tarea — las
