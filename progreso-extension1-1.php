@@ -19633,7 +19633,7 @@ function superadmin_clases_retencion($request) {
 
 // ── Instalación de tablas ─────────────────────────────────────
 add_action('plugins_loaded', function() {
-    if (get_option('blokes_leagues_db_version') !== '1.2') {
+    if (get_option('blokes_leagues_db_version') !== '1.3') {
         blokes_leagues_create_tables();
         blokes_leagues_seed();
         // v1.1 (Ramiro 12/11 11:55, NOTAS_PARA_CODE_ligas_incentivo.md): nuevos tipos de evento
@@ -19647,6 +19647,16 @@ add_action('plugins_loaded', function() {
         $wpdb->query("ALTER TABLE {$wpdb->prefix}blokes_league_events
             MODIFY event_type ENUM('promoted','demoted','top_scored','bonus_nuevo','bonus_racha','reorganizacion') NOT NULL");
         $tabla_l = $wpdb->prefix . 'blokes_leagues';
+        // v1.3 (21/12, bug en vivo reportado tras desplegar v1.2): el CREATE TABLE IF NOT EXISTS
+        // de blokes_leagues_create_tables() no sirve para dbDelta en una tabla que YA existe —
+        // dbDelta no es fiable añadiendo columnas sobre eso (igual que ya pasaba con los ENUM,
+        // ver el comentario de v1.1 arriba), así que size_pct se quedó sin crear en vivo y
+        // blokes_league_sizes_objetivo() no podía ni leerla. Se fuerza aquí con un ALTER TABLE
+        // explícito, comprobando antes con SHOW COLUMNS que no exista ya (idempotente).
+        $existe_size_pct = $wpdb->get_results("SHOW COLUMNS FROM $tabla_l LIKE 'size_pct'");
+        if (!$existe_size_pct) {
+            $wpdb->query("ALTER TABLE $tabla_l ADD COLUMN size_pct FLOAT NOT NULL DEFAULT 0.1667");
+        }
         $porcentajes_piramide = array(
             'pedri' => 0.30, 'albarracin' => 0.25, 'fonte' => 0.18,
             'yosemite' => 0.12, 'hueco' => 0.09, 'rocklands' => 0.06,
@@ -19654,7 +19664,7 @@ add_action('plugins_loaded', function() {
         foreach ($porcentajes_piramide as $slug => $pct) {
             $wpdb->update($tabla_l, array('size_pct' => $pct), array('slug' => $slug));
         }
-        update_option('blokes_leagues_db_version', '1.2');
+        update_option('blokes_leagues_db_version', '1.3');
     }
 });
 
@@ -20058,6 +20068,15 @@ function blokes_league_sizes_objetivo() {
     $leagues = $wpdb->get_results("SELECT id, size_pct FROM $l");
     if ($total <= 0 || !$leagues) return array();
 
+    // 21/12 (bug en vivo, cowork): si size_pct no existiera o estuviera a 0/corrupta en todas,
+    // los "tamaños objetivo" saldrían todos en 0 — blokes_check_tier_overflow() vería CUALQUIER
+    // liga con 1+ persona como "desbordada" y subiría en cascada a todo el mundo hacia Rocklands.
+    // Mejor devolver vacío (blokes_check_tier_overflow no hace nada, igual que con una liga que
+    // no existe) que un reparto que se sabe roto.
+    $suma_pct = 0.0;
+    foreach ($leagues as $lg) $suma_pct += (float) $lg->size_pct;
+    if ($suma_pct < 0.99 || $suma_pct > 1.01) return array();
+
     $tamanos = array(); $fracs = array(); $asignado = 0;
     foreach ($leagues as $lg) {
         $exacto = $total * (float) $lg->size_pct;
@@ -20148,6 +20167,14 @@ function blokes_leagues_reorganizar($aplicar = false) {
     if ($total === 0) return array('total' => 0, 'afectados' => 0, 'ligas' => array());
 
     $tamanos = blokes_league_sizes_objetivo();
+    // 21/12 (bug en vivo): si los tamaños vienen vacíos (size_pct rota o sin configurar —
+    // mismo caso que blokes_check_tier_overflow() ignora), no se mueve a nadie ni se finge un
+    // reparto — mejor avisar claro con tamanosOk=false que una simulación en apariencia normal
+    // pero con todo el mundo en su liga actual.
+    if (!$tamanos) {
+        return array('total' => $total, 'afectados' => 0, 'tamanosOk' => false, 'ligas' => array());
+    }
+
     $leagues_desc = $wpdb->get_results("SELECT id, name, slug, tier FROM $l ORDER BY tier DESC"); // Rocklands primero
 
     $asignaciones = array(); // user_id => nueva league_id
@@ -20170,17 +20197,23 @@ function blokes_leagues_reorganizar($aplicar = false) {
     }
     ksort($resultado); // de Pedri (1) a Rocklands (6), para que se lea en orden de la pirámide
 
+    // 21/12 (bug reportado: "afectados" salía null en la simulación): se cuenta siempre, se
+    // aplique o no — en la simulación es cuántos SE MOVERÍAN si se aplica, no "no calculado".
+    $afectados = 0;
+    foreach ($miembros as $m) {
+        $nueva_liga = $asignaciones[(int) $m->user_id] ?? (int) $m->league_id;
+        if ($nueva_liga !== (int) $m->league_id) $afectados++;
+    }
+
     if (!$aplicar) {
-        return array('total' => $total, 'afectados' => null, 'ligas' => array_values($resultado));
+        return array('total' => $total, 'afectados' => $afectados, 'tamanosOk' => true, 'ligas' => array_values($resultado));
     }
 
     $now = current_time('mysql');
-    $afectados = 0;
     foreach ($miembros as $m) {
         $nueva_liga = $asignaciones[(int) $m->user_id] ?? (int) $m->league_id;
         if ($nueva_liga !== (int) $m->league_id) {
             $wpdb->update($ul, array('league_id' => $nueva_liga, 'last_updated' => $now), array('user_id' => (int) $m->user_id));
-            $afectados++;
         }
         $wpdb->insert($ev, array(
             'user_id'              => (int) $m->user_id,
@@ -20195,7 +20228,7 @@ function blokes_leagues_reorganizar($aplicar = false) {
     }
     foreach ($leagues_desc as $lg) blokes_recalculate_league_ranks((int) $lg->id);
 
-    return array('total' => $total, 'afectados' => $afectados, 'ligas' => array_values($resultado));
+    return array('total' => $total, 'afectados' => $afectados, 'tamanosOk' => true, 'ligas' => array_values($resultado));
 }
 
 // ── REST endpoints de ligas ───────────────────────────────────
