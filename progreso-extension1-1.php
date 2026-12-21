@@ -35721,3 +35721,148 @@ function cherifs_birthdays($from, $to) {
     }
     return $out;
 }
+
+// ── 21/12 (Ramiro, "VitePOS: ventas en efectivo sin factura automática", FASE 1) ──────────────
+// Los pedidos de VitePOS (TPV de recepción, meta _is_vitepos) pagados 100% en efectivo (meta
+// _vtp_payment_list, cada pago de tipo "C") no pasan nunca por "Completado": se guardan
+// DIRECTAMENTE en un estado nuevo, "Efectivo · factura mensual" (wc-efectivo-mensual). Cuenta
+// como pagado (ventas, Analytics, caja) y reduce stock igual que Completado, pero nunca dispara
+// la factura automática ni el registro en Veri*Factu/AEAT — eso va agrupado en una factura
+// mensual, en una fase posterior. Con tarjeta, pago mixto o pedidos de la web (no VitePOS) no se
+// toca nada: siguen llegando a Completado y Factupress factura como siempre. Lo pasado no se toca
+// (esto solo actúa en transiciones de estado que pasen de verdad por aquí, nunca sobre pedidos ya
+// cerrados). Detrás de un interruptor (blokes_vitepos_efectivo_mensual_activo, apagado por
+// defecto) hasta que Ramiro compruebe en vivo con un pedido de 0,01 € en efectivo y otro con
+// tarjeta — ver los 3 endpoints /blokes/v1/vitepos-efectivo/* al final de este bloque.
+function blokes_vitepos_efectivo_mensual_activo() {
+    return (bool) get_option('blokes_vitepos_efectivo_mensual_activo');
+}
+
+// Pedido de VitePOS pagado 100% en efectivo: _is_vitepos a true y TODOS los pagos de
+// _vtp_payment_list de tipo "C" (Cash) y cobrados (is_paid=Y), sumando al menos el total del
+// pedido. Cualquier otro tipo (p. ej. "S" de Swipe Machine/tarjeta), un pago sin cobrar o una
+// suma que no llega al total (pago parcial/mixto) lo deja fuera — no se toca.
+function blokes_vitepos_pedido_100_efectivo($order) {
+    if (!$order || !$order->get_meta('_is_vitepos')) return false;
+    $lista = $order->get_meta('_vtp_payment_list');
+    if (is_string($lista)) $lista = json_decode($lista, true);
+    if (!is_array($lista) || !$lista) return false;
+    $suma = 0;
+    foreach ($lista as $pago) {
+        if (!is_array($pago)) return false;
+        if (($pago['type'] ?? null) !== 'C') return false;
+        if (($pago['is_paid'] ?? 'Y') !== 'Y') return false;
+        $suma += (float) ($pago['amount'] ?? 0);
+    }
+    return $suma >= ((float) $order->get_total() - 0.01);
+}
+
+add_action('init', function() {
+    register_post_status('wc-efectivo-mensual', array(
+        'label'                     => 'Efectivo · factura mensual',
+        'public'                    => false,
+        'exclude_from_search'       => false,
+        'show_in_admin_all_list'    => true,
+        'show_in_admin_status_list' => true,
+        'label_count'               => _n_noop('Efectivo · factura mensual <span class="count">(%s)</span>', 'Efectivo · factura mensual <span class="count">(%s)</span>'),
+    ));
+});
+
+// Lo enseña en el desplegable/filtro de la lista de pedidos de WooCommerce (justo después de
+// Completado, para que se lea en orden lógico).
+add_filter('wc_order_statuses', function($statuses) {
+    $nuevo = array();
+    foreach ($statuses as $key => $label) {
+        $nuevo[$key] = $label;
+        if ($key === 'wc-completed') $nuevo['wc-efectivo-mensual'] = 'Efectivo · factura mensual';
+    }
+    if (!isset($nuevo['wc-efectivo-mensual'])) $nuevo['wc-efectivo-mensual'] = 'Efectivo · factura mensual';
+    return $nuevo;
+});
+
+// Cuenta como pagado: sale en ventas, Analytics y caja, igual que Completado/Procesando.
+add_filter('woocommerce_order_is_paid_statuses', function($statuses) {
+    $statuses[] = 'efectivo-mensual';
+    return $statuses;
+});
+
+// Enganche principal: el camino estándar de WooCommerce para marcar un pedido pagado
+// ($order->payment_complete(), lo que usa cualquier pasarela o TPV compatible, VitePOS incluido)
+// decide aquí a qué estado pasa ANTES de guardarlo — así el pedido nunca llega a estar
+// "Completado" ni dispara el email de pedido completado (que es lo que hace que PDF Invoices &
+// Packing Slips le ponga número de factura y Factupress Veri*Factu lo mande a la AEAT). Tarjeta,
+// mixto o no-VitePOS no entra aquí (blokes_vitepos_pedido_100_efectivo devuelve false), sigue
+// como siempre.
+add_filter('woocommerce_payment_complete_order_status', function($status, $order_id, $order) {
+    if (!blokes_vitepos_efectivo_mensual_activo()) return $status;
+    if (!blokes_vitepos_pedido_100_efectivo($order)) return $status;
+    return 'efectivo-mensual';
+}, 10, 3);
+
+// Red de seguridad, por si algo pusiera el estado a mano (update_status/set_status) sin pasar
+// por payment_complete(): si un pedido de VitePOS 100% en efectivo llega a Completado o
+// Procesando, se desvía aquí mismo a "Efectivo · factura mensual" antes de que nada más
+// reaccione al cambio (prioridad 1, antes que los correos de WooCommerce, que van en la 10 por
+// defecto).
+foreach (array('processing', 'completed') as $estado_normal) {
+    add_action('woocommerce_order_status_' . $estado_normal, function($order_id, $order = null) {
+        if (!blokes_vitepos_efectivo_mensual_activo()) return;
+        if (!$order) $order = wc_get_order($order_id);
+        if (!blokes_vitepos_pedido_100_efectivo($order)) return;
+        if ($order->get_status() === 'efectivo-mensual') return;
+        $order->set_status('efectivo-mensual', 'VitePOS en efectivo: factura mensual, no automática.');
+        $order->save();
+    }, 1, 2);
+}
+
+// Reduce stock igual que un pedido Completado — payment_complete() desvía el estado ANTES de
+// guardar, así que los enganches propios de WooCommerce que reducen stock al llegar a
+// Completado/Procesando nunca se disparan para este estado nuevo. wc_maybe_reduce_stock_levels()
+// ya comprueba ella sola si ese pedido ya redujo stock (_order_stock_reduced), así que no hay
+// riesgo de duplicarlo.
+add_action('woocommerce_order_status_changed', function($order_id, $old_status, $new_status, $order) {
+    if ($new_status !== 'efectivo-mensual') return;
+    wc_maybe_reduce_stock_levels($order_id);
+}, 10, 4);
+
+// Exclusión explícita de la factura/Veri*Factu (lo pedido por Ramiro: "si alguno salta también
+// con pagados, excluye este estado de forma explícita") — defensa extra, además de no pasar
+// nunca por Completado: si algo intentara generar la factura de un pedido que sigue en este
+// estado (una acción manual o masiva en el admin, por ejemplo), PDF Invoices & Packing Slips no
+// le asigna número (wpo_wcpdf_document_is_allowed, de esa misma extensión) — sin número no hay
+// factura que Veri*Factu pueda mandar a la AEAT.
+add_filter('wpo_wcpdf_document_is_allowed', function($permitido, $document) {
+    if (!$permitido || !is_object($document) || $document->exists()) return $permitido;
+    $order = $document->order ?? null;
+    if ($order && method_exists($order, 'get_status') && $order->get_status() === 'efectivo-mensual') return false;
+    return $permitido;
+}, 20, 2);
+
+// Interruptor de activación — Ramiro lo enciende tras la prueba (0,01 € en efectivo + 0,01 € con
+// tarjeta, comprobar los dos y anularlos después). Hasta entonces nada de lo de arriba actúa de
+// verdad: los filtros devuelven el estado de siempre sin tocar nada.
+add_action('rest_api_init', function() {
+    register_rest_route('blokes/v1', '/vitepos-efectivo/estado', array(
+        'methods'             => 'GET',
+        'callback'            => function() { return rest_ensure_response(array('activo' => blokes_vitepos_efectivo_mensual_activo())); },
+        'permission_callback' => function() { return blokes_get_app_role() === 'socio'; },
+    ));
+    register_rest_route('blokes/v1', '/vitepos-efectivo/activar', array(
+        'methods'             => 'POST',
+        'callback'            => function($request) {
+            if (!$request->get_param('confirm')) return new WP_Error('confirm_required', 'Falta confirm=true.', array('status' => 400));
+            update_option('blokes_vitepos_efectivo_mensual_activo', 1, false);
+            return rest_ensure_response(array('activo' => true));
+        },
+        'permission_callback' => function() { return blokes_get_app_role() === 'socio'; },
+        'args'                => array('confirm' => array('type' => 'boolean', 'default' => false)),
+    ));
+    register_rest_route('blokes/v1', '/vitepos-efectivo/desactivar', array(
+        'methods'             => 'POST',
+        'callback'            => function() {
+            update_option('blokes_vitepos_efectivo_mensual_activo', 0, false);
+            return rest_ensure_response(array('activo' => false));
+        },
+        'permission_callback' => function() { return blokes_get_app_role() === 'socio'; },
+    ));
+});
