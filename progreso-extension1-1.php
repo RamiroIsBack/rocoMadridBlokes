@@ -22624,7 +22624,11 @@ function progreso_equip_update_grades_campos($request) {
     $claves_validas = array('INTRO', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO', 'BLANCO');
     $table = progreso_equip_table('equip_grades_campos');
     foreach ($in as $g) {
-        $color_key = sanitize_key(strtoupper((string) ($g['colorKey'] ?? '')));
+        // 21/12 (bug reportado: "Escala de dificultad no guarda nada"): sanitize_key() pasa a
+        // minúsculas — sanitize_key(strtoupper($x)) deshacía el strtoupper y "VERDE" nunca
+        // coincidía con $claves_validas (todas en mayúsculas), así que TODAS las filas se
+        // saltaban sin avisar. El orden correcto es strtoupper(sanitize_key($x)).
+        $color_key = strtoupper(sanitize_key((string) ($g['colorKey'] ?? '')));
         if (!in_array($color_key, $claves_validas, true)) continue;
         $aviso = trim((string) ($g['aviso'] ?? ''));
         $nota = trim((string) ($g['nota'] ?? ''));
@@ -22632,14 +22636,19 @@ function progreso_equip_update_grades_campos($request) {
         $objetivo_mes = ($objetivo_mes === null || $objetivo_mes === '') ? null : max(0, intval($objetivo_mes));
         $duracion_min = $g['duracionMin'] ?? null;
         $duracion_min = ($duracion_min === null || $duracion_min === '') ? null : max(0, intval($duracion_min));
-        $wpdb->update($table, array(
-            'rango' => sanitize_text_field((string) ($g['rango'] ?? '')),
+        // 21/12 (aviso de Ramiro): un "rango" vacío nunca borra el que ya había — si el campo no
+        // llega o llega en blanco, se queda como estaba en vez de dejar la fila sin rango.
+        $rango_nuevo = trim((string) ($g['rango'] ?? ''));
+        $upd = array(
             'aviso' => $aviso !== '' ? sanitize_text_field($aviso) : null,
             'nota' => $nota !== '' ? sanitize_text_field($nota) : null,
             'planificado' => empty($g['planificado']) ? 0 : 1,
             'objetivo_mes' => $objetivo_mes,
             'duracion_min' => $duracion_min,
-        ), array('color_key' => $color_key), array('%s', '%s', '%s', '%d', '%d', '%d'), array('%s'));
+        );
+        $fmt = array('%s', '%s', '%d', '%d', '%d');
+        if ($rango_nuevo !== '') { $upd['rango'] = sanitize_text_field($rango_nuevo); $fmt[] = '%s'; }
+        $wpdb->update($table, $upd, array('color_key' => $color_key), $fmt, array('%s'));
     }
     return rest_ensure_response(array('success' => true, 'grades' => progreso_equip_grades()));
 }
@@ -28365,6 +28374,36 @@ function progreso_equip_update_block($request) {
         $fmt[] = '%s';
     }
     if ($request->get_param('pinned') !== null) { $upd['pinned'] = $request->get_param('pinned') ? 1 : 0; $fmt[] = '%d'; }
+    // 21/12 (Ramiro — "bloques ya fijados tienen que poder editarse desde la tarjeta"): tipo/
+    // color/subzona de un bloque YA PLANIFICADO (no confundir con realTipo/realGrade/realSubzone
+    // de abajo, que son la corrección en el momento de PUBLICAR) — solo socios o el jefe de
+    // equipación, misma validación que progreso_equip_create_block().
+    if ($request->get_param('tipo') !== null || $request->get_param('grade') !== null || $request->get_param('subzone') !== null) {
+        if (!progreso_equip_es_jefe_o_socio()) {
+            return new WP_Error('forbidden', 'Solo un socio o el responsable de equipación puede editar un bloque ya planificado.', array('status' => 403));
+        }
+        $tipo_in = sanitize_text_field((string) $request->get_param('tipo'));
+        if (!in_array($tipo_in, array('bloke', 'intro', 'trave'), true)) $tipo_in = 'bloke';
+        $grade_in = sanitize_text_field((string) $request->get_param('grade'));
+        if ($tipo_in === 'intro') { $grade_in = 'VERDE'; $is_traverse = 0; }
+        elseif ($tipo_in === 'trave') { $grade_in = 'BLANCO'; $is_traverse = 1; }
+        else {
+            $is_traverse = 0;
+            $colores_validos = array('SIN_DEFINIR', 'VERDE', 'AZUL', 'AMARILLO', 'ROJO', 'NEGRO');
+            if (!in_array($grade_in, $colores_validos, true)) {
+                return new WP_Error('invalid_data', 'Color de bloque no válido.', array('status' => 400));
+            }
+        }
+        $upd['tipo'] = $tipo_in; $fmt[] = '%s';
+        $upd['grade_color'] = $grade_in; $fmt[] = '%s';
+        $upd['is_traverse'] = $is_traverse; $fmt[] = '%d';
+        if ($request->get_param('subzone') !== null) { $upd['subzone'] = intval($request->get_param('subzone')); $fmt[] = '%d'; }
+        if ($request->get_param('holdSetIds') !== null) {
+            $hold_set_ids = $request->get_param('holdSetIds');
+            $hold_set_ids = is_array($hold_set_ids) ? array_map('intval', $hold_set_ids) : array();
+            $upd['hold_set_ids'] = implode(',', $hold_set_ids); $fmt[] = '%s';
+        }
+    }
     // 13/12 ("bloques de equipación ↔ blokes de la app", punto 6): id del bloke creado/editado en
     // la webapp — reutilizando este mismo campo se garantiza que reabrir el diálogo nunca crea un
     // segundo bloke (ver progreso_equip_quizas_completar_subir_webapp más abajo, punto 7).

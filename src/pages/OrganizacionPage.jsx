@@ -636,12 +636,15 @@ const TIPO_BLOQUE_LABEL = { bloke: 'Bloque', intro: 'Intro', trave: 'Travesía' 
 
 function BlockPileTile({
   block, holdsets, durationMin, onChanged, onMoveUp, onMoveDown, dragging, onPointerDown, onMarcarPuesto, onPublicarEnApp,
-  diasSemana, onPinDay, onUnpin, pinning,
+  diasSemana, onPinDay, onUnpin, pinning, config, canManage, subzonasElegibles,
 }) {
   const [busy, setBusy] = useState(false)
   // 15/12 ("fijar a un día"): mismo patrón que TaskTile — "📌" fija el bloque al día elegido (de
   // los que trabaja esta persona esta semana); "Desfijar" lo devuelve al apilado automático.
   const [moviendoDia, setMoviendoDia] = useState(false)
+  // 21/12 ("bloques ya fijados tienen que poder editarse"): tipo/color/subzona/presas, también
+  // de los "sin especificar" del patrón — solo socios/Álvaro (canManage), ver BlockEditForm.
+  const [editando, setEditando] = useState(false)
   // 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", puntos 2/3): "📝 Nota" propia
   // de este bloque — cambiosSinVer (automáticos + notas libres) ya vienen del backend sin ver;
   // amarillo aquí es solo un aviso rápido al pasar la vista, el "Visto ✓" de verdad vive en la
@@ -739,6 +742,11 @@ function BlockPileTile({
             <button type="button" className="org__link-btn" onClick={() => { setEscribiendoNota(false); setNotaTexto('') }} disabled={busy}>Cancelar</button>
           </span>
         </div>
+      ) : editando ? (
+        <BlockEditForm
+          block={block} config={config} holdsets={holdsets} subzonasElegibles={subzonasElegibles || []}
+          onDone={() => { setEditando(false); onChanged() }} onCancel={() => setEditando(false)}
+        />
       ) : moviendoDia ? (
         <select
           autoFocus
@@ -753,11 +761,16 @@ function BlockPileTile({
         <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
           <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
           <button type="button" className="org__tile-icon-btn" onClick={onMoveDown} disabled={busy} title="Bajar">↓</button>
-          {!block.pinned && (diasSemana || []).length > 0 && (
-            <button type="button" className="org__tile-icon-btn" onClick={() => setMoviendoDia(true)} disabled={busy || pinning} title="Fijar a un día">📌</button>
+          {/* 21/12: "📌" fija o CAMBIA el día (sigue fijado al nuevo) — ya no se oculta cuando
+              block.pinned es true, que antes solo dejaba desfijar sin poder cambiar de día. */}
+          {(diasSemana || []).length > 0 && (
+            <button type="button" className="org__tile-icon-btn" onClick={() => setMoviendoDia(true)} disabled={busy || pinning} title={block.pinned ? 'Cambiar de día (sigue fijado)' : 'Fijar a un día'}>📌</button>
           )}
           {block.pinned && (
-            <button type="button" className="org__tile-icon-btn org__tile-icon-btn--pinned" onClick={() => onUnpin?.()} disabled={busy || pinning} title="Desfijar (volver al apilado automático)">📌</button>
+            <button type="button" className="org__tile-icon-btn org__tile-icon-btn--pinned" onClick={() => onUnpin?.()} disabled={busy || pinning} title="Desfijar (volver al apilado automático)">🔓</button>
+          )}
+          {canManage && (
+            <button type="button" className="org__tile-icon-btn" onClick={() => setEditando(true)} disabled={busy} title="Editar tipo/color/subzona">✎</button>
           )}
           <button type="button" className="org__tile-icon-btn" onClick={() => setEscribiendoNota(true)} disabled={busy} title="Nota">📝</button>
           <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
@@ -1117,6 +1130,77 @@ function AddBlockForm({ config, holdsets, subzones, assignmentId, onDone, onCrea
       <div className="org__add-actions">
         <button className="org__btn org__btn--ghost" onClick={onCancel} disabled={saving}>Cancelar</button>
         <button className="org__btn" onClick={submit} disabled={saving}>{saving ? 'Guardando...' : planificado ? 'Planificar' : 'Guardar bloque'}</button>
+      </div>
+    </div>
+  )
+}
+
+// 21/12 (Ramiro — "bloques ya fijados tienen que poder editarse desde la tarjeta"): tipo/color/
+// subzona de un bloque YA CREADO (incluido uno "sin especificar" del patrón) — solo socios o
+// Álvaro (progreso_equip_es_jefe_o_socio en el backend). No toca el día (eso lo hace "📌" en la
+// propia tarjeta) ni las presas de forma obligatoria.
+function BlockEditForm({ block, config, holdsets, subzonasElegibles, onDone, onCancel }) {
+  const [subzone, setSubzone] = useState(block.subzone || subzonasElegibles[0])
+  const [tipo, setTipo] = useState(block.tipo || 'bloke')
+  const [grade, setGrade] = useState(block.grade && block.grade !== 'SIN_DEFINIR' ? block.grade : 'VERDE')
+  const [holdSetIds, setHoldSetIds] = useState(block.holdSetIds || [])
+  const [error, setError] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const toggleHoldSet = id => setHoldSetIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+
+  const submit = async () => {
+    setSaving(true); setError(null)
+    try {
+      await api('PUT', `/equipacion/blocks/${block.id}`, { tipo, grade, subzone, holdSetIds })
+      onDone()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="org__add-form" onPointerDown={e => e.stopPropagation()}>
+      <div className="org__add-row">
+        <label>Subzona</label>
+        <select value={subzone} onChange={e => setSubzone(Number(e.target.value))}>
+          <option value={0}>sin especificar</option>
+          {subzonasElegibles.map(s => <option key={s} value={s}>#{s}</option>)}
+        </select>
+      </div>
+      <div className="org__add-row">
+        <label>Tipo</label>
+        <select value={tipo} onChange={e => setTipo(e.target.value)}>
+          <option value="bloke">Bloque</option>
+          <option value="intro">Intro</option>
+          <option value="trave">Travesía</option>
+        </select>
+      </div>
+      {tipo === 'bloke' && (
+        <div className="org__add-row">
+          <label>Color</label>
+          <select value={grade} onChange={e => setGrade(e.target.value)}>
+            {config.grades.filter(g => g.planificado).map(g => <option key={g.color} value={g.color}>{g.color} ({g.range})</option>)}
+          </select>
+        </div>
+      )}
+      <div className="org__add-row org__add-row--holdsets">
+        <label>Juego(s) de presas</label>
+        <div className="org__holdset-chips">
+          {holdsets.map(h => (
+            <button
+              key={h.id} type="button"
+              className={`org__holdset-chip${holdSetIds.includes(h.id) ? ' org__holdset-chip--on' : ''}`}
+              onClick={() => toggleHoldSet(h.id)}
+            >{h.name}</button>
+          ))}
+        </div>
+      </div>
+      {error && <p className="org__error">{error}</p>}
+      <div className="org__add-actions">
+        <button className="org__btn org__btn--ghost" onClick={onCancel} disabled={saving}>Cancelar</button>
+        <button className="org__btn" onClick={submit} disabled={saving}>{saving ? 'Guardando...' : 'Guardar cambios'}</button>
       </div>
     </div>
   )
@@ -1873,6 +1957,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     onPinDay={date => pinBlock(t.id, date)}
                     onUnpin={() => unpinBlock(t.id)}
                     pinning={pinningId === t.id}
+                    config={config} canManage={canManage}
+                    subzonasElegibles={a.subzones?.length ? a.subzones : config.subzones}
                   />
                 )
               } else {
@@ -2590,6 +2676,24 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
     } catch (e) { showToast(e.message || 'No se ha podido guardar el tiempo por bloque.') } finally { setSavingBlockTime(false) }
   }
 
+  // 21/12 (bug reportado: "guardar los días de trabajo en Gestionar personas no funciona"): no
+  // existía ningún botón para editar el workDays CANÓNICO de una persona ya creada — el único
+  // sitio que tocaba `days`/toggleDay era el formulario de "+ Añadir persona" (alta nueva). El
+  // backend (progreso_equip_update_worker) ya aceptaba workDays sin problema.
+  const [editingDays, setEditingDays] = useState(null) // workerId
+  const [daysDraft, setDaysDraft] = useState([])
+  const [savingDays, setSavingDays] = useState(false)
+  const startEditDays = w => { setEditingDays(w.id); setDaysDraft(w.workDays || []) }
+  const toggleDraftDay = d => setDaysDraft(cur => cur.includes(d) ? cur.filter(x => x !== d) : [...cur, d])
+  const saveDays = async workerId => {
+    setSavingDays(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { workDays: daysDraft })
+      setEditingDays(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se han podido guardar los días.') } finally { setSavingDays(false) }
+  }
+
   // 21/12 (patrón semanal de bloques, punto 1): cuántos bloques "sin especificar" se crean
   // solos cada día de la semana para esta persona — solo un socio lo edita.
   const [editingPattern, setEditingPattern] = useState(null) // workerId
@@ -2673,6 +2777,22 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
           <li key={w.id} className="org__worker-row">
             <span className="org__worker-name">{w.name}{w.isLead ? ' · responsable' : ''}{w.eventual ? ' · eventual' : ''}</span>
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
+            {canManage && (
+              <button className="org__link-btn" onClick={() => startEditDays(w)}>Editar días</button>
+            )}
+            {editingDays === w.id && (
+              <div className="org__add-form">
+                <div className="org__holdset-chips">
+                  {ALL_DAYS.map(d => (
+                    <button key={d} type="button" className={`org__holdset-chip${daysDraft.includes(d) ? ' org__holdset-chip--on' : ''}`} onClick={() => toggleDraftDay(d)}>{DAY_LABEL[d]}</button>
+                  ))}
+                </div>
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => setEditingDays(null)} disabled={savingDays}>Cancelar</button>
+                  <button className="org__btn" onClick={() => saveDays(w.id)} disabled={savingDays}>{savingDays ? 'Guardando...' : 'Guardar días'}</button>
+                </div>
+              </div>
+            )}
             <span className="org__worker-meta">{formatWorkHours(w.workHours)}</span>
             <span className="org__worker-meta">{w.timePerBlockMin ? `~${formatMinutosRestantes(w.timePerBlockMin)}/bloque` : 'sin tiempo/bloque'}</span>
             <span className="org__worker-meta">{formatBlockPattern(w.blockPattern)}</span>
@@ -3720,6 +3840,8 @@ function MisTareasMovil({
             onPinDay={date => onPinBlock(t.id, date)}
             onUnpin={() => onUnpinBlock(t.id)}
             pinning={pinningId === t.id}
+            config={config} canManage={canManage}
+            subzonasElegibles={a.subzones?.length ? a.subzones : config.subzones}
           />
         )
       }
