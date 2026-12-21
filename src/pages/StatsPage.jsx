@@ -199,7 +199,7 @@ function ZonaCard({ zona, semanaActual, onAbrir }) {
 }
 
 function EstadoZonasSection() {
-  const [abierto, setAbierto] = useState(true)
+  const [abierto, setAbierto] = useState(false)
   const [data, setData] = useState(null)
   const [cargando, setCargando] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -709,8 +709,6 @@ export default function StatsPage() {
       </div>
 
       <div className="stats-page__content">
-        <EstadoZonasSection />
-
         {/* Summary Cards */}
         <div className="stats-page__summary">
           <div className="stats-summary__card">
@@ -917,6 +915,8 @@ export default function StatsPage() {
             </div>
           )}
         </div>
+
+        <EstadoZonasSection />
 
         <EquipacionPorSemanasSection />
 

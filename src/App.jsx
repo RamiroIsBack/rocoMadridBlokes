@@ -488,6 +488,12 @@ export default function App() {
                   </NavLink>
                 </li>
               )}
+              {/* 21/12 (Ramiro): Tareas y setter entre Cherifs y Los blokes */}
+              {['profesor', 'gestion', 'socio'].includes(sd.userRole) && (
+                <li className="app-nav__item" data-seccion="gestion">
+                  <NavLink to="/tareas" className="app-nav__link">Tareas y setter</NavLink>
+                </li>
+              )}
               <li className="app-nav__item" data-seccion="general">
                 <NavLink to="/" className="app-nav__link" end>Los blokes</NavLink>
               </li>
@@ -501,14 +507,9 @@ export default function App() {
                 <NavLink to="/compe" className="app-nav__link">Compe</NavLink>
               </li>
               {['profesor', 'gestion', 'socio'].includes(sd.userRole) && (
-                <>
-                  <li className="app-nav__item" data-seccion="gestion">
-                    <NavLink to="/entrenamientos" className="app-nav__link">Entrenamientos</NavLink>
-                  </li>
-                  <li className="app-nav__item" data-seccion="gestion">
-                    <NavLink to="/tareas" className="app-nav__link">Tareas y setter</NavLink>
-                  </li>
-                </>
+                <li className="app-nav__item" data-seccion="gestion">
+                  <NavLink to="/entrenamientos" className="app-nav__link">Entrenamientos</NavLink>
+                </li>
               )}
               {canEvents && (
                 <li className="app-nav__item" data-seccion="gestion">
