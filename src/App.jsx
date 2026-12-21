@@ -53,19 +53,25 @@ const SUBSALA_POSITIONS = {
   '2': { top: '5%',   left: '18%',  transform: 'translateX(-50%)' },
   '3': { top: '49%',  left: '21.5%', transform: 'translateX(-50%)' },
   '4': { top: '49%',  left: '50.5%',  transform: 'translateX(-50%)' },
-  // P5 (21/12, 2º ajuste — salía pegada a P4, no a su barra): la barra vertical empieza en
-  // ~55% del ancho — ancla el borde DERECHO del grupo a 53% (translateX(-100%), no centrado,
-  // para que quede pegada por la izquierda) y la altura a la mitad superior de la barra (bbox
-  // real 60%-96% de alto → mitad superior ~69%), claramente más lejos de P4 (fila al 49%) que
-  // de la propia barra.
-  '5': { top: '68%', left: '53%', transform: 'translateX(-100%)' },
+  // P5 (21/12, 3er ajuste — medido en píxeles de verdad sobre el PNG, no a ojo: el "mástil"
+  // azul de la L va de 63% a 66,4% de ancho y de 59,3% a ~90% de alto; el "pie" ancho llega
+  // hasta 54,7%. La barra de puntos que separa de la Cueva está en 67,8%, bastante más a la
+  // derecha de lo que se pensaba (no pegada al panel). Centrado en el mástil (64,5%) y bajado
+  // a 64% de alto: así queda clara la separación de P4 (que termina en 51%) y no hace falta
+  // "pegarse" a ninguna barra que en realidad no está ahí al lado.
+  '5': { top: '64%', left: '64.5%', transform: 'translateX(-50%)' },
   // P6: antes "bottom: 5%" la dejaba pisando el panel (que ya ocupa hasta el 97% de alto) —
   // ahora sube justo encima de su borde superior (81%).
   '6': { top: '74%',  left: '40.6%', transform: 'translateX(-50%)' },
   '7': { bottom: '5%', left: '18%', transform: 'translateX(-50%)' },
-  // P8 (21/12, 2º ajuste — la "i" de intro caía en la línea entre los dos paneles dorados):
-  // sube y mueve un poco a la izquierda para quedar entera dentro del panel de arriba.
-  '8': { top: '41.5%', right: '21%', transform: 'translateX(50%)' },
+  // P8 (21/12, 3er ajuste — la "i" seguía cayendo en la costura): el panel de arriba de la
+  // Cueva mide solo 27,1%-48,5% de alto (21 puntos), y una burbuja de 20px ya son 8-10% de
+  // ese alto en la caja real (200-240px) — la fila con más de 3 colores además envuelve a una
+  // 2ª línea (.map-bubble-group tiene max-width: 78px) y esa 2ª línea sí caía en la costura.
+  // Arreglo real: más ancho para el grupo de la Cueva (el panel es ancho de sobra, 78,6%-99,9%)
+  // para que quepan en una sola fila — ver .map-bubble-group--8 en App.css — y centrado más
+  // arriba (32% de alto, 89% de ancho) para dejar margen hacia abajo antes de la costura.
+  '8': { top: '32%', left: '89%', transform: 'translateX(-50%)' },
 }
 
 const KNOWN_ROUTES = ['/progreso', '/tareas', '/setter', '/stats', '/entrenamientos', '/fichaje', '/time-off', '/superadmin', '/supervision', '/mis-blokes', '/ligas', '/playground', '/eventos', '/calendario', '/compe', '/instalar', '/cherifs', '/diario']
@@ -309,7 +315,7 @@ export default function App() {
             return (
               <div
                 key={subsala}
-                className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
+                className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${subsala === '8' ? ' map-bubble-group--8' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
                 style={{ position: 'absolute', ...pos }}
               >
                 {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
