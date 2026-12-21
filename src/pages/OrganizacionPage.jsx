@@ -2462,7 +2462,15 @@ const PROPUESTA_KIND_LABEL = {
   tipo_tarea_editar: 'Editar tipo de tarea', tipo_tarea_nuevo: 'Tipo de tarea nuevo',
   horas_equipador: 'Horas de un equipador', horas_semana: 'Horas de esta semana',
   tiempo_bloque: 'Tiempo por bloque de un equipador',
+  patron_bloques: 'Patrón de bloques por día',
   norma_editar: 'Editar norma', norma_nueva: 'Norma nueva',
+}
+// 21/12 (patrón semanal de bloques, punto 1): resumen corto del patrón para la lista de
+// Gestionar personas — "Lun 3 · Mié 3" o "sin patrón" si no tiene ninguno puesto.
+const formatBlockPattern = pattern => {
+  const dias = Object.entries(pattern || {}).filter(([, n]) => n > 0)
+  if (dias.length === 0) return 'sin patrón de bloques'
+  return 'Patrón: ' + dias.map(([d, n]) => `${DAY_LABEL[d]} ${n}`).join(' · ')
 }
 // Lista de propuestas pendientes/resueltas — un socio las acepta/rechaza aquí; el resto solo ve
 // en qué quedaron las suyas (y las de los demás, para no duplicar la misma idea).
@@ -2569,6 +2577,22 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
     } catch (e) { showToast(e.message || 'No se ha podido guardar el tiempo por bloque.') } finally { setSavingBlockTime(false) }
   }
 
+  // 21/12 (patrón semanal de bloques, punto 1): cuántos bloques "sin especificar" se crean
+  // solos cada día de la semana para esta persona — solo un socio lo edita.
+  const [editingPattern, setEditingPattern] = useState(null) // workerId
+  const [patternDraft, setPatternDraft] = useState({})
+  const [savingPattern, setSavingPattern] = useState(false)
+  const [proponiendoPatronDe, setProponiendoPatronDe] = useState(null) // workerId
+  const startEditPattern = w => { setEditingPattern(w.id); setPatternDraft(w.blockPattern || {}) }
+  const savePattern = async workerId => {
+    setSavingPattern(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { blockPattern: patternDraft })
+      setEditingPattern(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se ha podido guardar el patrón de bloques.') } finally { setSavingPattern(false) }
+  }
+
   // 19/11 (Ramiro: "todos nos logueamos con nuestro email, ya sabes quién está editando") — la
   // propia persona vincula su fila de un clic, con el email de su sesión real; el servidor nunca
   // se fía de un email escrito a mano aquí. Hace falta para que "responsable" (is_lead) se
@@ -2638,6 +2662,7 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
             <span className="org__worker-meta">{formatWorkHours(w.workHours)}</span>
             <span className="org__worker-meta">{w.timePerBlockMin ? `~${formatMinutosRestantes(w.timePerBlockMin)}/bloque` : 'sin tiempo/bloque'}</span>
+            <span className="org__worker-meta">{formatBlockPattern(w.blockPattern)}</span>
             {isSocio && (
               <button className="org__link-btn" onClick={() => startEditHours(w)}>Editar horas</button>
             )}
@@ -2690,6 +2715,41 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
                 targetLabel={w.name}
                 onDone={() => setProponiendoBloqueDe(null)}
                 onCancel={() => setProponiendoBloqueDe(null)}
+              />
+            )}
+            {isSocio && (
+              <button className="org__link-btn" onClick={() => startEditPattern(w)}>Editar patrón de bloques</button>
+            )}
+            {!isSocio && (
+              <button className="org__link-btn" onClick={() => setProponiendoPatronDe(cur => cur === w.id ? null : w.id)}>Proponer cambio (patrón)</button>
+            )}
+            {editingPattern === w.id && (
+              <div className="org__add-form">
+                <p className="org__hint">Bloques "sin especificar" que se crean solos cada semana, por día (0-6).</p>
+                <div className="org__add-row org__add-row--days">
+                  {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(d => (
+                    <label key={d} className="org__pattern-day">
+                      {DAY_LABEL[d]}
+                      <input
+                        type="number" min="0" max="6" value={patternDraft[d] || 0}
+                        onChange={e => setPatternDraft(cur => ({ ...cur, [d]: Math.max(0, Math.min(6, Number(e.target.value))) }))}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => setEditingPattern(null)} disabled={savingPattern}>Cancelar</button>
+                  <button className="org__btn" onClick={() => savePattern(w.id)} disabled={savingPattern}>{savingPattern ? 'Guardando...' : 'Guardar patrón'}</button>
+                </div>
+              </div>
+            )}
+            {proponiendoPatronDe === w.id && (
+              <ProponerCambioForm
+                kind="patron_bloques"
+                targetId={w.id}
+                targetLabel={w.name}
+                onDone={() => setProponiendoPatronDe(null)}
+                onCancel={() => setProponiendoPatronDe(null)}
               />
             )}
             {w.email ? (

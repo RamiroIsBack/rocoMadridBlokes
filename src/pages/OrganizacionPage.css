@@ -198,6 +198,13 @@
   padding: 8px; border: 1.5px solid var(--color-border); background: var(--color-surface);
   color: var(--color-text-primary); font-size: 0.9rem;
 }
+/* 21/12 (patrón semanal de bloques): fila de 7 inputs día-a-día (0-6) en "Editar patrón de bloques". */
+.org__add-row--days { flex-direction: row; flex-wrap: wrap; gap: 10px; }
+.org__pattern-day { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-text-secondary); }
+.org__pattern-day input {
+  width: 48px; padding: 6px; text-align: center; border: 1.5px solid var(--color-border);
+  background: var(--color-surface); color: var(--color-text-primary); font-size: 0.9rem;
+}
 /* 11/12: buscador de tipo de tarea (TaskTypePicker) — mismo look que .org__add-row select. */
 .org__type-picker { position: relative; }
 .org__type-picker-input {
