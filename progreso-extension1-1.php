@@ -24113,6 +24113,9 @@ function progreso_equip_ensure_tables() {
             array('tiempo_asignacion_min' => 5), array('id' => 'subir_webapp'), array('%d'), array('%s'));
         update_option('blokes_equip_subir_webapp_5min_21_12', 1, false);
     }
+
+    // 21/12 (Normas → checklist, punto 5): "10 blokes + trave + intro" ya no es el objetivo real.
+    progreso_equip_fix_checklist_objetivo_zona_21_12();
 }
 
 // Migración de una sola vez (13/12, Ramiro): "Poner travesías" desaparece como tarea — las
@@ -24272,7 +24275,11 @@ function progreso_equip_seed_checklist_if_empty() {
             'Se plantea comprar presas si hay presupuesto',
         ),
         'semanal' => array(
-            'Se equipan un total de 10 blokes + trave + intro',
+            // 21/12 (Ramiro, punto 5): ya no es un número fijo — depende de la zona de esa
+            // semana (equip_subzonas) + 1 intro + 1 travesía, que ya se ve en la tarjeta de la
+            // semana. El texto YA sembrado en producción se cambia aparte, ver progreso_equip_
+            // fix_checklist_objetivo_zona_21_12() más abajo.
+            'Objetivo de la semana: los bloques de la zona + 1 intro + 1 travesía (lo dice la tarjeta de la semana)',
             'Se reparte la tarea entre los equipadores',
             'Se preparan todas las presas de equipación que se quitan de la pared para usar la semana siguiente',
             'Se loguean todos en Blokes/setter según se hacen',
@@ -24285,6 +24292,21 @@ function progreso_equip_seed_checklist_if_empty() {
             ), array('%s', '%s', '%d', '%s'));
         }
     }
+}
+
+// 21/12 (Ramiro, Normas → checklist semanal, punto 5): el texto ya sembrado en producción decía
+// "Se equipan un total de 10 blokes + trave + intro" — ahora que el objetivo depende de la zona
+// de cada semana (no un número fijo), se cambia por el texto nuevo de arriba. Una sola vez; si un
+// socio ya lo había editado a mano (texto distinto), no se toca.
+function progreso_equip_fix_checklist_objetivo_zona_21_12() {
+    if (get_option('blokes_equip_checklist_objetivo_zona_21_12')) return;
+    global $wpdb;
+    $wpdb->update(progreso_equip_table('equip_checklist'),
+        array('texto' => 'Objetivo de la semana: los bloques de la zona + 1 intro + 1 travesía (lo dice la tarjeta de la semana)'),
+        array('tipo' => 'semanal', 'texto' => 'Se equipan un total de 10 blokes + trave + intro'),
+        array('%s'), array('%s', '%s')
+    );
+    update_option('blokes_equip_checklist_objetivo_zona_21_12', 1, false);
 }
 
 // Semilla del objetivo semanal del equipo — valores actuales del checklist ("10 blokes + trave +
