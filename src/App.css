@@ -473,6 +473,10 @@
 /* "Dónde está cada bloque" en Colección modo compe (Ramiro, 09/11): resalta la subzona al
    tocarla en la tarjeta. */
 .map-bubble-group--resaltada { animation: subsala-pulso 1s ease-in-out 3; }
+/* 21/12 (Ramiro, P5 pegada a su barra vertical): en columna y pegadas al borde derecho del
+   grupo (que es el que queda anclado a la barra vía translateX(-100%) en SUBSALA_POSITIONS),
+   para que si no caben en una fila sigan tocando la barra en vez de alejarse hacia la izquierda. */
+.map-bubble-group--5 { flex-direction: column; align-items: flex-end; max-width: none; }
 .map-bubble--marcador {
   width: 26px; height: 26px; background: #fbbf24; border-color: #fff;
 }

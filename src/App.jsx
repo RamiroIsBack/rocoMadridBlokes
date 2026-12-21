@@ -53,14 +53,19 @@ const SUBSALA_POSITIONS = {
   '2': { top: '5%',   left: '18%',  transform: 'translateX(-50%)' },
   '3': { top: '49%',  left: '21.5%', transform: 'translateX(-50%)' },
   '4': { top: '49%',  left: '50.5%',  transform: 'translateX(-50%)' },
-  // P5: pegada al lado izquierdo de su barra vertical (que empieza en ~55% del ancho), por
-  // encima del número «5» (más abajo, hacia el 85%) y por debajo de la fila de P4 (49%).
-  '5': { top: '63%', left: '48%' },
+  // P5 (21/12, 2º ajuste — salía pegada a P4, no a su barra): la barra vertical empieza en
+  // ~55% del ancho — ancla el borde DERECHO del grupo a 53% (translateX(-100%), no centrado,
+  // para que quede pegada por la izquierda) y la altura a la mitad superior de la barra (bbox
+  // real 60%-96% de alto → mitad superior ~69%), claramente más lejos de P4 (fila al 49%) que
+  // de la propia barra.
+  '5': { top: '68%', left: '53%', transform: 'translateX(-100%)' },
   // P6: antes "bottom: 5%" la dejaba pisando el panel (que ya ocupa hasta el 97% de alto) —
   // ahora sube justo encima de su borde superior (81%).
   '6': { top: '74%',  left: '40.6%', transform: 'translateX(-50%)' },
   '7': { bottom: '5%', left: '18%', transform: 'translateX(-50%)' },
-  '8': { top: '44.5%', right: '18%', transform: 'translateX(50%)' },
+  // P8 (21/12, 2º ajuste — la "i" de intro caía en la línea entre los dos paneles dorados):
+  // sube y mueve un poco a la izquierda para quedar entera dentro del panel de arriba.
+  '8': { top: '41.5%', right: '21%', transform: 'translateX(50%)' },
 }
 
 const KNOWN_ROUTES = ['/progreso', '/tareas', '/setter', '/stats', '/entrenamientos', '/fichaje', '/time-off', '/superadmin', '/supervision', '/mis-blokes', '/ligas', '/playground', '/eventos', '/calendario', '/compe', '/instalar', '/cherifs', '/diario']
