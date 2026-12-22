@@ -1503,6 +1503,15 @@ add_action('rest_api_init', function() {
         'callback'            => 'blokes_regenerar_metadata_video',
         'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 22/12 (Ramiro, velocidad — tras arreglar 0x0 en Ajustes>Medios): regenera en lotes (los
+    // IDs que se pasen, nunca todos de golpe) las "sizes" de fotos YA subidas antes del arreglo,
+    // para que de verdad exista un archivo medium/large en disco y no se siga sirviendo el
+    // original. Se llama repetidas veces con tandas pequeñas, no todo el medio en una request.
+    register_rest_route('blokes/v1', '/regenerar-metadata-imagen', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_regenerar_metadata_imagen',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('blokes/v1', '/retirados-espacio', array(
         'methods'             => 'GET',
         'callback'            => 'blokes_retirados_espacio_simular',
@@ -4617,6 +4626,41 @@ function blokes_regenerar_metadata_video($request) {
             'filesize' => $meta['filesize'] ?? null,
             'width'    => $meta['width'] ?? null,
             'height'   => $meta['height'] ?? null,
+        );
+    }
+
+    return rest_ensure_response(array('resultados' => $resultados));
+}
+
+// 22/12: mismo patrón que blokes_regenerar_metadata_video pero para imagen — se llama en lotes
+// pequeños desde fuera (el tope de tandas lo decide quien llama, no este endpoint).
+function blokes_regenerar_metadata_imagen($request) {
+    require_once ABSPATH . 'wp-admin/includes/image.php';
+
+    $ids = $request->get_param('ids');
+    $ids = is_array($ids) ? array_map('intval', $ids) : array();
+    if (empty($ids)) {
+        return new WP_Error('sin_ids', 'Falta el parámetro ids (array).', array('status' => 400));
+    }
+
+    $resultados = array();
+    foreach ($ids as $id) {
+        $post = get_post($id);
+        if (!$post || $post->post_type !== 'attachment' || strpos((string) $post->post_mime_type, 'image/') !== 0) {
+            $resultados[] = array('id' => $id, 'ok' => false, 'error' => 'no es un adjunto de imagen');
+            continue;
+        }
+        $ruta = get_attached_file($id);
+        if (!$ruta || !file_exists($ruta)) {
+            $resultados[] = array('id' => $id, 'ok' => false, 'error' => 'archivo no encontrado en disco');
+            continue;
+        }
+        $meta = wp_generate_attachment_metadata($id, $ruta);
+        wp_update_attachment_metadata($id, $meta);
+        $resultados[] = array(
+            'id'    => $id,
+            'ok'    => true,
+            'sizes' => array_keys($meta['sizes'] ?? array()),
         );
     }
 
@@ -33052,6 +33096,26 @@ add_action('init', function() {
         }
     }
     update_option('blokes_bajo_tarifa_migracion_10pc', 1, false);
+});
+
+// 22/12 (Ramiro, velocidad — PageSpeed móvil de /blokes/ en 61, LCP 10,8s, "descarga 30 MB al
+// abrir"): Ajustes > Medios tenía thumbnail/medium/large a 0×0 — nunca se habían configurado.
+// Con 0×0, wp_generate_attachment_metadata() no genera NINGÚN archivo intermedio y cualquier
+// "size" pedido (medium, large...) cae siempre en la imagen ORIGINAL completa. Esto afectaba a
+// TODAS las fotos del sitio, no solo a blokes. Medium 800px y large 1600px (coherente con el
+// tope de 1600px de comprimirFoto en el navegador); thumbnail 300×300 recortado para vistas
+// pequeñas (admin, galerías). Las fotos YA subidas no se regeneran solas con esto — necesitan
+// wp_generate_attachment_metadata() de nuevo (ver blokes_regenerar_metadata_imagen más abajo).
+add_action('init', function() {
+    if (get_option('blokes_fix_media_sizes_22_12')) return;
+    update_option('thumbnail_size_w', 300);
+    update_option('thumbnail_size_h', 300);
+    update_option('thumbnail_crop', 1);
+    update_option('medium_size_w', 800);
+    update_option('medium_size_h', 800);
+    update_option('large_size_w', 1600);
+    update_option('large_size_h', 1600);
+    update_option('blokes_fix_media_sizes_22_12', 1, false);
 });
 
 function nueve_config() {
