@@ -28778,9 +28778,13 @@ function progreso_equip_create_block($request) {
     // decide luego qué pone. Mismo endpoint que un bloque normal (a propósito, para no duplicar
     // objetivo/horas/apilado), pero solo lo crea así un socio o el jefe (Álvaro) — el resto puede
     // seguir añadiendo bloques normales (ya especificados) como hasta ahora.
+    // 22/12 (Ramiro — "SOLO Ramiro, Álvaro y Eva"): progreso_equip_puede_todo_compe() (jefe/socio
+    // + gestión), no progreso_equip_es_jefe_o_socio() a secas — el frontend ya deja ver este botón
+    // a Eva vía canManage/esJefeOSocio (que SÍ incluye gestión, ver /equipacion/config), así que
+    // comprobar aquí solo jefe/socio le daba un 403 sorpresa al guardar.
     $sin_especificar = (bool) $request->get_param('sinEspecificar');
-    if ($sin_especificar && !progreso_equip_es_jefe_o_socio()) {
-        return new WP_Error('forbidden', 'Solo un socio o el responsable de equipación puede crear un bloque sin especificar.', array('status' => 403));
+    if ($sin_especificar && !progreso_equip_puede_todo_compe()) {
+        return new WP_Error('forbidden', 'Solo Ramiro, Álvaro o Eva pueden crear un bloque sin especificar.', array('status' => 403));
     }
 
     // 13/12 (Ramiro, "bloques de equipación ↔ blokes de la app"): el tipo sustituye a la casilla
@@ -28905,11 +28909,15 @@ function progreso_equip_update_block($request) {
     if ($request->get_param('pinned') !== null) { $upd['pinned'] = $request->get_param('pinned') ? 1 : 0; $fmt[] = '%d'; }
     // 21/12 (Ramiro — "bloques ya fijados tienen que poder editarse desde la tarjeta"): tipo/
     // color/subzona de un bloque YA PLANIFICADO (no confundir con realTipo/realGrade/realSubzone
-    // de abajo, que son la corrección en el momento de PUBLICAR) — solo socios o el jefe de
-    // equipación, misma validación que progreso_equip_create_block().
+    // de abajo, que son la corrección en el momento de PUBLICAR) — solo Ramiro, Álvaro o Eva,
+    // misma validación que progreso_equip_create_block().
+    // 22/12 (Ramiro — "añade a Eva, no dejes a nadie más"): progreso_equip_puede_todo_compe()
+    // (jefe/socio + gestión), no progreso_equip_es_jefe_o_socio() a secas — el botón ✎ "Editar
+    // bloque" de la tarjeta ya se pinta para Eva (canManage/esJefeOSocio en el frontend SÍ incluye
+    // gestión), así que exigir aquí solo jefe/socio le daba un 403 al guardar sin avisar antes.
     if ($request->get_param('tipo') !== null || $request->get_param('grade') !== null || $request->get_param('subzone') !== null) {
-        if (!progreso_equip_es_jefe_o_socio()) {
-            return new WP_Error('forbidden', 'Solo un socio o el responsable de equipación puede editar un bloque ya planificado.', array('status' => 403));
+        if (!progreso_equip_puede_todo_compe()) {
+            return new WP_Error('forbidden', 'Solo Ramiro, Álvaro o Eva pueden editar un bloque ya planificado.', array('status' => 403));
         }
         $tipo_in = sanitize_text_field((string) $request->get_param('tipo'));
         if (!in_array($tipo_in, array('bloke', 'intro', 'trave'), true)) $tipo_in = 'bloke';
