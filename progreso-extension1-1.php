@@ -2240,6 +2240,16 @@ add_action('rest_api_init', function() {
         'callback'            => 'superadmin_disco_miniaturas',
         'permission_callback' => $socio_perm,
     ));
+    // 22/12 (Ramiro, velocidad — punto D4: "cuánto cuesta cargar progreso-extension1-1.php
+    // (~36.000 líneas) en cada petición"): diagnóstico de solo lectura. Con OPcache activo y
+    // caliente, PHP no vuelve a analizar/compilar el fichero en cada request — carga el
+    // bytecode ya compilado de memoria compartida, así que el coste real es ínfimo. Sin
+    // OPcache (o con el fichero fuera de su caché), sí se repaga ese análisis entero cada vez.
+    register_rest_route('superadmin/v1', '/disco/opcache', array(
+        'methods'             => 'GET',
+        'callback'            => 'superadmin_disco_opcache',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/people-summary', array(
         'methods'             => 'GET',
         'callback'            => 'superadmin_people_summary',
@@ -8749,6 +8759,55 @@ function superadmin_disco_miniaturas($request) {
         'total_imagenes'       => $total_imagenes,
         'muestra_analizada'    => count($muestra_ids),
         'generadas_en_muestra' => $conteo_por_tamano,
+    ));
+}
+
+// 22/12 (Ramiro, velocidad — D4): si OPcache está activo y "este_archivo" aparece cacheado,
+// PHP no vuelve a analizar/compilar las ~36.000 líneas de este plugin en cada petición (lo
+// sirve ya compilado desde memoria compartida) — el coste real de "cargarlo" es insignificante
+// frente al resto de la petición (DB, red). Si está apagado, o el archivo no sale cacheado
+// (memoria llena, hits=0 tras rato), sí hay un coste real de analizar el fichero entero cada vez.
+function superadmin_disco_opcache($request) {
+    if (!function_exists('opcache_get_status')) {
+        return rest_ensure_response(array('disponible' => false, 'motivo' => 'La función opcache_get_status no existe (OPcache no está instalado/cargado en este PHP).'));
+    }
+    $estado = @opcache_get_status(false);
+    if (!$estado || empty($estado['opcache_enabled'])) {
+        return rest_ensure_response(array('disponible' => false, 'motivo' => 'OPcache instalado pero desactivado (opcache.enable=0).'));
+    }
+
+    $este_archivo = null;
+    $detalle = @opcache_get_status(true);
+    if ($detalle && !empty($detalle['scripts'])) {
+        foreach ($detalle['scripts'] as $ruta => $info) {
+            if (strpos($ruta, 'progreso-extension1-1.php') !== false) {
+                $este_archivo = array(
+                    'ruta'            => $ruta,
+                    'hits'            => $info['hits'] ?? null,
+                    'memory_consumption_kb' => isset($info['memory_consumption']) ? round($info['memory_consumption'] / 1024, 1) : null,
+                    'last_used_hace_s' => isset($info['last_used_timestamp']) ? (time() - $info['last_used_timestamp']) : null,
+                );
+                break;
+            }
+        }
+    }
+
+    $mem = $estado['memory_usage'] ?? array();
+    $stats = $estado['opcache_statistics'] ?? array();
+
+    return rest_ensure_response(array(
+        'disponible'           => true,
+        'cache_full'           => (bool) ($estado['cache_full'] ?? false),
+        'memoria_usada_mb'     => isset($mem['used_memory']) ? round($mem['used_memory'] / 1048576, 1) : null,
+        'memoria_libre_mb'     => isset($mem['free_memory']) ? round($mem['free_memory'] / 1048576, 1) : null,
+        'memoria_desperdiciada_mb' => isset($mem['wasted_memory']) ? round($mem['wasted_memory'] / 1048576, 1) : null,
+        'hit_rate_pct'         => $stats['opcache_hit_rate'] ?? null,
+        'num_hits'             => $stats['hits'] ?? null,
+        'num_misses'           => $stats['misses'] ?? null,
+        'este_archivo'         => $este_archivo,
+        'nota' => $este_archivo
+            ? 'Este plugin SÍ está en la caché de OPcache: el servidor no vuelve a analizar/compilar sus ~36.000 líneas en cada petición.'
+            : 'No se ha encontrado este plugin en la lista de scripts cacheados por OPcache ahora mismo — puede que acabe de reiniciarse el PHP-FPM, o que este fichero no esté entrando en caché.',
     ));
 }
 
