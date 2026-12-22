@@ -1485,6 +1485,15 @@ add_action('rest_api_init', function() {
         'callback'            => 'blokes_escribir_archivo_raiz',
         'permission_callback' => function() { return blokes_es_socio(); },
     ));
+
+    // 22/12 (Ramiro, CDN de SiteGround activada hoy — llms.txt se quedó cacheado 6 meses en el
+    // borde aunque el archivo en disco ya estaba bien): purga la caché de SG Optimizer/CDN sin
+    // depender de nonce de wp-admin (se llama directo en PHP).
+    register_rest_route('blokes/v1', '/purgar-cache-sg', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_purgar_cache_sg',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('blokes/v1', '/retirados-espacio', array(
         'methods'             => 'GET',
         'callback'            => 'blokes_retirados_espacio_simular',
@@ -4534,6 +4543,38 @@ function blokes_escribir_archivo_raiz($request) {
     clearstatcache(true, $ruta);
 
     return rest_ensure_response(array('ok' => true, 'archivo' => $archivo, 'bytes' => filesize($ruta)));
+}
+
+// 22/12: purga la caché de SG Optimizer (página + CDN) probando las formas conocidas de su API,
+// sin asumir que una función concreta existe (varía por versión del plugin).
+function blokes_purgar_cache_sg($request) {
+    $intentos = array();
+
+    if (function_exists('sg_cachepress_purge_everything')) {
+        sg_cachepress_purge_everything();
+        $intentos[] = 'sg_cachepress_purge_everything()';
+    }
+    if (class_exists('SiteGround_Optimizer\Supercacher\Supercacher')) {
+        try {
+            $metodo = new ReflectionMethod('SiteGround_Optimizer\Supercacher\Supercacher', 'purge_cache');
+            if ($metodo->isStatic()) {
+                SiteGround_Optimizer\Supercacher\Supercacher::purge_cache();
+            } else {
+                $sc = new SiteGround_Optimizer\Supercacher\Supercacher();
+                $sc->purge_cache();
+            }
+            $intentos[] = 'Supercacher::purge_cache()';
+        } catch (Exception $e) {
+            $intentos[] = 'Supercacher::purge_cache() error: ' . $e->getMessage();
+        }
+    }
+    do_action('sg_cachepress_purge_cache');
+    $intentos[] = 'do_action(sg_cachepress_purge_cache)';
+
+    if (empty($intentos)) {
+        return new WP_Error('no_sg_optimizer', 'No se encontró SG Optimizer activo en este sitio.', array('status' => 404));
+    }
+    return rest_ensure_response(array('intentos' => $intentos));
 }
 
 function blokes_replace_media($request) {
