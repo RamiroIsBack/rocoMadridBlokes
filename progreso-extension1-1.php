@@ -1467,6 +1467,15 @@ add_action('rest_api_init', function() {
         'callback'            => 'blokes_almacenamiento_resumen',
         'permission_callback' => function() { return blokes_es_socio(); },
     ));
+
+    // 22/12 (Ramiro, recomprimir los 17 vídeos de diciembre que se subieron sin comprimir):
+    // sustituye el archivo de un adjunto YA EXISTENTE sin tocar su ID ni su URL (los blokes
+    // siguen enlazando al mismo sitio). Solo socio, como el resto de endpoints de espacio.
+    register_rest_route('blokes/v1', '/replace-media/(?P<id>\d+)', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_replace_media',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('blokes/v1', '/retirados-espacio', array(
         'methods'             => 'GET',
         'callback'            => 'blokes_retirados_espacio_simular',
@@ -4482,6 +4491,68 @@ function blokes_almacenamiento_resumen($request) {
             'videos_mb' => round($ret_videos_bytes / 1048576, 1),
         ),
         'total_mb'  => round(($pub_fotos_bytes + $ret_fotos_bytes + $pub_videos_bytes + $ret_videos_bytes) / 1048576, 1),
+    ));
+}
+
+// 22/12: sustituye el archivo de un adjunto ya existente (recompresión de vídeos viejos) sin
+// crear un adjunto nuevo ni cambiar su ID/URL — los blokes que ya enlazan a esa URL no se tocan.
+function blokes_replace_media($request) {
+    $id = intval($request->get_param('id'));
+    $post = get_post($id);
+    if (!$post || $post->post_type !== 'attachment') {
+        return new WP_Error('not_found', 'Adjunto no encontrado.', array('status' => 404));
+    }
+
+    $files = $request->get_file_params();
+    if (empty($files['file'])) {
+        return new WP_Error('no_file', 'No file uploaded.', array('status' => 400));
+    }
+
+    $mime_actual = (string) $post->post_mime_type;
+    $mime_nuevo  = (string) ($files['file']['type'] ?? '');
+    if (strtok($mime_actual, '/') !== strtok($mime_nuevo, '/')) {
+        return new WP_Error('mime_mismatch', "El adjunto $id es \"$mime_actual\", no se puede sustituir por \"$mime_nuevo\".", array('status' => 400));
+    }
+    if (strpos($mime_actual, 'video/') === 0 && (int) ($files['file']['size'] ?? 0) > 20 * 1024 * 1024) {
+        return new WP_Error('video_too_large', 'El vídeo de sustitución pesa más de 20 MB.', array('status' => 413));
+    }
+
+    $ruta_actual = get_attached_file($id);
+    if (!$ruta_actual) {
+        return new WP_Error('no_path', 'No se encontró la ruta del archivo actual en disco.', array('status' => 500));
+    }
+
+    $tmp_subido = $files['file']['tmp_name'];
+    if (!is_uploaded_file($tmp_subido)) {
+        return new WP_Error('upload_error', 'Archivo subido no válido.', array('status' => 400));
+    }
+
+    $contenido = file_get_contents($tmp_subido);
+    if ($contenido === false || strlen($contenido) === 0) {
+        return new WP_Error('read_error', 'No se pudo leer el archivo subido.', array('status' => 500));
+    }
+
+    $tamano_antes = (int) (@filesize($ruta_actual) ?: 0);
+
+    if (file_put_contents($ruta_actual, $contenido) === false) {
+        return new WP_Error('write_error', 'No se pudo escribir el archivo en disco.', array('status' => 500));
+    }
+    clearstatcache(true, $ruta_actual);
+    $tamano_despues = (int) (@filesize($ruta_actual) ?: 0);
+
+    // Para vídeo no se generan metadatos (ver blokes_upload_image, 6/12 — nunca se usan y
+    // disparaban CPU real con getID3). Para foto sí, por si algún día se usa este endpoint con
+    // imágenes.
+    if (strpos($mime_actual, 'video/') !== 0) {
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+        wp_update_attachment_metadata($id, wp_generate_attachment_metadata($id, $ruta_actual));
+    }
+
+    return rest_ensure_response(array(
+        'id'             => $id,
+        'antes_bytes'    => $tamano_antes,
+        'despues_bytes'  => $tamano_despues,
+        'url'            => wp_get_attachment_url($id),
     ));
 }
 
