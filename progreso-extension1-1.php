@@ -2162,6 +2162,19 @@ add_action('rest_api_init', function() {
         'callback'            => 'superadmin_ingresos_familia_set',
         'permission_callback' => $socio_perm,
     ));
+
+    // 22/12 (Ramiro, aviso de disco al 80% de SiteGround): diagnóstico de solo lectura, nunca
+    // borra nada — solo socio, como el resto de datos "de servidor" de esta sección.
+    register_rest_route('superadmin/v1', '/disco/uso', array(
+        'methods'             => 'GET',
+        'callback'            => 'superadmin_disco_uso',
+        'permission_callback' => $socio_perm,
+    ));
+    register_rest_route('superadmin/v1', '/disco/miniaturas', array(
+        'methods'             => 'GET',
+        'callback'            => 'superadmin_disco_miniaturas',
+        'permission_callback' => $socio_perm,
+    ));
     register_rest_route('superadmin/v1', '/people-summary', array(
         'methods'             => 'GET',
         'callback'            => 'superadmin_people_summary',
@@ -8288,6 +8301,153 @@ function blokes_expenses_saldo_real($entity) {
         }
     }
     return array('saldo' => $saldo, 'fecha' => $fecha_txt);
+}
+
+// 22/12 (Ramiro, disco al 80% de SiteGround — la Biblioteca de medios solo explica ~1GB de los
+// 7,8GB usados): suma recursiva de tamaños, con una salvaguarda de nº de archivos para no
+// disparar el CPU si algún directorio resultase enorme.
+function progreso_dir_size_recursive($dir, $max_entries = 200000) {
+    if (!is_dir($dir) || !is_readable($dir)) return 0;
+    $total = 0;
+    $n = 0;
+    try {
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        foreach ($it as $file) {
+            if ($file->isFile()) {
+                $total += $file->getSize();
+                if (++$n > $max_entries) break;
+            }
+        }
+    } catch (Exception $e) {
+        // directorio no legible a mitad de camino (permisos) — se devuelve lo sumado hasta ahí
+    }
+    return $total;
+}
+
+function superadmin_disco_uso($request) {
+    $wp_content = WP_CONTENT_DIR;
+
+    $uploads_web = wp_upload_dir();
+    $dir_web = $uploads_web['basedir'];
+
+    $dir_club = null;
+    if (is_multisite() && defined('BLOKES_CLUB_BLOG_ID')) {
+        switch_to_blog(BLOKES_CLUB_BLOG_ID);
+        $uploads_club = wp_upload_dir();
+        $dir_club = $uploads_club['basedir'];
+        restore_current_blog();
+    }
+
+    $categorias = array(
+        'uploads_web_mb'    => progreso_dir_size_recursive($dir_web),
+        'cache_mb'          => 0,
+        'backups_plugins_mb'=> 0,
+        'logs_mb'           => 0,
+    );
+    if ($dir_club && rtrim($dir_club, '/') !== rtrim($dir_web, '/')) {
+        $categorias['uploads_club_mb'] = progreso_dir_size_recursive($dir_club);
+    }
+
+    $patrones_cache  = array('cache', 'sgcache', 'w3tc-cache', 'wp-rocket-cache', 'litespeed', 'et-cache');
+    $patrones_backup = array('backup', 'updraft', 'ai1wm-backups', 'wpvivid', 'duplicator', 'all-in-one-wp-migration');
+
+    $otros = array();
+    foreach ((scandir($wp_content) ?: array()) as $entry) {
+        if ($entry === '.' || $entry === '..') continue;
+        $ruta = $wp_content . '/' . $entry;
+        $es_upload_dir = (rtrim($dir_web, '/') === rtrim($ruta, '/'))
+            || ($dir_club && rtrim($dir_club, '/') === rtrim($ruta, '/'));
+        if ($es_upload_dir) continue;
+
+        if (is_dir($ruta)) {
+            $entry_lower = strtolower($entry);
+            $es_cache = false;
+            foreach ($patrones_cache as $p) { if (strpos($entry_lower, $p) !== false) { $es_cache = true; break; } }
+            $es_backup = false;
+            foreach ($patrones_backup as $p) { if (strpos($entry_lower, $p) !== false) { $es_backup = true; break; } }
+            $tam = progreso_dir_size_recursive($ruta);
+            if ($es_cache) $categorias['cache_mb'] += $tam;
+            elseif ($es_backup) $categorias['backups_plugins_mb'] += $tam;
+            else $otros[$entry] = $tam;
+        } else {
+            $tam = (int) (@filesize($ruta) ?: 0);
+            if (strtolower(pathinfo($entry, PATHINFO_EXTENSION)) === 'log') $categorias['logs_mb'] += $tam;
+            else $otros[$entry] = ($otros[$entry] ?? 0) + $tam;
+        }
+    }
+
+    global $wpdb;
+    $db_bytes = (float) $wpdb->get_var($wpdb->prepare(
+        "SELECT SUM(data_length + index_length) FROM information_schema.tables WHERE table_schema = %s",
+        DB_NAME
+    ));
+
+    $mb = function ($bytes) { return round($bytes / 1048576, 1); };
+
+    $salida = array();
+    foreach ($categorias as $k => $v) $salida[$k] = $mb($v);
+    $salida['base_datos_mb'] = $mb($db_bytes);
+    $otros_mb = array();
+    foreach ($otros as $k => $v) $otros_mb[$k] = $mb($v);
+    arsort($otros_mb);
+    $salida['otros_wp_content_mb'] = $otros_mb;
+    $salida['nota'] = 'Si hay buzones de correo en SiteGround no son visibles desde PHP/WordPress (viven fuera de este sistema de archivos): consulta Site Tools › Estadísticas/Email para ese dato.';
+
+    return rest_ensure_response($salida);
+}
+
+// Informativo únicamente — nunca borra ni desactiva nada. "generadas_en_muestra" cuenta, de las
+// últimas N imágenes subidas, cuántas tienen de verdad un archivo guardado para cada tamaño
+// registrado: un tamaño con 0 (o casi) es candidato a desactivarlo con add_image_size/
+// remove_image_size o un plugin tipo "Stop Generating Thumbnails".
+function superadmin_disco_miniaturas($request) {
+    global $_wp_additional_image_sizes, $wpdb;
+
+    $tamanos = array();
+    foreach (get_intermediate_image_sizes() as $size) {
+        if (isset($_wp_additional_image_sizes[$size])) {
+            $tamanos[$size] = array(
+                'width'  => (int) $_wp_additional_image_sizes[$size]['width'],
+                'height' => (int) $_wp_additional_image_sizes[$size]['height'],
+                'crop'   => (bool) $_wp_additional_image_sizes[$size]['crop'],
+            );
+        } else {
+            $tamanos[$size] = array(
+                'width'  => (int) get_option("{$size}_size_w"),
+                'height' => (int) get_option("{$size}_size_h"),
+                'crop'   => (bool) get_option("{$size}_crop"),
+            );
+        }
+    }
+
+    $total_imagenes = (int) $wpdb->get_var(
+        "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type='attachment' AND post_mime_type LIKE 'image/%'"
+    );
+
+    $muestra_ids = $wpdb->get_col($wpdb->prepare(
+        "SELECT ID FROM {$wpdb->posts} WHERE post_type='attachment' AND post_mime_type LIKE 'image/%' ORDER BY ID DESC LIMIT %d",
+        200
+    ));
+
+    $conteo_por_tamano = array_fill_keys(array_keys($tamanos), 0);
+    foreach ($muestra_ids as $id) {
+        $meta = wp_get_attachment_metadata($id);
+        if (!empty($meta['sizes']) && is_array($meta['sizes'])) {
+            foreach ($meta['sizes'] as $nombre => $info) {
+                if (array_key_exists($nombre, $conteo_por_tamano)) $conteo_por_tamano[$nombre]++;
+            }
+        }
+    }
+
+    return rest_ensure_response(array(
+        'tamanos_registrados'  => $tamanos,
+        'total_imagenes'       => $total_imagenes,
+        'muestra_analizada'    => count($muestra_ids),
+        'generadas_en_muestra' => $conteo_por_tamano,
+    ));
 }
 
 function superadmin_revenue($request) {
@@ -32540,6 +32700,15 @@ add_action('rest_api_init', function() {
         'callback'            => 'nueve_webhook',
         'permission_callback' => '__return_true',
     ));
+});
+
+// 22/12 (Ramiro, CPU de SiteGround por encima del límite de 1.000 s/h): el Heartbeat API de
+// WordPress hace una llamada a admin-ajax.php cada 15-60s por defecto en CUALQUIER pantalla de
+// wp-admin abierta (p. ej. Álvaro con el escritorio de WordPress abierto todo el día). Lo
+// alargamos a 2 minutos; esta app no depende del heartbeat para nada en tiempo real.
+add_filter('heartbeat_settings', function($settings) {
+    $settings['interval'] = 120;
+    return $settings;
 });
 
 // Sincronización automática cada hora
