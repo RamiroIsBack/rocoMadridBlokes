@@ -8401,26 +8401,55 @@ function progreso_dir_size_recursive($dir, $max_entries = 200000) {
 function superadmin_disco_uso($request) {
     $wp_content = WP_CONTENT_DIR;
 
-    $uploads_web = wp_upload_dir();
-    $dir_web = $uploads_web['basedir'];
+    // 22/12: en multisite de subcarpeta, el blog principal (id 1) tiene como basedir la propia
+    // uploads/, que es EL PADRE de uploads/sites/N/ de los demás blogs — sumarlo recursivo tal
+    // cual cuenta dos veces lo de los demás blogs. Se enumeran TODOS los blogs de la red y al
+    // principal se le resta lo que ya se contó aparte de cada uno de los demás.
+    $principal_id = 1;
+    $basedirs = array();
+    if (is_multisite()) {
+        $principal_id = (int) get_main_site_id();
+        foreach (get_sites(array('number' => 0, 'fields' => 'ids')) as $sid) {
+            $sid = (int) $sid;
+            switch_to_blog($sid);
+            $ud = wp_upload_dir();
+            $basedirs[$sid] = $ud['basedir'];
+            restore_current_blog();
+        }
+    } else {
+        $ud = wp_upload_dir();
+        $basedirs[$principal_id] = $ud['basedir'];
+    }
 
-    $dir_club = null;
-    if (is_multisite() && defined('BLOKES_CLUB_BLOG_ID')) {
-        switch_to_blog(BLOKES_CLUB_BLOG_ID);
-        $uploads_club = wp_upload_dir();
-        $dir_club = $uploads_club['basedir'];
-        restore_current_blog();
+    $dir_web = $basedirs[$principal_id];
+
+    $tamanos_por_blog = array();
+    foreach ($basedirs as $sid => $dir) {
+        if ($sid === $principal_id) continue;
+        $tamanos_por_blog[$sid] = progreso_dir_size_recursive($dir);
+    }
+    $bruto_principal = progreso_dir_size_recursive($dir_web);
+    $dentro_del_principal = 0;
+    foreach ($basedirs as $sid => $dir) {
+        if ($sid === $principal_id) continue;
+        if (strpos(rtrim($dir, '/') . '/', rtrim($dir_web, '/') . '/') === 0) {
+            $dentro_del_principal += $tamanos_por_blog[$sid];
+        }
+    }
+    $tamanos_por_blog[$principal_id] = max(0, $bruto_principal - $dentro_del_principal);
+
+    $uploads_por_blog = array();
+    foreach ($tamanos_por_blog as $sid => $bytes) {
+        $etiqueta = ($sid === $principal_id) ? 'blog_' . $sid . '_principal'
+            : (($sid === (defined('BLOKES_CLUB_BLOG_ID') ? BLOKES_CLUB_BLOG_ID : -1)) ? 'blog_' . $sid . '_club' : 'blog_' . $sid);
+        $uploads_por_blog[$etiqueta] = $bytes;
     }
 
     $categorias = array(
-        'uploads_web_mb'    => progreso_dir_size_recursive($dir_web),
-        'cache_mb'          => 0,
-        'backups_plugins_mb'=> 0,
-        'logs_mb'           => 0,
+        'cache_mb'           => 0,
+        'backups_plugins_mb' => 0,
+        'logs_mb'            => 0,
     );
-    if ($dir_club && rtrim($dir_club, '/') !== rtrim($dir_web, '/')) {
-        $categorias['uploads_club_mb'] = progreso_dir_size_recursive($dir_club);
-    }
 
     $patrones_cache  = array('cache', 'sgcache', 'w3tc-cache', 'wp-rocket-cache', 'litespeed', 'et-cache');
     $patrones_backup = array('backup', 'updraft', 'ai1wm-backups', 'wpvivid', 'duplicator', 'all-in-one-wp-migration');
@@ -8429,8 +8458,16 @@ function superadmin_disco_uso($request) {
     foreach ((scandir($wp_content) ?: array()) as $entry) {
         if ($entry === '.' || $entry === '..') continue;
         $ruta = $wp_content . '/' . $entry;
-        $es_upload_dir = (rtrim($dir_web, '/') === rtrim($ruta, '/'))
-            || ($dir_club && rtrim($dir_club, '/') === rtrim($ruta, '/'));
+        $es_upload_dir = false;
+        foreach ($basedirs as $dir) {
+            // "uploads" es hijo directo de wp-content en instalaciones normales — basta con que
+            // el basedir de CUALQUIER blog empiece por esta ruta (cubre tanto uploads/ como, si
+            // algún día cambiase, una posible carpeta "sites" aparte).
+            if (strpos(rtrim($dir, '/') . '/', rtrim($ruta, '/') . '/') === 0 || rtrim($dir, '/') === rtrim($ruta, '/')) {
+                $es_upload_dir = true;
+                break;
+            }
+        }
         if ($es_upload_dir) continue;
 
         if (is_dir($ruta)) {
