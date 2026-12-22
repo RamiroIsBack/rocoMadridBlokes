@@ -1494,6 +1494,15 @@ add_action('rest_api_init', function() {
         'callback'            => 'blokes_purgar_cache_sg',
         'permission_callback' => function() { return blokes_es_socio(); },
     ));
+    // 22/12 (Ramiro, tras sustituir 10 vídeos recomprimidos): wp_generate_attachment_metadata()
+    // sobre vídeo dispara getID3 (coste real de CPU — por eso upload-image/replace-media lo
+    // saltan SIEMPRE para vídeo). Aquí es justo lo contrario: un uso puntual y explícito, a pedido,
+    // solo para los IDs que se pasen — no se llama nunca solo.
+    register_rest_route('blokes/v1', '/regenerar-metadata-video', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_regenerar_metadata_video',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('blokes/v1', '/retirados-espacio', array(
         'methods'             => 'GET',
         'callback'            => 'blokes_retirados_espacio_simular',
@@ -4575,6 +4584,43 @@ function blokes_purgar_cache_sg($request) {
         return new WP_Error('no_sg_optimizer', 'No se encontró SG Optimizer activo en este sitio.', array('status' => 404));
     }
     return rest_ensure_response(array('intentos' => $intentos));
+}
+
+function blokes_regenerar_metadata_video($request) {
+    require_once ABSPATH . 'wp-admin/includes/image.php';
+    require_once ABSPATH . 'wp-admin/includes/media.php';
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+
+    $ids = $request->get_param('ids');
+    $ids = is_array($ids) ? array_map('intval', $ids) : array();
+    if (empty($ids)) {
+        return new WP_Error('sin_ids', 'Falta el parámetro ids (array).', array('status' => 400));
+    }
+
+    $resultados = array();
+    foreach ($ids as $id) {
+        $post = get_post($id);
+        if (!$post || $post->post_type !== 'attachment' || strpos((string) $post->post_mime_type, 'video/') !== 0) {
+            $resultados[] = array('id' => $id, 'ok' => false, 'error' => 'no es un adjunto de vídeo');
+            continue;
+        }
+        $ruta = get_attached_file($id);
+        if (!$ruta || !file_exists($ruta)) {
+            $resultados[] = array('id' => $id, 'ok' => false, 'error' => 'archivo no encontrado en disco');
+            continue;
+        }
+        $meta = wp_generate_attachment_metadata($id, $ruta);
+        wp_update_attachment_metadata($id, $meta);
+        $resultados[] = array(
+            'id' => $id,
+            'ok' => true,
+            'filesize' => $meta['filesize'] ?? null,
+            'width'    => $meta['width'] ?? null,
+            'height'   => $meta['height'] ?? null,
+        );
+    }
+
+    return rest_ensure_response(array('resultados' => $resultados));
 }
 
 function blokes_replace_media($request) {
