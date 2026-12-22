@@ -8496,6 +8496,9 @@ function superadmin_disco_uso($request) {
     $mb = function ($bytes) { return round($bytes / 1048576, 1); };
 
     $salida = array();
+    $uploads_mb = array();
+    foreach ($uploads_por_blog as $k => $v) $uploads_mb[$k] = $mb($v);
+    $salida['uploads_mb'] = $uploads_mb;
     foreach ($categorias as $k => $v) $salida[$k] = $mb($v);
     $salida['base_datos_mb'] = $mb($db_bytes);
     $otros_mb = array();
