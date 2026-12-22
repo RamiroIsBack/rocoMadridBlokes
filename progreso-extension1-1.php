@@ -17,6 +17,26 @@
 if (!defined('ABSPATH')) exit;
 
 // ============================================================
+//  REST sin caché — 22/12 (Ramiro, velocidad: CDN gratuita de SiteGround
+//  activada hoy mismo). Comprobado con curl: wp-json/blokes/v1/leagues pasa
+//  por el CDN (X-SG-CDN: 1) sin ningún Cache-Control — queda a merced de la
+//  política por defecto del CDN. Estas rutas devuelven datos con sesión,
+//  nonces o el Diario — nunca deben quedar cacheadas para otra persona.
+//  nocache_headers() ya se usaba para /app (más abajo); aquí se aplica a
+//  cualquier respuesta de nuestros namespaces REST.
+// ============================================================
+add_filter('rest_post_dispatch', function($response, $server, $request) {
+    $ruta = $request->get_route();
+    foreach (array('/blokes/v1/', '/progreso/v1/', '/superadmin/v1/', '/timeoff/v1/') as $prefijo) {
+        if (strpos($ruta, $prefijo) === 0) {
+            nocache_headers();
+            break;
+        }
+    }
+    return $response;
+}, 10, 3);
+
+// ============================================================
 //  SPA hosting — serves React app for registered slugs
 // ============================================================
 
