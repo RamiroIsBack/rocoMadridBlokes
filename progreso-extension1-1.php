@@ -1476,6 +1476,15 @@ add_action('rest_api_init', function() {
         'callback'            => 'blokes_replace_media',
         'permission_callback' => function() { return blokes_es_socio(); },
     ));
+
+    // 22/12 (Ramiro, SEO/IA — llms.txt sin enlaces en formato markdown y llms-full.txt
+    // inexistente): escribe un archivo en la raíz del sitio (ABSPATH, fuera de wp-content), solo
+    // de una lista blanca fija — nunca una ruta arbitraria.
+    register_rest_route('blokes/v1', '/escribir-raiz', array(
+        'methods'             => 'POST',
+        'callback'            => 'blokes_escribir_archivo_raiz',
+        'permission_callback' => function() { return blokes_es_socio(); },
+    ));
     register_rest_route('blokes/v1', '/retirados-espacio', array(
         'methods'             => 'GET',
         'callback'            => 'blokes_retirados_espacio_simular',
@@ -4496,6 +4505,37 @@ function blokes_almacenamiento_resumen($request) {
 
 // 22/12: sustituye el archivo de un adjunto ya existente (recompresión de vídeos viejos) sin
 // crear un adjunto nuevo ni cambiar su ID/URL — los blokes que ya enlazan a esa URL no se tocan.
+// 22/12: escribe llms.txt / llms-full.txt en la raíz del sitio (ABSPATH). Solo esos dos nombres
+// — lista blanca fija, nunca una ruta que venga del request.
+function blokes_escribir_archivo_raiz($request) {
+    $archivo = (string) $request->get_param('archivo');
+    $permitidos = array('llms.txt', 'llms-full.txt');
+    if (!in_array($archivo, $permitidos, true)) {
+        return new WP_Error('no_permitido', 'Archivo no permitido.', array('status' => 400));
+    }
+
+    $files = $request->get_file_params();
+    if (empty($files['file'])) {
+        return new WP_Error('no_file', 'Falta el archivo.', array('status' => 400));
+    }
+    $tmp = $files['file']['tmp_name'];
+    if (!is_uploaded_file($tmp)) {
+        return new WP_Error('upload_error', 'Archivo subido no válido.', array('status' => 400));
+    }
+    $contenido = file_get_contents($tmp);
+    if ($contenido === false || strlen($contenido) === 0) {
+        return new WP_Error('read_error', 'No se pudo leer el archivo subido.', array('status' => 500));
+    }
+
+    $ruta = ABSPATH . $archivo;
+    if (file_put_contents($ruta, $contenido) === false) {
+        return new WP_Error('write_error', 'No se pudo escribir en disco.', array('status' => 500));
+    }
+    clearstatcache(true, $ruta);
+
+    return rest_ensure_response(array('ok' => true, 'archivo' => $archivo, 'bytes' => filesize($ruta)));
+}
+
 function blokes_replace_media($request) {
     $id = intval($request->get_param('id'));
     $post = get_post($id);
