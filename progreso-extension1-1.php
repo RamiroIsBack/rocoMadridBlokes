@@ -4482,6 +4482,14 @@ function blokes_upload_image($request) {
         return new WP_Error('no_file', 'No file uploaded.', array('status' => 400));
     }
 
+    // 22/12 (Ramiro, aviso de disco de SiteGround al 80%): tope duro en servidor para que ningún
+    // vídeo sin comprimir se cuele, pase lo que pase en el navegador (móviles viejos, fallo de
+    // compresión, etc.). 20 MB de sobra para un vídeo de 60s a 1280px/2,5 Mbps ya comprimido.
+    $mime_subido = (string) ($files['file']['type'] ?? '');
+    if (strpos($mime_subido, 'video/') === 0 && (int) ($files['file']['size'] ?? 0) > 20 * 1024 * 1024) {
+        return new WP_Error('video_too_large', 'El vídeo pesa demasiado (máximo 20 MB). Compruébalo e inténtalo de nuevo.', array('status' => 413));
+    }
+
     $upload = wp_handle_upload($files['file'], array('test_form' => false));
     if (isset($upload['error'])) {
         return new WP_Error('upload_error', $upload['error'], array('status' => 500));

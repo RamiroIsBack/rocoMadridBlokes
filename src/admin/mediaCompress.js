@@ -7,7 +7,10 @@
 const MAX_LADO_VIDEO = 1280
 const BITRATE_VIDEO = 2_500_000
 const BITRATE_AUDIO = 96_000
-const FPS_SALIDA = 30
+// 22/12 (Ramiro, los 17 vídeos de diciembre llegaron todos sin comprimir): bajado de 30 a 24 fps
+// para reducir en un 20% el número de seeks/frames que hay que extraer uno a uno — en móvil
+// (iPhone/Android) ese bucle de seek+draw es el cuello de botella real, no el bitrate de salida.
+const FPS_SALIDA = 24
 const DURACION_MAXIMA_SEC = 60
 
 export function soportaWebCodecs() {
@@ -135,8 +138,12 @@ async function comprimirVideoWebCodecs(file, { maxDurationSec, onProgress }) {
       output: (chunk, meta) => muxerFinal.addVideoChunk(chunk, meta),
       error: (e) => { errorEncoder = e }
     })
+    // 22/12: antes 'avc1.640028' (High profile, nivel 4.0) — algunos encoders de hardware de
+    // móvil (sobre todo Android de gama media) no lo soportan y VideoEncoder.configure() lanza
+    // NotSupportedError. Baseline nivel 3.1 es el perfil H.264 más compatible y cubre de sobra
+    // 1280px de lado largo a 24 fps.
     videoEncoder.configure({
-      codec: 'avc1.640028',
+      codec: 'avc1.42001f',
       width: ancho,
       height: alto,
       bitrate: BITRATE_VIDEO,
@@ -261,14 +268,23 @@ export async function comprimirVideo(file, { maxDurationSec = DURACION_MAXIMA_SE
     try {
       return await comprimirVideoWebCodecs(file, { maxDurationSec, onProgress })
     } catch (errWebCodecs) {
+      // 22/12: antes este error se perdía sin más (se sube el original sin saber por qué falló
+      // la compresión). Lo dejamos en consola para poder diagnosticarlo la próxima vez.
+      console.error('[comprimirVideo] WebCodecs falló, probando ffmpeg.wasm:', errWebCodecs?.name, errWebCodecs?.message)
       try {
         return await comprimirVideoFfmpeg(file, { maxDurationSec, onProgress })
-      } catch {
+      } catch (errFfmpeg) {
+        console.error('[comprimirVideo] ffmpeg.wasm también falló:', errFfmpeg?.name, errFfmpeg?.message)
         throw errWebCodecs
       }
     }
   }
-  return comprimirVideoFfmpeg(file, { maxDurationSec, onProgress })
+  try {
+    return await comprimirVideoFfmpeg(file, { maxDurationSec, onProgress })
+  } catch (errFfmpeg) {
+    console.error('[comprimirVideo] ffmpeg.wasm falló (sin WebCodecs):', errFfmpeg?.name, errFfmpeg?.message)
+    throw errFfmpeg
+  }
 }
 
 /**
@@ -276,7 +292,7 @@ export async function comprimirVideo(file, { maxDurationSec = DURACION_MAXIMA_SE
  * JPEG a la calidad indicada. Si el resultado no es más pequeño que el original (fotos ya
  * pequeñas), se devuelve el archivo original sin tocar.
  */
-export function comprimirFoto(file, { maxLado = 2000, calidad = 0.82 } = {}) {
+export function comprimirFoto(file, { maxLado = 1600, calidad = 0.78 } = {}) {
   return new Promise((resolve, reject) => {
     const img = new Image()
     const url = URL.createObjectURL(file)
@@ -315,6 +331,23 @@ export function comprimirFoto(file, { maxLado = 2000, calidad = 0.82 } = {}) {
     }
     img.src = url
   })
+}
+
+// 22/12 (Ramiro, 4 HEIC de 16 MB que el navegador no mostraba): el <canvas> de comprimirFoto no
+// puede leer HEIC fuera de Safari (no hay decodificador nativo), así que hay que pasarlo a JPEG
+// ANTES de intentar comprimir. heic2any se carga perezosa (import() dinámico) solo si hace falta.
+export function esHeic(file) {
+  const tipo = (file.type || '').toLowerCase()
+  if (tipo === 'image/heic' || tipo === 'image/heif') return true
+  if (tipo === '') return /\.hei[cf]$/i.test(file.name || '')
+  return false
+}
+
+export async function convertirHeicAJpg(file) {
+  const heic2any = (await import('heic2any')).default
+  const blob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.9 })
+  const salida = Array.isArray(blob) ? blob[0] : blob
+  return new File([salida], renombrarExtension(file.name, 'jpg'), { type: 'image/jpeg' })
 }
 
 export { DURACION_MAXIMA_SEC }

@@ -42,10 +42,26 @@ export function useLeague() {
     setLoading(false)
   }, [])
 
+  // 22/12 (Ramiro, CPU de SiteGround por encima del límite de 1.000 s/h): antes sondeaba cada
+  // 30s SIEMPRE, incluso con la pestaña en segundo plano. Ahora cada 5 min, y solo mientras la
+  // pestaña está visible (en segundo plano se para del todo y se retoma al volver a mirarla).
   useEffect(() => {
-    fetchAll()
-    const interval = setInterval(fetchAll, 30000)
-    return () => clearInterval(interval)
+    let interval = null
+    const empezar = () => {
+      fetchAll()
+      interval = setInterval(fetchAll, 300000)
+    }
+    const parar = () => { if (interval) { clearInterval(interval); interval = null } }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') empezar()
+      else parar()
+    }
+    if (document.visibilityState === 'visible') empezar()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      parar()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [fetchAll])
 
   const markSeen = useCallback(async () => {

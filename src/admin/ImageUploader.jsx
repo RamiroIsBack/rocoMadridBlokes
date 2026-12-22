@@ -1,6 +1,11 @@
 import { useState } from 'react'
 import { getAdminHeaders } from '../hooks/useWordPressPosts'
-import { comprimirVideo, comprimirFoto, obtenerDuracionVideo, DURACION_MAXIMA_SEC } from './mediaCompress'
+import { comprimirVideo, comprimirFoto, obtenerDuracionVideo, DURACION_MAXIMA_SEC, esHeic, convertirHeicAJpg } from './mediaCompress'
+
+// 22/12 (Ramiro, espacio de disco): si falla la compresión de vídeo, antes se subía el original
+// tal cual (hasta 100+ MB). Ahora: si el original ya pesa poco, se sube igual; si no, se bloquea
+// en vez de llenar el disco.
+const MAX_VIDEO_ORIGINAL_SIN_COMPRIMIR = 15 * 1024 * 1024
 import './ImageUploader.css'
 
 const WORDPRESS_URL = import.meta.env.VITE_WORDPRESS_URL || 'https://rocomadrid.com'
@@ -62,7 +67,7 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 6, already
     }
 
     const aceptados = []
-    for (const file of limitedFiles) {
+    for (let file of limitedFiles) {
       if (file.type.startsWith('video/')) {
         try {
           const duracion = await obtenerDuracionVideo(file)
@@ -73,6 +78,13 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 6, already
           }
         } catch {
           // No se pudo leer la duración (formato raro) — se acepta igual, se intentará comprimir.
+        }
+      } else if (esHeic(file)) {
+        try {
+          file = await convertirHeicAJpg(file)
+        } catch {
+          setError(`No se pudo convertir "${file.name}" (HEIC). Prueba a exportarlo como JPG antes de subirlo.`)
+          continue
         }
       }
       aceptados.push(file)
@@ -126,6 +138,13 @@ export default function ImageUploader({ onImagesUploaded, maxImages = 6, already
             })
             if (comprimido && comprimido.size > 0) fileASubir = comprimido
           } catch {
+            // 22/12: si no se pudo comprimir, YA NO se sube el original sin más (llenaba el
+            // disco). Si el original ya pesa poco, se sube igual; si no, se bloquea este archivo.
+            if (original.size > MAX_VIDEO_ORIGINAL_SIN_COMPRIMIR) {
+              avisos.push(`"${original.name}" no se pudo comprimir y pesa ${formatoMB(original.size)} — no se ha subido. Pide a quien lo grabó que lo recorte o lo comprima antes de subirlo.`)
+              setUploadProgress(prev => { const copia = { ...prev }; delete copia[i]; return copia })
+              continue
+            }
             avisos.push(`No se pudo comprimir "${original.name}" — se sube el original (${formatoMB(original.size)}).`)
           }
         } else {
