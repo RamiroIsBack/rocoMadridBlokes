@@ -120,11 +120,22 @@ export default function ImageGallery({ images, title, cardHover }) {
   const didSwipe = useRef(false)
 
   // Normalize images to array of objects with url and isVideo
+  // 22/12 (Ramiro, velocidad — CLS 0,21 e imágenes sin ancho/alto): thumbUrl/width/height vienen
+  // de useWordPressPosts.js (tamaño "medium" de WordPress) — en la tarjeta/lista se usa thumbUrl
+  // con su ancho/alto reales para que el navegador reserve el hueco sin esperar a la descarga; el
+  // lightbox (abrir a pantalla completa) sigue usando siempre `url`, el tamaño completo.
   const normalizedImages = (images || []).map(img => {
     if (typeof img === 'string') {
-      return { url: img, isVideo: false }
+      return { url: img, thumbUrl: img, width: null, height: null, isVideo: false }
     }
-    return { url: img.url || img, isVideo: img.isVideo || false }
+    const url = img.url || img
+    return {
+      url,
+      thumbUrl: img.thumbUrl || url,
+      width: img.width || null,
+      height: img.height || null,
+      isVideo: img.isVideo || false
+    }
   })
 
   // Lock body scroll when lightbox is open
@@ -230,7 +241,9 @@ export default function ImageGallery({ images, title, cardHover }) {
             <CardVideo src={singleMedia.url} className="gallery__image" alt={`Vídeo del problema: ${title}`} cardHover={cardHover} />
           ) : (
             <img
-              src={singleMedia.url}
+              src={singleMedia.thumbUrl}
+              width={singleMedia.width || undefined}
+              height={singleMedia.height || undefined}
               alt={`Imagen del problema: ${title}`}
               className="gallery__image"
               loading="lazy"
@@ -299,7 +312,9 @@ export default function ImageGallery({ images, title, cardHover }) {
             <CardVideo src={currentMedia.url} className="gallery__image" alt={`Vídeo ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`} cardHover={cardHover} />
           ) : (
             <img
-              src={currentMedia.url}
+              src={currentMedia.thumbUrl}
+              width={currentMedia.width || undefined}
+              height={currentMedia.height || undefined}
               alt={`Imagen ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`}
               className="gallery__image"
               loading="lazy"

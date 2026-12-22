@@ -224,9 +224,18 @@ export function useWordPressPosts() {
                             if (post._embedded && post._embedded['wp:featuredmedia'] && post._embedded['wp:featuredmedia'][0]) {
                                 const featuredMedia = post._embedded['wp:featuredmedia'][0]
                                 const isVideo = featuredMedia.mime_type && featuredMedia.mime_type.startsWith('video/')
+                                // 22/12 (Ramiro, velocidad — PageSpeed móvil 61, "descarga 30MB al abrir"):
+                                // la lista/mapa de tarjetas no necesita la foto a tamaño completo — usa
+                                // "medium" (800px) si WordPress ya la generó, y cae a la original si no
+                                // (fotos de antes del arreglo de Ajustes>Medios que aún no se regeneraron).
+                                const sizesF = featuredMedia.media_details?.sizes || {}
+                                const mediumF = sizesF.medium
                                 images.push({
                                     id: featuredMedia.id,
                                     url: featuredMedia.source_url,
+                                    thumbUrl: mediumF?.source_url || featuredMedia.source_url,
+                                    width: mediumF?.width || featuredMedia.media_details?.width || null,
+                                    height: mediumF?.height || featuredMedia.media_details?.height || null,
                                     isVideo
                                 })
                             }
@@ -249,9 +258,15 @@ export function useWordPressPosts() {
                                     }
 
                                     if (mediaUrl && !images.some(i => i.url === mediaUrl)) {
+                                        // ACF "Array"/"standard" format trae tamaños sueltos tipo
+                                        // img.sizes.medium + img.sizes['medium-width']/['medium-height'].
+                                        const acfSizes = img.sizes || {}
                                         images.push({
                                             id: img.id || null,
                                             url: mediaUrl,
+                                            thumbUrl: !isVideo ? (acfSizes.medium || mediaUrl) : mediaUrl,
+                                            width: !isVideo ? (acfSizes['medium-width'] || img.width || null) : null,
+                                            height: !isVideo ? (acfSizes['medium-height'] || img.height || null) : null,
                                             isVideo
                                         })
                                     }
