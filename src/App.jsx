@@ -1,25 +1,29 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { useState, useMemo, useEffect, useRef, useCallback, Suspense, lazy } from 'react'
 import { BrowserRouter, Routes, Route, Link, NavLink, Navigate, useLocation } from 'react-router-dom'
 import MainPage from './pages/MainPage'
-import BlokeManagerPage from './admin/BlokeManagerPage'
-import StatsPage from './pages/StatsPage'
-import TareasIndexPage from './pages/TareasIndexPage'
-import OrganizacionPage from './pages/OrganizacionPage'
-import UserStatsPage from './pages/UserStatsPage'
-import ProgresoPage from './pages/ProgresoPage'
-import ProgresoIndexPage from './pages/ProgresoIndexPage'
-import MiClaseTab from './pages/MiClaseTab'
-import EntrenamientosPage from './pages/EntrenamientosPage'
-import SuperAdminPage from './pages/SuperAdminPage'
-import SupervisionPage from './pages/SupervisionPage'
-import FichajePage from './pages/FichajePage'
-import TimeOffPage from './pages/TimeOffPage'
-import LeaguesPage from './pages/LeaguesPage'
-import EventosPage from './pages/EventosPage'
-import CompePage from './pages/CompePage'
-import CompeDirectoPage from './pages/CompeDirectoPage'
-import InstalarPage from './pages/InstalarPage'
-import DiarioPage from './pages/DiarioPage'
+// 22/12 (Ramiro, velocidad — PageSpeed móvil /blokes/ 61, "~835 KB de JS sin usar"): un
+// escalador que solo mira la lista/mapa no necesita descargar Tareas/setter, Supervisión,
+// Compe, Superadmin, etc. Solo MainPage ("/") se carga por adelantado; el resto se parte en
+// su propio trozo de JS y se descarga la primera vez que se visita esa ruta.
+const BlokeManagerPage = lazy(() => import('./admin/BlokeManagerPage'))
+const StatsPage = lazy(() => import('./pages/StatsPage'))
+const TareasIndexPage = lazy(() => import('./pages/TareasIndexPage'))
+const OrganizacionPage = lazy(() => import('./pages/OrganizacionPage'))
+const UserStatsPage = lazy(() => import('./pages/UserStatsPage'))
+const ProgresoPage = lazy(() => import('./pages/ProgresoPage'))
+const ProgresoIndexPage = lazy(() => import('./pages/ProgresoIndexPage'))
+const MiClaseTab = lazy(() => import('./pages/MiClaseTab'))
+const EntrenamientosPage = lazy(() => import('./pages/EntrenamientosPage'))
+const SuperAdminPage = lazy(() => import('./pages/SuperAdminPage'))
+const SupervisionPage = lazy(() => import('./pages/SupervisionPage'))
+const FichajePage = lazy(() => import('./pages/FichajePage'))
+const TimeOffPage = lazy(() => import('./pages/TimeOffPage'))
+const LeaguesPage = lazy(() => import('./pages/LeaguesPage'))
+const EventosPage = lazy(() => import('./pages/EventosPage'))
+const CompePage = lazy(() => import('./pages/CompePage'))
+const CompeDirectoPage = lazy(() => import('./pages/CompeDirectoPage'))
+const InstalarPage = lazy(() => import('./pages/InstalarPage'))
+const DiarioPage = lazy(() => import('./pages/DiarioPage'))
 import { setVerComo, clearVerComo } from './utils/verComo'
 import { useCompletions } from './hooks/useCompletions'
 import { getTema, setTema } from './utils/theme'
@@ -571,6 +575,11 @@ export default function App() {
         </header>
 
         <main className="app-main">
+          <Suspense fallback={
+            <div className="spinner-container" role="status" aria-label="Cargando">
+              <div className="spinner" />
+            </div>
+          }>
           <Routes>
             <Route path="/" element={<MainPage />} />
             <Route path="/progreso" element={<ProgresoIndexPage />}>
@@ -606,6 +615,7 @@ export default function App() {
                 contenido en blanco — sin catch-all, react-router no renderiza nada. */}
             <Route path="*" element={<PaginaNoExiste />} />
           </Routes>
+          </Suspense>
         </main>
 
         {logoutOpen && (
