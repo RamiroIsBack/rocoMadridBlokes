@@ -2,97 +2,26 @@ import { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import './ImageGallery.css'
 
-// 5/12 (Ramiro): preview del vídeo de una tarjeta — en ordenador al pasar el ratón, en móvil/
-// tablet con la tarjeta centrada en pantalla al hacer scroll ("como YouTube"). Coordinador a
-// nivel de módulo (no de componente): solo UN vídeo de tarjeta puede estar reproduciéndose a la
-// vez en toda la página — no hace falta Context para esto, con una variable de módulo compartida
-// basta, y es lo más simple que pide este codebase para algo tan puntual.
-let elementoVideoActivo = null
-function pararOtrosVideos(exceptoEl) {
-  if (elementoVideoActivo && elementoVideoActivo !== exceptoEl) {
-    try { elementoVideoActivo.pause(); elementoVideoActivo.currentTime = 0 } catch { /* noop */ }
-  }
-  elementoVideoActivo = exceptoEl
-}
-function prefiereSinReproduccionAuto() {
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches || !!navigator.connection?.saveData
-  } catch { return false }
-}
-// Mismo criterio que ya usa ImageGallery.css (`@media (hover: none) and (pointer: coarse)`)
-// para distinguir táctil de ordenador — aquí en JS para decidir cuál de los dos preview usar.
-function esDispositivoTactil() {
-  try { return window.matchMedia('(hover: none)').matches } catch { return false }
-}
-
-// Vídeo embebido en una tarjeta: primer fotograma en reposo (preload="metadata" + fragmento
-// #t=0.1, sin pedir el vídeo entero de golpe), con el preview (silencioso, en bucle de 10 s,
-// máximo un vídeo a la vez) solo al pasar el ratón (ordenador) o al quedar centrado en pantalla
-// durante el scroll (móvil/tablet, umbral 0,6). Nunca se reproduce solo con "reducir
-// movimiento" o ahorro de datos — en reposo. Tocar/hacer clic sigue abriendo el lightbox de
-// siempre con sonido; esto es solo el preview silencioso de la propia tarjeta.
-function CardVideo({ src, className, alt, cardHover }) {
-  const videoRef = useRef(null)
-  const wrapRef = useRef(null)
-  const [centrada, setCentrada] = useState(false)
-
-  useEffect(() => {
-    if (!esDispositivoTactil()) return
-    const el = wrapRef.current
-    if (!el) return
-    const obs = new IntersectionObserver(
-      entries => entries.forEach(entry => setCentrada(entry.isIntersecting && entry.intersectionRatio >= 0.6)),
-      { threshold: [0, 0.6, 1] }
-    )
-    obs.observe(el)
-    return () => obs.disconnect()
-  }, [])
-
-  // Móvil/tablet: autoplay automático al centrarse en el scroll — esto SÍ lo frena "reducir
-  // movimiento"/ahorro de datos, tal cual estaba.
-  useEffect(() => {
-    const v = videoRef.current
-    if (!v || !centrada || prefiereSinReproduccionAuto()) return
-    pararOtrosVideos(v)
-    v.play().catch(() => { /* noop — autoplay bloqueado, se queda en el primer fotograma */ })
-    return () => { if (v) { v.pause(); v.currentTime = 0 } }
-  }, [centrada])
-
-  // 6/12 (Ramiro): hover de ordenador en CUALQUIER parte de la tarjeta (prop `cardHover`, la
-  // pone EventCard al pasar el ratón por toda la tarjeta, no solo por encima de la imagen) — es
-  // una acción explícita del usuario, así que "reducir movimiento" NO la frena (esa preferencia
-  // solo frena el autoplay automático del móvil, arriba). Sigue sin reaccionar en táctil (ahí
-  // ya manda el centrado por scroll).
-  useEffect(() => {
-    if (esDispositivoTactil()) return
-    const v = videoRef.current
-    if (!v) return
-    if (cardHover) {
-      pararOtrosVideos(v)
-      v.play().catch(() => { /* noop */ })
-    } else {
-      v.pause()
-      v.currentTime = 0
-    }
-  }, [cardHover])
-
-  const onTimeUpdate = () => {
-    const v = videoRef.current
-    if (v && v.currentTime >= 10) v.currentTime = 0
-  }
-
+// 22/12 (Ramiro, velocidad — PageSpeed descarga 129 MB al abrir /blokes, "casi todo mp4 de las
+// tarjetas"): la lista/mapa de tarjetas ya NO reproduce nada — ni al pasar el ratón ni al
+// centrarse en el scroll. preload="none" + un póster fijo (foto propia del bloke si tiene otra
+// imagen; si no hay ninguna, sin póster) para que el navegador no pida ni un byte del vídeo
+// hasta que el usuario toque/abra la ficha (el lightbox de abajo, que ya reproducía el vídeo
+// completo con controles). width/height (cuando WordPress los tiene) reservan el hueco para
+// evitar el salto de layout; ver también el aspect-ratio de respaldo en ImageGallery.css.
+function CardVideo({ src, poster, width, height, className, alt }) {
   return (
-    <div ref={wrapRef} className="gallery__video-wrap">
+    <div className="gallery__video-wrap">
       <video
-        ref={videoRef}
-        src={`${src}#t=0.1`}
+        src={src}
+        poster={poster || undefined}
+        width={width || undefined}
+        height={height || undefined}
         className={className}
         muted
         playsInline
-        loop
-        preload="metadata"
+        preload="none"
         aria-label={alt}
-        onTimeUpdate={onTimeUpdate}
       />
       <span className="gallery__play-badge" aria-hidden="true">▶</span>
     </div>
@@ -104,9 +33,9 @@ function CardVideo({ src, className, alt, cardHover }) {
  * Clicking opens a lightbox with larger image and navigation.
  * Supports touch swipe for navigation on mobile.
  *
- * @param {{ images: Array<{url: string, isVideo?: boolean} | string>, title: string, cardHover?: boolean }} props
+ * @param {{ images: Array<{url: string, isVideo?: boolean} | string>, title: string }} props
  */
-export default function ImageGallery({ images, title, cardHover }) {
+export default function ImageGallery({ images, title }) {
   const [currentIndex, setCurrentIndex] = useState(0)
   const [isHovering, setIsHovering] = useState(false)
   const [lightboxOpen, setLightboxOpen] = useState(false)
@@ -137,6 +66,10 @@ export default function ImageGallery({ images, title, cardHover }) {
       isVideo: img.isVideo || false
     }
   })
+
+  // Póster del vídeo de la tarjeta: la primera foto propia del bloke que no sea vídeo (si no
+  // tiene ninguna, sin póster — el play badge se ve igual sobre fondo vacío).
+  const posterParaVideo = normalizedImages.find(i => !i.isVideo)?.thumbUrl || null
 
   // Lock body scroll when lightbox is open
   useEffect(() => {
@@ -238,7 +171,7 @@ export default function ImageGallery({ images, title, cardHover }) {
           onMouseLeave={() => setIsHovering(false)}
         >
           {isVideo ? (
-            <CardVideo src={singleMedia.url} className="gallery__image" alt={`Vídeo del problema: ${title}`} cardHover={cardHover} />
+            <CardVideo src={singleMedia.url} poster={posterParaVideo} width={singleMedia.width} height={singleMedia.height} className="gallery__image" alt={`Vídeo del problema: ${title}`} />
           ) : (
             <img
               src={singleMedia.thumbUrl}
@@ -309,7 +242,7 @@ export default function ImageGallery({ images, title, cardHover }) {
           onClick={() => { if (!didSwipe.current) openLightbox() }}
         >
           {isCurrentVideo ? (
-            <CardVideo src={currentMedia.url} className="gallery__image" alt={`Vídeo ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`} cardHover={cardHover} />
+            <CardVideo src={currentMedia.url} poster={posterParaVideo} width={currentMedia.width} height={currentMedia.height} className="gallery__image" alt={`Vídeo ${currentIndex + 1} de ${normalizedImages.length} del problema: ${title}`} />
           ) : (
             <img
               src={currentMedia.thumbUrl}

@@ -61,6 +61,16 @@
     line-height: 0; /* evita un hueco bajo el vídeo por el line-height heredado */
 }
 
+/* 22/12 (Ramiro, CLS 0,204 — "tarjetas de vídeo sin alto reservado"): un <video> sin
+   width/height HTML no tiene relación de aspecto propia hasta que carga metadatos, así que sin
+   esto su caja mide 0 (o el 2:1 por defecto del navegador) y da un salto cuando por fin se sabe
+   el tamaño real. `auto 9 / 16` usa el width/height reales cuando existen (la mayoría de los
+   vídeos de blokes son verticales) y solo cae al 9:16 de respaldo si no hay ninguno — en ambos
+   casos el max-height de abajo recorta al mismo alto final, así que no hay salto. */
+.gallery__video-wrap video {
+    aspect-ratio: auto 9 / 16;
+}
+
 /* ▶ pequeño siempre visible en reposo (primer fotograma quieto) — el aviso completo
    "Click para reproducir" sigue siendo solo al pasar el ratón/tocar (ver .gallery__zoom-hint). */
 .gallery__play-badge {

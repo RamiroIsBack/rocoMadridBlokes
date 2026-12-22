@@ -260,13 +260,18 @@ export function useWordPressPosts() {
                                     if (mediaUrl && !images.some(i => i.url === mediaUrl)) {
                                         // ACF "Array"/"standard" format trae tamaños sueltos tipo
                                         // img.sizes.medium + img.sizes['medium-width']/['medium-height'].
+                                        // 22/12 (Ramiro, CLS — "tarjetas de vídeo sin alto reservado"): el
+                                        // vídeo también puede traer width/height reales (WordPress los
+                                        // saca con getID3 igual que de una foto) cuando sí se regeneraron
+                                        // los metadatos — antes se forzaba null solo por ser vídeo y nunca
+                                        // se reservaba su hueco.
                                         const acfSizes = img.sizes || {}
                                         images.push({
                                             id: img.id || null,
                                             url: mediaUrl,
                                             thumbUrl: !isVideo ? (acfSizes.medium || mediaUrl) : mediaUrl,
-                                            width: !isVideo ? (acfSizes['medium-width'] || img.width || null) : null,
-                                            height: !isVideo ? (acfSizes['medium-height'] || img.height || null) : null,
+                                            width: !isVideo ? (acfSizes['medium-width'] || img.width || null) : (img.width || null),
+                                            height: !isVideo ? (acfSizes['medium-height'] || img.height || null) : (img.height || null),
                                             isVideo
                                         })
                                     }
