@@ -23754,6 +23754,12 @@ function progreso_equip_get_config() {
         'zonasCatalog' => progreso_equip_zonas_catalog(),
         'grades'       => progreso_equip_grades(),
         'taskTypes'    => progreso_equip_task_types(),
+        // 22/12 (bug: "quitar_bloques"/"quitar_densidad" salían con el id en vez del nombre en
+        // tarjetas de tareas ya asignadas de un tipo que luego se desactivó): 'taskTypes' (arriba)
+        // sigue solo con los activos, a propósito (el buscador de "+ Tarea" no debe dejar elegir
+        // un tipo desactivado) — esta lista completa es solo para que el frontend resuelva el
+        // NOMBRE de tareas YA CREADAS, nunca para elegir una nueva.
+        'taskTypesTodos' => progreso_equip_task_types(true),
         // 19/12 ("Cada día hasta terminar"): ciclo abierto + historial por tipo de tarea en modo
         // 'ciclo', para el progreso en la tarjeta y el botón "Terminado del todo".
         'ciclos'       => progreso_equip_ciclos_catalogo(),
@@ -26020,6 +26026,84 @@ function progreso_equip_create_worker($request) {
     return rest_ensure_response(array('success' => true, 'id' => $wpdb->insert_id));
 }
 
+// 22/12 (Ramiro — "los cambios en la ficha no llegan a las semanas ya creadas"): al guardar
+// blocksMin/blocksMax o el patrón de bloques de un equipador, actualiza también la semana en
+// curso y las futuras (nunca una ya pasada/archivada, nunca una de prueba): ajusta el min-max
+// de la asignación y crea los bloques "sin especificar" que falten según el patrón NUEVO —
+// nunca borra ni toca los que ya estén hechos o movidos a mano, solo añade lo que falte.
+function progreso_equip_sincronizar_ficha_a_semanas($worker_id) {
+    global $wpdb;
+    $worker = $wpdb->get_row($wpdb->prepare(
+        "SELECT * FROM " . progreso_equip_table('workers') . " WHERE id = %d", $worker_id
+    ), ARRAY_A);
+    if (!$worker) return;
+    $hoy_lunes = progreso_equip_monday_of(current_time('Y-m-d'));
+    $assignments_table = progreso_equip_table('assignments');
+    $weeks_table = progreso_equip_table('weeks');
+    $filas = $wpdb->get_results($wpdb->prepare(
+        "SELECT a.id, a.blocks_objetivo, wk.start_date FROM {$assignments_table} a
+         JOIN {$weeks_table} wk ON wk.id = a.week_id
+         WHERE a.worker_id = %d AND a.removed_at IS NULL
+           AND wk.is_test = 0 AND wk.archived = 0 AND wk.start_date >= %s",
+        $worker_id, $hoy_lunes
+    ), ARRAY_A);
+    if (!$filas) return;
+    $patron = progreso_equip_decodificar_patron_bloques($worker['block_pattern'] ?? null);
+    $patron_total = array_sum($patron);
+    $blocks_min = intval($worker['blocks_min']); $blocks_max = intval($worker['blocks_max']);
+    $target_sin_patron = !empty($worker['time_per_block_min']) ? max($blocks_min, $blocks_max) : null;
+    foreach ($filas as $f) {
+        $assignment_id = intval($f['id']);
+        $wpdb->update($assignments_table,
+            array('blocks_min' => $blocks_min, 'blocks_max' => $blocks_max),
+            array('id' => $assignment_id), array('%d', '%d'), array('%d')
+        );
+        if ($patron_total > 0) {
+            progreso_equip_sincronizar_patron_a_semana($assignment_id, $worker_id, $f['start_date']);
+        }
+        $target = $patron_total > 0 ? $patron_total : $target_sin_patron;
+        if ($target === null) continue;
+        $ya_creados = intval($wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
+        )));
+        $wpdb->update($assignments_table,
+            array('blocks_objetivo' => max(0, $target - $ya_creados)),
+            array('id' => $assignment_id), array('%d'), array('%d')
+        );
+    }
+}
+
+// 22/12: crea solo lo que falte del patrón en una semana ya existente (por TOTAL, no por
+// fecha exacta, para no duplicar si ya se movió un bloque a mano a otro día).
+function progreso_equip_sincronizar_patron_a_semana($assignment_id, $worker_id, $week_start) {
+    global $wpdb;
+    $worker = $wpdb->get_row($wpdb->prepare("SELECT block_pattern FROM " . progreso_equip_table('workers') . " WHERE id = %d", $worker_id), ARRAY_A);
+    if (!$worker) return 0;
+    $patron = progreso_equip_decodificar_patron_bloques($worker['block_pattern'] ?? null);
+    $patron_total = array_sum($patron);
+    if ($patron_total <= 0) return 0;
+    $ya_tiene = intval($wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d AND grade_color = 'SIN_DEFINIR'", $assignment_id
+    )));
+    $faltan = max(0, $patron_total - $ya_tiene);
+    if ($faltan <= 0) return 0;
+    $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+    $dates = progreso_equip_worker_pattern_work_dates($worker_id, $week_start);
+    $bloques_creados = 0;
+    foreach ($patron as $code => $n) {
+        if ($bloques_creados >= $faltan) break;
+        if (!isset($day_offset[$code])) continue;
+        $fecha_bruta = date('Y-m-d', strtotime($week_start) + $day_offset[$code] * 86400);
+        $fecha_destino = progreso_equip_fecha_patron_bloque($fecha_bruta, $dates);
+        if ($fecha_destino === null) continue;
+        for ($i = 0; $i < $n && $bloques_creados < $faltan; $i++) {
+            progreso_equip_insertar_bloque_sin_especificar($assignment_id, $fecha_destino);
+            $bloques_creados++;
+        }
+    }
+    return $bloques_creados;
+}
+
 function progreso_equip_update_worker($request) {
     global $wpdb;
     $id = intval($request['id']);
@@ -26070,6 +26154,11 @@ function progreso_equip_update_worker($request) {
     }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('workers'), $upd, array('id' => $id), $fmt, array('%d'));
+    // 22/12: si cambia el objetivo (min/max) o el patrón, la semana en curso y las futuras
+    // tienen que enterarse — ver progreso_equip_sincronizar_ficha_a_semanas().
+    if (isset($upd['blocks_min']) || isset($upd['blocks_max']) || isset($upd['block_pattern'])) {
+        progreso_equip_sincronizar_ficha_a_semanas($id);
+    }
     return rest_ensure_response(array('success' => true));
 }
 
@@ -26676,13 +26765,17 @@ function progreso_equip_worker_pattern_work_dates($worker_id, $start_date) {
 
 // 21/12 (patrón semanal de bloques, punto 2): inserta un bloque "sin especificar" (solo día +
 // persona, sin color ni subzona — mismos valores que progreso_equip_create_block() cuando
-// sinEspecificar=true) ya fijado a $date (pinned=1), para que progreso_equip_recalcular_
-// apilado_semana() no lo mueva de día. Devuelve el id insertado.
-function progreso_equip_insertar_bloque_sin_especificar($assignment_id, $date) {
+// sinEspecificar=true) ya fijado a $date (pinned=1 por defecto), para que progreso_equip_
+// recalcular_apilado_semana() no lo mueva de día. Devuelve el id insertado.
+// 22/12 (Ramiro — "objetivo sin días, crea igualmente las tarjetas"): $pinned=false + $date=null
+// para quien no tiene patrón de días pero sí objetivo de bloques — la tarjeta existe ya, pero
+// sin día fijo todavía; el reparto normal le pone uno según hueco libre, igual que un bloque
+// cualquiera recién creado.
+function progreso_equip_insertar_bloque_sin_especificar($assignment_id, $date, $pinned = true) {
     global $wpdb;
     $wpdb->insert(progreso_equip_table('blocks'), array(
         'assignment_id' => $assignment_id, 'subzone' => 0, 'grade_color' => 'SIN_DEFINIR',
-        'hold_set_ids' => '', 'is_traverse' => 0, 'done' => 0, 'pinned' => 1, 'uploaded_webapp' => 0,
+        'hold_set_ids' => '', 'is_traverse' => 0, 'done' => 0, 'pinned' => $pinned ? 1 : 0, 'uploaded_webapp' => 0,
         'created_at' => current_time('mysql'), 'block_date' => $date,
         'sort_order' => progreso_equip_siguiente_sort_order($assignment_id), 'tipo' => 'bloke',
     ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%s', '%d', '%s'));
@@ -26768,6 +26861,10 @@ function progreso_equip_create_week($request) {
     $cerrados = blokes_club_days_cerrados($start_date, date('Y-m-d', strtotime($start_date) + 6 * 86400));
 
     // 1. Una fila de asignación por trabajador + sus días reales de trabajo.
+    // 22/12: hoisted desde más abajo (antes "$warnings = array();" se declaraba después del
+    // bucle de abajo) — el patrón de bloques necesita poder avisar aquí mismo si un día del
+    // patrón cae en festivo/cierre.
+    $warnings = array();
     $crew = array();
     $created_assignments = array();
     foreach ($assignments_in as $a) {
@@ -26827,14 +26924,22 @@ function progreso_equip_create_week($request) {
         // (que puede llevar el cambio puntual de work_days de esta semana) — si no, un cambio de
         // horario de esta semana concreta (o uno que se quedó desactualizado) puede mandar un
         // bloque de patrón a un día que la persona en realidad no trabaja.
+        $bloques_creados = 0;
         if ($patron_total > 0) {
             $patron_dates = progreso_equip_worker_pattern_work_dates($worker_id, $start_date);
-            $bloques_creados = 0;
             foreach ($patron as $code => $n) {
                 if (!isset($day_offset[$code])) continue;
                 $fecha_bruta = date('Y-m-d', strtotime($start_date) + $day_offset[$code] * 86400);
                 $fecha_destino = progreso_equip_fecha_patron_bloque($fecha_bruta, $patron_dates);
                 if ($fecha_destino === null) continue;
+                // 22/12 (Ramiro — "si el día del patrón cae en festivo, avisa"): si ese día de
+                // SIEMPRE de la persona está cerrado esta semana en concreto (festivo/cierre del
+                // calendario del club), que no pase desapercibido que esos bloques se movieron
+                // solos a otro día, en vez de ponerlos ahí sin más.
+                if ($fecha_destino !== $fecha_bruta && isset($cerrados[$fecha_bruta])) {
+                    $warnings[] = "{$worker['name']}: el {$n} bloque(s) del patrón del " . date('d/m', strtotime($fecha_bruta))
+                        . ' cae en festivo/cierre — movido(s) al ' . date('d/m', strtotime($fecha_destino)) . '.';
+                }
                 for ($i = 0; $i < $n; $i++) {
                     progreso_equip_insertar_bloque_sin_especificar($assignment_id, $fecha_destino);
                     $bloques_creados++;
@@ -26846,12 +26951,23 @@ function progreso_equip_create_week($request) {
                     array('id' => $assignment_id), array('%d'), array('%d')
                 );
             }
+        } elseif ($blocks_objetivo_default !== null && $blocks_objetivo_default > 0) {
+            // 22/12 (Ramiro — "si el objetivo no tiene días, crea igualmente las tarjetas sin
+            // especificar"): alguien sin patrón de días (p. ej. Edu: 3 bloques sin día fijo) solo
+            // tenía el número en la cabecera, sin tarjetas de verdad en la pila — ahora se crean
+            // igual que con el patrón, pero SIN fijar ningún día (pinned=false): el reparto
+            // normal (progreso_equip_recalcular_apilado_semana) les pone día según hueco libre.
+            for ($i = 0; $i < $blocks_objetivo_default; $i++) {
+                progreso_equip_insertar_bloque_sin_especificar($assignment_id, null, false);
+                $bloques_creados++;
+            }
+            $wpdb->update($assignments_table, array('blocks_objetivo' => 0), array('id' => $assignment_id), array('%d'), array('%d'));
         }
 
         $crew[$worker_id] = array(
             'worker' => $worker, 'assignment_id' => $assignment_id, 'dates' => $dates,
             'subzones' => $a_subzones, 'blocks_min' => $blocks_min, 'blocks_max' => $blocks_max, 'queue' => array(),
-            'blocks_objetivo' => $patron_total > 0 ? max(0, $patron_total - ($bloques_creados ?? 0)) : $blocks_objetivo_default,
+            'blocks_objetivo' => $patron_total > 0 ? max(0, $patron_total - $bloques_creados) : (($blocks_objetivo_default ?? 0) > 0 ? 0 : $blocks_objetivo_default),
             // 21/12: con patrón, el objetivo llega a 0 en cuanto se crean los bloques sin
             // especificar (ya existen, solo falta ponerles color) — pero esta persona SÍ equipa
             // esta semana, así que el pack de tareas (balizar, revisar antigiros...) tiene que
@@ -27032,7 +27148,6 @@ function progreso_equip_create_week($request) {
     //      cargarlo todo en el primero de la lista. Sin pauta puesta: a quien más veces la haya
     //      hecho en el histórico de la propia app; sin historial, turno rotatorio — igual que
     //      antes.
-    $warnings = array();
     foreach ($rolled_by_worker as $wid => $n) {
         if (!isset($crew[$wid])) continue;
         $warnings[] = "{$n} tarea(s) retrasada(s) asignada(s) a {$crew[$wid]['worker']['name']} para repartir.";
@@ -28064,7 +28179,7 @@ function progreso_equip_week_add_assignment($request) {
     global $wpdb;
     progreso_equip_ensure_tables();
     $week_id = intval($request['id']);
-    $week = $wpdb->get_row($wpdb->prepare("SELECT id FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id), ARRAY_A);
+    $week = $wpdb->get_row($wpdb->prepare("SELECT id, start_date FROM " . progreso_equip_table('weeks') . " WHERE id = %d", $week_id), ARRAY_A);
     if (!$week) return new WP_Error('not_found', 'Semana no encontrada.', array('status' => 404));
 
     $worker_id = intval($request->get_param('workerId'));
@@ -28091,18 +28206,63 @@ function progreso_equip_week_add_assignment($request) {
         return rest_ensure_response(array('success' => true, 'assignmentId' => intval($existe['id'])));
     }
     $blocks_objetivo_default = !empty($worker['time_per_block_min']) ? max(intval($worker['blocks_min']), intval($worker['blocks_max'])) : null;
+    // 22/12 (Ramiro — "los cambios de la ficha no llegan a las semanas ya creadas"): esta función
+    // ignoraba el patrón de bloques por completo (es de antes de que existiera — 2/11, el patrón
+    // es del 21/12), así que a quien se añadía a una semana YA EXISTENTE por aquí le quedaba el
+    // objetivo de blocksMin-blocksMax en vez de la suma del patrón, y nunca se le creaban las
+    // tarjetas "sin especificar" — mismo criterio que progreso_equip_create_week().
+    $patron = progreso_equip_decodificar_patron_bloques($worker['block_pattern'] ?? null);
+    $patron_total = array_sum($patron);
+    if ($patron_total > 0) $blocks_objetivo_default = $patron_total;
     $wpdb->insert(progreso_equip_table('assignments'), array(
         'week_id' => $week_id, 'worker_id' => $worker_id, 'subzones' => '',
         'blocks_min' => intval($worker['blocks_min']), 'blocks_max' => intval($worker['blocks_max']),
         'work_days' => $work_days, 'status' => 'pendiente', 'blocks_objetivo' => $blocks_objetivo_default,
     ), array('%d', '%d', '%s', '%d', '%d', '%s', '%s', '%d'));
     $assignment_id = $wpdb->insert_id;
-    // 13/12: igual que al crear la semana entera — si empieza con objetivo de bloques > 0, el
-    // pack de tareas de equipar se añade directamente.
+    $bloques_creados = 0;
+    if ($patron_total > 0) {
+        $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
+        $cerrados = blokes_club_days_cerrados($week['start_date'], date('Y-m-d', strtotime($week['start_date']) + 6 * 86400));
+        $patron_dates = progreso_equip_worker_pattern_work_dates($worker_id, $week['start_date']);
+        $avisos_patron = array();
+        foreach ($patron as $code => $n) {
+            if (!isset($day_offset[$code])) continue;
+            $fecha_bruta = date('Y-m-d', strtotime($week['start_date']) + $day_offset[$code] * 86400);
+            $fecha_destino = progreso_equip_fecha_patron_bloque($fecha_bruta, $patron_dates);
+            if ($fecha_destino === null) continue;
+            if ($fecha_destino !== $fecha_bruta && isset($cerrados[$fecha_bruta])) {
+                $avisos_patron[] = "{$worker['name']}: el {$n} bloque(s) del patrón del " . date('d/m', strtotime($fecha_bruta))
+                    . ' cae en festivo/cierre — movido(s) al ' . date('d/m', strtotime($fecha_destino)) . '.';
+            }
+            for ($i = 0; $i < $n; $i++) {
+                progreso_equip_insertar_bloque_sin_especificar($assignment_id, $fecha_destino);
+                $bloques_creados++;
+            }
+        }
+        if ($bloques_creados > 0) {
+            $wpdb->update(progreso_equip_table('assignments'),
+                array('blocks_objetivo' => max(0, $patron_total - $bloques_creados)),
+                array('id' => $assignment_id), array('%d'), array('%d')
+            );
+        }
+    } elseif ($blocks_objetivo_default !== null && $blocks_objetivo_default > 0) {
+        // 22/12 (mismo criterio que progreso_equip_create_week(), punto "objetivo sin días"):
+        // sin patrón pero con objetivo > 0, crea igual las tarjetas "sin especificar", sin día
+        // fijo — el reparto normal les pone uno.
+        for ($i = 0; $i < $blocks_objetivo_default; $i++) {
+            progreso_equip_insertar_bloque_sin_especificar($assignment_id, null, false);
+            $bloques_creados++;
+        }
+        $wpdb->update(progreso_equip_table('assignments'), array('blocks_objetivo' => 0), array('id' => $assignment_id), array('%d'), array('%d'));
+    }
+    // 13/12: igual que al crear la semana entera — si empieza con objetivo de bloques > 0 (antes
+    // de crear las tarjetas del patrón/objetivo, o si no tiene), el pack de tareas de equipar se
+    // añade directamente.
     if ($blocks_objetivo_default > 0) {
         progreso_equip_anadir_pack_bloques($assignment_id, progreso_equip_assignment_work_dates($assignment_id));
     }
-    return rest_ensure_response(array('success' => true, 'assignmentId' => $assignment_id));
+    return rest_ensure_response(array('success' => true, 'assignmentId' => $assignment_id, 'warnings' => $avisos_patron ?? array()));
 }
 
 // POST /equipacion/assignments/{id}/quitar — "Quitar de la semana" (Ramiro 11/12): a diferencia
@@ -28902,14 +29062,20 @@ function progreso_equip_create_block($request) {
     // bloque se crea ya fijado a ese día en concreto (mismo patrón que "📌 Mover a…" en
     // progreso_equip_update_block) — sin esto, progreso_equip_recalcular_apilado_semana() decide
     // el día más adelante y un "+ bloque" en el día X podría acabar mostrándose en otro.
+    // 22/12 (bug "sinEspecificar + date + pinned se guarda sin fijar"): acepta también 'date'
+    // (el mismo nombre que ya usa progreso_equip_update_block(), no solo 'blockDate') y respeta un
+    // 'pinned' explícito del cliente en vez de forzarlo siempre a 1 cuando hay fecha — así un
+    // pinned:false explícito con fecha no se ignora.
     $block_date = null; $pinned = 0;
     $block_date_param = $request->get_param('blockDate');
+    if ($block_date_param === null) $block_date_param = $request->get_param('date');
     if ($block_date_param) {
         $bd = sanitize_text_field((string) $block_date_param);
         if (!$bd || !strtotime($bd)) return new WP_Error('invalid_data', 'Fecha no válida.', array('status' => 400));
         $block_date = date('Y-m-d', strtotime($bd));
         $pinned = 1;
     }
+    if ($request->get_param('pinned') !== null) $pinned = $request->get_param('pinned') ? 1 : 0;
 
     $wpdb->insert(progreso_equip_table('blocks'), array(
         'assignment_id'   => $assignment_id,

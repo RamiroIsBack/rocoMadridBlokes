@@ -574,7 +574,7 @@ function CompeResumenHoy({ workerId, competitions, onGoToCompe }) {
 // Compe → Plan.
 function MiParteCompesHoy({ config, competitions }) {
   const [plans, setPlans] = useState({})
-  const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypes || []).map(t => [t.id, t])), [config])
+  const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypesTodos || config?.taskTypes || []).map(t => [t.id, t])), [config])
   const showToast = useToast()
   const today = todayStr()
 
@@ -1385,7 +1385,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
       .then(r => { if (seq === openWeekSeq.current) setDetail(r.data) })
       .catch(() => showToast('No se ha podido abrir la semana.'))
   }
-  const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypes || []).map(t => [t.id, t])), [config])
+  const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypesTodos || config?.taskTypes || []).map(t => [t.id, t])), [config])
   const workerById = useMemo(() => Object.fromEntries(workers.map(w => [w.id, w])), [workers])
   // 23/11 06:40, punto 2/5: mismo selector de equipadores (y mismo localStorage) que el plan de
   // la compe — oculta columnas enteras del tablero, nunca tareas sueltas dentro de una visible.
@@ -6252,7 +6252,7 @@ function CompeParticipantesView({ compId, blocks, nombre, terminada }) {
 // ratón que con el dedo en la tablet.
 function CompeMapEditor({ comp, config, workers, canManage, workerId, onBack }) {
   const wrapRef = useRef(null)
-  const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypes || []).map(t => [t.id, t])), [config])
+  const taskTypeById = useMemo(() => Object.fromEntries((config?.taskTypesTodos || config?.taskTypes || []).map(t => [t.id, t])), [config])
   const [blocks, setBlocks] = useState(comp.blocks)
   const showToast = useToast()
   const [selectedToPlace, setSelectedToPlace] = useState(null)
