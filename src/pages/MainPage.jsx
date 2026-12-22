@@ -570,7 +570,15 @@ function MainPage() {
 
   return (
     <div className="app">
-      {showTutorial && !loading && filteredCards.length > 0 && (
+      {/* 22/12 (Ramiro, CLS 0,204 — PageSpeed: "se inserta después del primer pintado y empuja
+          el contenido"): antes esperaba a !loading && filteredCards.length>0 (la llamada
+          async a WordPress), así que aparecía tarde, en un segundo pintado. El overlay ya es
+          position:fixed (no debería desplazar nada), pero que decidir si se muestra dependiera
+          de esa llamada async era justo lo que pedía evitar el informe — ahora se muestra
+          desde el primer render si toca (showTutorial ya se calcula de forma síncrona con
+          tutorialSeen/localStorage). La primera diapositiva no apunta a ningún elemento real,
+          así que no pasa nada si las tarjetas aún no han cargado debajo. */}
+      {showTutorial && (
         <OnboardingTutorial
           storageKey={COLECCION_TUTORIAL_KEY}
           slides={COLECCION_SLIDES}

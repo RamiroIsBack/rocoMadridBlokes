@@ -9,9 +9,34 @@
    Caveat: letra manuscrita del claim de la cabecera.
    ============================================ */
 @import '@fontsource-variable/nunito-sans/wght.css';
-@import '@fontsource/barlow-semi-condensed/600.css';
-@import '@fontsource/barlow-semi-condensed/700.css';
+@import '@fontsource/barlow-semi-condensed/latin-600.css';
+@import '@fontsource/barlow-semi-condensed/latin-700.css';
 @import '@fontsource-variable/caveat/wght.css';
+
+/* 22/12 (Ramiro, CLS 0,204 — PageSpeed: "al cambiar de la fuente provisional a la buena, los
+   textos cambian de tamaño"): @fontsource trae font-display:swap de fábrica en las reglas de
+   arriba, así que el texto ya pintado con la fuente de respaldo se sustituye a medio cargar
+   por Barlow Semi Condensed — eso es el salto. Mismo font-face (familia/peso/estilo exactos,
+   mismo archivo), solo con font-display:optional: el navegador usa la fuente de marca si ya
+   la tiene (de una visita anterior) o llega a tiempo, y si no, se queda con el respaldo sin
+   volver a cambiar — nunca hay sustitución tardía. Tiene que ir DESPUÉS de los @import de
+   arriba: con family/peso/estilo idénticos y sin unicode-range (las variantes "latin-*" no
+   lo llevan), el navegador se queda con la última regla declarada.
+*/
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-weight: 600;
+  font-display: optional;
+  src: url('../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Barlow Semi Condensed';
+  font-style: normal;
+  font-weight: 700;
+  font-display: optional;
+  src: url('../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-700-normal.woff2') format('woff2');
+}
 
 /* ============================================
    GLOBAL RESET & DESIGN TOKENS
