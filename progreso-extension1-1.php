@@ -26033,8 +26033,15 @@ function progreso_equip_update_worker($request) {
     // 11/12: igual que al crear — las horas son solo de un socio.
     // 12/12 (punto 8): el tiempo por bloque es del mismo grupo que las horas — solo un socio.
     // 21/12: el patrón semanal de bloques, igual — solo un socio lo pone.
-    if (($request->get_param('workHours') !== null || $request->get_param('timePerBlockMin') !== null || $request->get_param('blockPattern') !== null) && !blokes_es_socio()) {
-        return new WP_Error('forbidden', 'Las horas, el tiempo por bloque y el patrón de bloques de un equipador solo los edita un socio.', array('status' => 403));
+    // 22/12 (Ramiro): blocksMin/blocksMax/workDays de una ficha YA EXISTENTE entran en el mismo
+    // grupo — cualquier profesor (incluida la propia persona, vía $equip_perm) podía cambiarse
+    // sus propios mínimos/máximos de bloques o sus días de trabajo; ahora solo un socio, con
+    // 403 real en el backend (no basta con ocultar el botón en el frontend). A diferencia de
+    // progreso_equip_create_worker(), donde estos mismos campos siguen abiertos al dar de ALTA.
+    if (($request->get_param('workHours') !== null || $request->get_param('timePerBlockMin') !== null || $request->get_param('blockPattern') !== null
+        || $request->get_param('blocksMin') !== null || $request->get_param('blocksMax') !== null || $request->get_param('workDays') !== null)
+        && !blokes_es_socio()) {
+        return new WP_Error('forbidden', 'Las horas, el tiempo por bloque, el patrón de bloques, los bloques mínimos/máximos y los días de trabajo de un equipador solo los edita un socio.', array('status' => 403));
     }
     $upd = array(); $fmt = array();
     if ($request->get_param('name') !== null)  { $upd['name']  = sanitize_text_field($request->get_param('name'));  $fmt[] = '%s'; }

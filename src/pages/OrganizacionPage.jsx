@@ -2777,7 +2777,10 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
           <li key={w.id} className="org__worker-row">
             <span className="org__worker-name">{w.name}{w.isLead ? ' · responsable' : ''}{w.eventual ? ' · eventual' : ''}</span>
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
-            {canManage && (
+            {/* 22/12 (Ramiro): workDays de una ficha ya existente es del mismo grupo que
+                horas/tiempo-bloque/patrón — solo un socio (antes bastaba canManage, que incluye
+                a Eva vía gestión, y el backend tampoco lo impedía). */}
+            {isSocio && (
               <button className="org__link-btn" onClick={() => startEditDays(w)}>Editar días</button>
             )}
             {editingDays === w.id && (
