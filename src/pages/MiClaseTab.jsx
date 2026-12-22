@@ -401,7 +401,7 @@ export default function MiClaseTab() {
                 <div className="mi-clase__rating-chips">
                   {RATING_ICONS.map(({ id, emoji, label }) => {
                     const r = m.rating_by_type || {}
-                    const cnt = (r.star_1 ?? 0) + (r.star_2 ?? 0) + (r.star_3 ?? 0) + (r.skull ?? 0)
+                    const cnt = Number(r.star_1 ?? 0) + Number(r.star_2 ?? 0) + Number(r.star_3 ?? 0) + Number(r.skull ?? 0)
                     if (!cnt) return null
                     return (
                       <span

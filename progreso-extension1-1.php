@@ -3848,6 +3848,10 @@ function blokes_record_interaction($request) {
     }
 
     $interactions[$type] = isset($interactions[$type]) ? intval($interactions[$type]) + 1 : 1;
+    // 22/12: ACF devuelve los contadores NO tocados como string ("0") — sin este intval, sumar
+    // los 4 en el frontend (2 + "0" + "0" + "0") concatena en vez de sumar y sale "2000" en vez
+    // de "2" (Ramiro/Eva, tarjeta "Tió de Nadal").
+    foreach (array('star_1', 'star_2', 'star_3', 'skull') as $k) $interactions[$k] = intval($interactions[$k] ?? 0);
     update_field('bloke_interactions', $interactions, $post_id);
 
     return array(
@@ -4224,6 +4228,10 @@ function blokes_rate_bloke($request) {
     $interactions[$type] = intval($interactions[$type] ?? 0) + 1;
     $new_rating = $type;
 
+    // 22/12: igual que blokes_record_interaction() — ACF deja los contadores no tocados como
+    // string ("0"), y sumarlos tal cual en el frontend concatena en vez de sumar ("2000" en vez
+    // de "2" con solo 2 votos).
+    foreach (array('star_1', 'star_2', 'star_3', 'skull') as $k) $interactions[$k] = intval($interactions[$k] ?? 0);
     update_field('bloke_interactions', $interactions, $post_id);
 
     if (is_user_logged_in()) {
@@ -5385,11 +5393,12 @@ function blokes_sync_grupos_celdas_bug_1711() {
     return $celdas;
 }
 
-// Meses (sep/oct/nov 2026) con pago o exención de un alumno en el Excel, por teléfono o nombre.
-function blokes_excel_meses_pagados_2026($excel_por_tel, $excel_por_nombre, $tel, $nombre) {
+// Meses reales ('YYYY-MM', cualquier temporada) con pago o exención de un alumno en el Excel,
+// por teléfono o nombre.
+function blokes_excel_meses_pagados($excel_por_tel, $excel_por_nombre, $tel, $nombre) {
     $fila = ($tel && isset($excel_por_tel[$tel])) ? $excel_por_tel[$tel]
         : ($excel_por_nombre[blokes_sync_grupos_normalizar_nombre($nombre)] ?? null);
-    return $fila; // null, o array('meses' => ['09','10',...], 'pestana' => '...')
+    return $fila; // null, o array('meses' => ['2026-09','2026-10',...], 'pestana' => '...')
 }
 
 // GET /superadmin/v1/alumnos/onhold-diagnostico — Fase 0 punto 1 de
@@ -5400,11 +5409,14 @@ function blokes_excel_meses_pagados_2026($excel_por_tel, $excel_por_nombre, $tel
 // - "revisar" = parece relacionado (mismo teléfono con otra activa en otra clase — hermano/a
 //   con el móvil de un adulto, o la misma persona en 2 clases; o misma clase con otro cliente
 //   — hermanos en el mismo grupo) pero NO es un duplicado real, no cancelar sin mirarlo.
-// - "pagaronNoviembre" = sin ser duplicado/revisar, el Excel tiene pago o exención de **noviembre**
-//   2026 → candidata a "Marcar cobrado". "pagaronSoloOctubre" = pagó octubre pero no noviembre
-//   (probablemente se fue) → decidir baja o recordatorio, NO marcar cobrado directamente.
-// - "sinPago" = nada de lo anterior → candidata a baja (la 7092, de pruebas de Ramiro, sale
-//   marcada `esPrueba` y no debe entrar en ninguna baja real).
+// - "conPagoExcel" = sin ser duplicado/revisar, el Excel SÍ tiene algún mes con pago o exención
+//   (cualquier mes/temporada, no una lista fija) — lleva 'mesesPagados' con los meses reales
+//   ('YYYY-MM'); la etiqueta final (pago_excel/pago_parcial/sin_pago) se decide en
+//   superadmin_alumnos_pendientes_cobro(), relativa al mes DE CADA PEDIDO (mesPedido), no aquí
+//   (22/12: antes era relativa a sep/oct/nov de 2026 fijos — ver blokes_pendiente_cobro_clasificar_pago()).
+// - "sinPago" = no hay ninguna fila del Excel que coincida por teléfono o nombre → candidata a
+//   baja (la 7092, de pruebas de Ramiro, sale marcada `esPrueba` y no debe entrar en ninguna
+//   baja real).
 function superadmin_alumnos_onhold_diagnostico($request) {
     return rest_ensure_response(array('success' => true, 'data' => blokes_onhold_diagnostico_calcular()));
 }
@@ -5415,31 +5427,35 @@ function superadmin_alumnos_onhold_diagnostico($request) {
 function blokes_onhold_diagnostico_calcular() {
     $todas = blokes_get_all_subscription_data();
     $on_hold = array_values(array_filter($todas, function($s) { return ($s['status'] ?? '') === 'on-hold'; }));
-    $vacio = array('duplicados' => array(), 'revisar' => array(), 'duplicadosEnEspera' => array(), 'pagaronNoviembre' => array(), 'pagaronSoloOctubre' => array(), 'sinPago' => array(), 'pruebas' => array(), 'total' => 0, 'avisoExcel' => null);
+    $vacio = array('duplicados' => array(), 'revisar' => array(), 'duplicadosEnEspera' => array(), 'conPagoExcel' => array(), 'sinPago' => array(), 'pruebas' => array(), 'total' => 0, 'avisoExcel' => null);
     if (!$on_hold) return $vacio;
 
-    // Cruce con el Excel, por MES (no "oct o nov" mezclados) — primero de todo, antes de cargar
-    // objetos de suscripción de Woo para las activas (cowork, 13/11 11:15: el cruce se fue a 0
-    // justo cuando esta parte pasó a ir DETRÁS de ese trabajo; `$excel_error` dice si de verdad
-    // falló la lectura de la Hoja en vez de limitarse a no encontrar coincidencias).
+    // Cruce con el Excel, por MES REAL ('YYYY-MM', cualquier temporada) — primero de todo, antes
+    // de cargar objetos de suscripción de Woo para las activas (cowork, 13/11 11:15: el cruce se
+    // fue a 0 justo cuando esta parte pasó a ir DETRÁS de ese trabajo; `$excel_error` dice si de
+    // verdad falló la lectura de la Hoja en vez de limitarse a no encontrar coincidencias).
+    // 22/12 (Eva, 35 de 37 "Marcar cobrado" eran pedidos de diciembre con el Excel pagado solo
+    // hasta noviembre): antes esto se limitaba a sep/oct/nov de 2026 fijos y clasificaba aquí
+    // mismo "pagaronNoviembre/pagaronSoloOctubre" sin saber el mes de CADA pedido — ahora solo
+    // guarda TODOS los meses reales con pago o exención (ya vienen 'YYYY-MM' de
+    // blokes_sync_grupos_meses_cabecera(), cualquier temporada); la clasificación relativa al
+    // mes del pedido se decide más abajo, en superadmin_alumnos_pendientes_cobro().
     $excel_error = null;
     $excel_por_tel = array(); $excel_por_nombre = array();
     foreach (blokes_sync_grupos_todas_las_filas($excel_error) as $f) {
         $meses = array();
-        // Cowork, 14/11 17:25: "10" y "11" como claves de array literal se castean a INT en PHP
-        // (claves numéricas canónicas) mientras que "09" se queda como string (el cero a la
-        // izquierda no es canónico) — $meses salía mixto (['09', 10, 11]) y los in_array(...,
-        // true) de abajo, en modo estricto, nunca encontraban '10'/'11' (string) contra 10/11
-        // (int). De ahí el 0 en pagaronNoviembre/pagaronSoloOctubre aunque el Excel sí tuviera
-        // el pago. Forzamos (string) para que $meses sea siempre ['09','10','11'], nunca mixto.
-        foreach (array('09' => '2026-09', '10' => '2026-10', '11' => '2026-11') as $mm => $ym) {
+        foreach (($f['pagos'] ?? array()) as $ym => $pago) {
             // 18/11 21:10: una celda con la firma exacta del bug del auto-aplicado (tarjeta +
             // 17/11/2026) nunca cuenta como pago real — si no, "Pendientes de cobro" sigue
             // mandando a Eva a cobrar (otra vez) algo que ya se anuló a propósito.
-            if (blokes_sync_grupos_pago_parece_bug_1711($f['pagos'][$ym] ?? null)) continue;
-            if (!empty($f['pagos'][$ym]) || in_array($ym, $f['exentoMeses'], true)) $meses[] = (string) $mm;
+            if (blokes_sync_grupos_pago_parece_bug_1711($pago)) continue;
+            if (!empty($pago)) $meses[] = (string) $ym;
+        }
+        foreach (($f['exentoMeses'] ?? array()) as $ym) {
+            if (!in_array((string) $ym, $meses, true)) $meses[] = (string) $ym;
         }
         if (!$meses) continue;
+        sort($meses);
         $valor = array('meses' => $meses, 'pestana' => $f['_pestana']);
         if ($f['telefono']) $excel_por_tel[$f['telefono']] = $valor;
         $clave = blokes_sync_grupos_normalizar_nombre($f['nombre']);
@@ -5575,12 +5591,12 @@ function blokes_onhold_diagnostico_calcular() {
         foreach ($cancelar as $id) $en_grupo_resuelto[$id] = true;
     }
 
-    $duplicados = array(); $revisar = array(); $pagaron_nov = array(); $pagaron_solo_oct = array(); $sin_pago = array();
+    $duplicados = array(); $revisar = array(); $con_pago_excel = array(); $sin_pago = array();
     // Cowork, 14/11 19:00 punto 1: la suscripción que se COBRA de un grupo en espera sigue
     // teniendo su propia situación (pagó según el Excel, sin pago…) — en vez de perderla al
     // sacarla de la clasificación normal, se guarda en el grupo (cobrarEtiqueta/cobrarInfo) y
-    // NO se duplica además como fila suelta en duplicados/revisar/pagaron*/sinPago.
-    $asignar = function($bucket, $info) use (&$duplicados, &$revisar, &$pagaron_nov, &$pagaron_solo_oct, &$sin_pago, &$duplicados_en_espera, $grupo_de_cobrar) {
+    // NO se duplica además como fila suelta en duplicados/revisar/conPagoExcel/sinPago.
+    $asignar = function($bucket, $info) use (&$duplicados, &$revisar, &$con_pago_excel, &$sin_pago, &$duplicados_en_espera, $grupo_de_cobrar) {
         $sub_id = $info['subId'];
         if (isset($grupo_de_cobrar[$sub_id])) {
             $gi = $grupo_de_cobrar[$sub_id];
@@ -5591,8 +5607,7 @@ function blokes_onhold_diagnostico_calcular() {
         switch ($bucket) {
             case 'duplicado': $duplicados[] = $info; break;
             case 'revisar': $revisar[] = $info; break;
-            case 'pagaronNoviembre': $pagaron_nov[] = $info; break;
-            case 'pagaronSoloOctubre': $pagaron_solo_oct[] = $info; break;
+            case 'conPagoExcel': $con_pago_excel[] = $info; break;
             default: $sin_pago[] = $info;
         }
     };
@@ -5691,15 +5706,14 @@ function blokes_onhold_diagnostico_calcular() {
             continue;
         }
 
-        $excel = blokes_excel_meses_pagados_2026($excel_por_tel, $excel_por_nombre, $tel, $nombre);
-        if ($excel && in_array('11', $excel['meses'], true)) {
+        // 22/12: ya no se decide aquí pago_excel/pago_parcial/sin_pago (dependía de meses fijos
+        // de 2026) — solo si el Excel tiene o no CUALQUIER mes pagado/exento. La etiqueta real,
+        // relativa al mes del pedido de CADA alumno, se calcula en
+        // superadmin_alumnos_pendientes_cobro() vía blokes_pendiente_cobro_clasificar_pago().
+        $excel = blokes_excel_meses_pagados($excel_por_tel, $excel_por_nombre, $tel, $nombre);
+        if ($excel) {
             $info['mesesPagados'] = $excel['meses']; $info['pestanaExcel'] = $excel['pestana'];
-            $asignar('pagaronNoviembre', $info);
-            continue;
-        }
-        if ($excel && in_array('10', $excel['meses'], true)) {
-            $info['mesesPagados'] = $excel['meses']; $info['pestanaExcel'] = $excel['pestana'];
-            $asignar('pagaronSoloOctubre', $info);
+            $asignar('conPagoExcel', $info);
             continue;
         }
 
@@ -5709,7 +5723,7 @@ function blokes_onhold_diagnostico_calcular() {
     return array(
         'duplicados' => $duplicados, 'revisar' => $revisar,
         'duplicadosEnEspera' => $duplicados_en_espera,
-        'pagaronNoviembre' => $pagaron_nov, 'pagaronSoloOctubre' => $pagaron_solo_oct,
+        'conPagoExcel' => $con_pago_excel,
         'sinPago' => $sin_pago, 'pruebas' => $pruebas, 'total' => count($on_hold),
         // Si no es null, la Hoja no se pudo leer y "sinPago" está inflado de más — no significa
         // que de verdad nadie pagó (cowork, 13/11 11:15).
@@ -6090,13 +6104,41 @@ function blokes_pedidos_renovacion_pendientes() {
     return $out;
 }
 
+// Decide pago_excel/pago_parcial/sin_pago para "Pendientes de cobro", relativo al mes DE CADA
+// PEDIDO (mesPedido) — nunca a una lista fija de meses. 22/12 (Eva, 35 de 37 "Marcar cobrado"
+// eran pedidos de diciembre con el Excel pagado solo hasta noviembre): pago_excel SOLO si el
+// Excel tiene pago o exención del MISMO mes del pedido; pago_parcial si pagó el mes anterior
+// pero no el del pedido (lleva los meses reales, para el texto del chip en el frontend); si no
+// tiene ninguno de los dos, sin_pago.
+function blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_pedido) {
+    $meses_pagados = is_array($meses_pagados) ? $meses_pagados : array();
+    if ($mes_pedido && in_array($mes_pedido, $meses_pagados, true)) {
+        return array('etiqueta' => 'pago_excel');
+    }
+    $ts_anterior = $mes_pedido ? strtotime($mes_pedido . '-01 -1 month') : false;
+    $mes_anterior = $ts_anterior ? date('Y-m', $ts_anterior) : null;
+    if ($mes_anterior && in_array($mes_anterior, $meses_pagados, true)) {
+        return array('etiqueta' => 'pago_parcial', 'mesAnteriorPagado' => $mes_anterior, 'mesPedidoSinPagar' => $mes_pedido);
+    }
+    return array('etiqueta' => 'sin_pago');
+}
+
 // Construye una fila de "Pendientes de cobro" a partir de la info ya calculada por
-// blokes_onhold_diagnostico_calcular() (duplicados/revisar/pagaron*/sinPago) + el pedido
-// pendiente real que la originó + el estado guardado de "¿Viene?"/recordatorio.
+// blokes_onhold_diagnostico_calcular() (duplicados/revisar/conPagoExcel/sinPago) + el pedido
+// pendiente real que la originó + el estado guardado de "¿Viene?"/recordatorio. $etiqueta puede
+// venir ya decidida ('duplicado'/'revisar'/'duplicado_en_espera') o pendiente de decidir
+// relativa al mes del pedido ('con_pago_excel'/'sin_pago', nombres crudos del diagnóstico).
 function blokes_pendiente_cobro_fila($info, $etiqueta, $pedido, $estados, $cancelar = null, $cobrar_situacion = null) {
     $sub_id = intval($info['subId']);
     $estado = $estados[$sub_id] ?? null;
-    $fila = array(
+    $extra_pago = array();
+    if ($etiqueta === 'con_pago_excel' || $etiqueta === 'sin_pago') {
+        $clasif = blokes_pendiente_cobro_clasificar_pago($info['mesesPagados'] ?? array(), $pedido['mesPedido'] ?? '');
+        $etiqueta = $clasif['etiqueta'];
+        if (isset($clasif['mesAnteriorPagado'])) $extra_pago['mesAnteriorPagado'] = $clasif['mesAnteriorPagado'];
+        if (isset($clasif['mesPedidoSinPagar'])) $extra_pago['mesPedidoSinPagar'] = $clasif['mesPedidoSinPagar'];
+    }
+    $fila = array_merge(array(
         'subId' => $sub_id, 'orderId' => intval($pedido['orderId']),
         'nombre' => $info['nombre'], 'telefono' => $info['telefono'],
         'dia' => $info['dia'], 'horario' => $info['horario'], 'edad' => $info['edad'],
@@ -6107,7 +6149,7 @@ function blokes_pendiente_cobro_fila($info, $etiqueta, $pedido, $estados, $cance
         'vieneEstado' => $estado['viene_estado'] ?? '', 'vienePor' => $estado['viene_por'] ?? null, 'vieneFecha' => $estado['viene_fecha'] ?? null,
         'recordadoPor' => $estado['recordado_por'] ?? null, 'recordadoFecha' => $estado['recordado_fecha'] ?? null,
         'activoApp' => blokes_alumno_activo_en_app($info['uid'] ?? null),
-    );
+    ), $extra_pago);
     // Eva/cowork, 25/11 17:00: una suscripción en pausa (lesión/viaje) no necesita que se le
     // pregunte "¿viene?" ni que se le ofrezca dar de baja — solo puede salir aquí porque su
     // pedido pendiente quedó sin cancelar al pausar (antes era opcional, ver "Pausar" en
@@ -6137,8 +6179,9 @@ function superadmin_alumnos_pendientes_cobro($request) {
     $indice = array(); // subId => ['bucket' => ..., 'info' => ...]
     foreach ($diag['duplicados'] as $f) $indice[$f['subId']] = array('bucket' => 'duplicado', 'info' => $f);
     foreach ($diag['revisar'] as $f) $indice[$f['subId']] = array('bucket' => 'revisar', 'info' => $f);
-    foreach ($diag['pagaronNoviembre'] as $f) $indice[$f['subId']] = array('bucket' => 'pago_excel', 'info' => $f);
-    foreach ($diag['pagaronSoloOctubre'] as $f) $indice[$f['subId']] = array('bucket' => 'pago_parcial', 'info' => $f);
+    // 'con_pago_excel'/'sin_pago' llegan sin decidir del todo — blokes_pendiente_cobro_fila()
+    // los resuelve a pago_excel/pago_parcial/sin_pago relativo al mes de ESTE pedido.
+    foreach ($diag['conPagoExcel'] as $f) $indice[$f['subId']] = array('bucket' => 'con_pago_excel', 'info' => $f);
     foreach ($diag['sinPago'] as $f) $indice[$f['subId']] = array('bucket' => 'sin_pago', 'info' => $f);
     foreach ($diag['pruebas'] as $f) $indice[$f['subId']] = array('bucket' => 'prueba', 'info' => $f);
 
@@ -6161,14 +6204,18 @@ function superadmin_alumnos_pendientes_cobro($request) {
             $grupo = $diag['duplicadosEnEspera'][$gi];
             $cobrar_info = $grupo['cobrarInfo'] ?? $grupo['cobrar'];
             // $grupo['cobrarEtiqueta'] trae el nombre crudo del bucket del diagnóstico
-            // (pagaronNoviembre/pagaronSoloOctubre/sinPago/duplicado/revisar) — hay que
-            // traducirlo a la etiqueta que entiende el frontend (igual que $indice arriba),
-            // si no los botones de la fila "cobrar" no aparecen (cowork, 14/11 20:10).
-            $bucket_a_etiqueta_frontend = array(
-                'pagaronNoviembre' => 'pago_excel', 'pagaronSoloOctubre' => 'pago_parcial', 'sinPago' => 'sin_pago',
-                'duplicado' => 'duplicado', 'revisar' => 'revisar',
-            );
-            $cobrar_etiqueta_frontend = $bucket_a_etiqueta_frontend[$grupo['cobrarEtiqueta']] ?? $grupo['cobrarEtiqueta'];
+            // (conPagoExcel/sinPago/duplicado/revisar) — hay que traducirlo a la etiqueta que
+            // entiende el frontend (igual que $indice arriba), si no los botones de la fila
+            // "cobrar" no aparecen (cowork, 14/11 20:10). conPagoExcel/sinPago necesitan además
+            // decidirse relativos al mes de ESTE pedido (mismo criterio que
+            // blokes_pendiente_cobro_fila(), 22/12).
+            if ($grupo['cobrarEtiqueta'] === 'conPagoExcel' || $grupo['cobrarEtiqueta'] === 'sinPago') {
+                $clasif = blokes_pendiente_cobro_clasificar_pago($cobrar_info['mesesPagados'] ?? array(), $pedido['mesPedido'] ?? '');
+                $cobrar_etiqueta_frontend = $clasif['etiqueta'];
+            } else {
+                $bucket_a_etiqueta_frontend = array('duplicado' => 'duplicado', 'revisar' => 'revisar');
+                $cobrar_etiqueta_frontend = $bucket_a_etiqueta_frontend[$grupo['cobrarEtiqueta']] ?? $grupo['cobrarEtiqueta'];
+            }
             $cobrar_situacion = $grupo['cobrarEtiqueta'] ? array('etiqueta' => $cobrar_etiqueta_frontend) : null;
             $filas[] = blokes_pendiente_cobro_fila($cobrar_info, 'duplicado_en_espera', $pedido, $estados, $grupo['cancelar'], $cobrar_situacion);
             continue;

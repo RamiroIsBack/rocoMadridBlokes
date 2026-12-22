@@ -190,7 +190,10 @@ export default function EventCard({ card, isNew = false, isHof = false, isDone =
     onRate(iconId)
   }
 
-  const starCount = (ratings.star_1 || 0) + (ratings.star_2 || 0) + (ratings.star_3 || 0) + (ratings.skull || 0)
+  // 22/12: ratingCounts puede llegar tal cual de la respuesta del backend (algunos contadores
+  // como string "0" de ACF) — sin Number(), sumar strings concatena en vez de sumar ("2000" en
+  // vez de "2").
+  const starCount = Number(ratings.star_1 || 0) + Number(ratings.star_2 || 0) + Number(ratings.star_3 || 0) + Number(ratings.skull || 0)
   const starActive = myRating === 'star_1' || myRating === 'star_2' || myRating === 'star_3' || myRating === 'skull'
 
   return (

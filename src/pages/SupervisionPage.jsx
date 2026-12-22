@@ -144,6 +144,14 @@ function fmtMonth(m) {
   return new Date(+y, +mo - 1).toLocaleString('es-ES', { month: 'short', year: '2-digit' })
 }
 
+// 22/12: nombre completo del mes (sin año), para el texto del chip "Pagó {mes}, falta {mes}" —
+// antes era fijo ("Pagó octubre, falta noviembre"); ahora depende del mes real del pedido.
+function fmtMonthNombre(m) {
+  if (!m) return ''
+  const [y, mo] = m.split('-')
+  return new Date(+y, +mo - 1).toLocaleString('es-ES', { month: 'long' })
+}
+
 function monthRange(n) {
   const now = new Date()
   const result = []
@@ -4097,7 +4105,9 @@ const PC_ETIQUETA = {
   duplicado:            { txt: 'Duplicado → cancelar',                 cls: 'sv-pc-chip--bad'  },
   duplicado_en_espera:  { txt: 'Duplicado en espera → cancelar',       cls: 'sv-pc-chip--bad'  },
   pago_excel:           { txt: 'Pagó según el Excel → marcar cobrado', cls: 'sv-pc-chip--ok'   },
-  pago_parcial:         { txt: 'Pagó octubre, falta noviembre',        cls: 'sv-pc-chip--warn' },
+  // 22/12: el texto real (con los meses de CADA alumno) se calcula al pintar la fila — este es
+  // solo el genérico del filtro desplegable, antes fijo ("Pagó octubre, falta noviembre").
+  pago_parcial:         { txt: 'Pagó el mes anterior, falta el del pedido', cls: 'sv-pc-chip--warn' },
   sin_pago:             { txt: 'Sin pago → preguntar o dar de baja',   cls: 'sv-pc-chip--bad'  },
   revisar:              { txt: 'Revisar',                              cls: 'sv-pc-chip--warn' },
 }
@@ -4865,6 +4875,11 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
           <tbody>
             {filtradas.map(f => {
               const et = PC_ETIQUETA[f.etiqueta] || { txt: f.etiqueta, cls: '' }
+              // 22/12: "Pagó octubre, falta noviembre" era fijo — ahora usa los meses reales de
+              // este pedido (f.mesAnteriorPagado/f.mesPedidoSinPagar, relativos a SU mesPedido).
+              const etTxt = (f.etiqueta === 'pago_parcial' && f.mesAnteriorPagado && f.mesPedidoSinPagar)
+                ? `Pagó ${fmtMonthNombre(f.mesAnteriorPagado)}, falta ${fmtMonthNombre(f.mesPedidoSinPagar)}`
+                : et.txt
               return (
                 <tr key={f.subId}>
                   <td>
@@ -4877,7 +4892,7 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                   <td>{esSocio ? fmtEur(f.importe) : '—'}{f.mesPedido ? <div className="sv-ot-muted">{fmtMonth(f.mesPedido)}</div> : null}</td>
                   <td className="sv-ot-muted">{f.mesesPagadosExcel ? f.mesesPagadosExcel.join(', ') : '—'}</td>
                   <td>
-                    <span className={`sv-pc-chip ${et.cls}`}>{et.txt}</span>
+                    <span className={`sv-pc-chip ${et.cls}`}>{etTxt}</span>
                     {/* Cowork, 14/11 19:00 punto 1: la que se QUEDA sigue con su propia
                         situación — sin esto, parecía que cancelar #x lo dejaba todo resuelto
                         aunque a la que se queda le siguiera faltando un pago. */}
