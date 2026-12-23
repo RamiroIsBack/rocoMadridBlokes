@@ -29184,8 +29184,42 @@ function progreso_equip_update_block($request) {
     global $wpdb;
     $id = intval($request['id']);
     $upd = array(); $fmt = array();
+    // 23/12 (Ramiro — "desmarcar un bloque como puesto"): hace falta saber ANTES si ya estaba
+    // publicado en la app (bloke_post_id) para decidir qué hacer al poner done:false.
+    $fila_actual = ($request->get_param('done') !== null) ? $wpdb->get_row($wpdb->prepare(
+        "SELECT bloke_post_id FROM " . progreso_equip_table('blocks') . " WHERE id = %d", $id
+    ), ARRAY_A) : null;
     if ($request->get_param('uploadedWebapp') !== null) { $upd['uploaded_webapp'] = $request->get_param('uploadedWebapp') ? 1 : 0; $fmt[] = '%d'; }
-    if ($request->get_param('done') !== null)           { $upd['done']            = $request->get_param('done') ? 1 : 0;           $fmt[] = '%d'; }
+    if ($request->get_param('done') !== null) {
+        $nuevo_done = (bool) $request->get_param('done');
+        $upd['done'] = $nuevo_done ? 1 : 0; $fmt[] = '%d';
+        $tenia_bloke_real = $fila_actual && intval($fila_actual['bloke_post_id']) > 0;
+        $quitado_de_la_app = false;
+        if (!$nuevo_done && $tenia_bloke_real && $request->get_param('removeFromApp')) {
+            // "Desmarcar y quitarlo de la app": el bloke se manda a la papelera (nunca borrado
+            // definitivo — se puede recuperar desde ahí si fue un error), y bloke_post_id se
+            // limpia para que, si se vuelve a marcar "puesto" más adelante, cree uno nuevo en vez
+            // de reabrir el que ya se quitó. Comprobación de post_type por SQL directo y
+            // switch_to_blog(1), igual que progreso_equip_delete_competition() — el multisite ya
+            // dio problemas aquí con ids repetidos en otro blog (ver ese comentario, 07/11 11:00).
+            $bloke_id = intval($fila_actual['bloke_post_id']);
+            $es_multisite = is_multisite();
+            if ($es_multisite) switch_to_blog(1);
+            clean_post_cache($bloke_id);
+            $tipo_real = $wpdb->get_var($wpdb->prepare("SELECT post_type FROM {$wpdb->posts} WHERE ID = %d", $bloke_id));
+            if ($tipo_real === 'blokes') { wp_delete_post($bloke_id, false); $quitado_de_la_app = true; }
+            if ($es_multisite) restore_current_blog();
+            $upd['bloke_post_id'] = 0; $fmt[] = '%d';
+            $upd['uploaded_webapp'] = 0; $fmt[] = '%d';
+        }
+        // Historial — queda quién y cuándo, tipo "auto" igual que el resto de cambios detectados.
+        if (!$nuevo_done) {
+            $mensaje = $quitado_de_la_app
+                ? 'Desmarcado como puesto y el bloke se ha enviado a la papelera de la app'
+                : ($tenia_bloke_real ? 'Desmarcado como puesto (el bloke sigue en la app)' : 'Desmarcado como puesto');
+            progreso_equip_log_block_cambio_o_nota($request, $id, 'auto', 'done', $mensaje);
+        }
+    }
     // 15/12 ("fijar a un día"): mismo patrón que progreso_equip_update_task() — "📌 Mover a…"
     // manda date+pinned juntos, "Desfijar" solo pinned:false.
     if ($request->get_param('date') !== null) {

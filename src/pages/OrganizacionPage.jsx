@@ -686,6 +686,17 @@ function BlockPileTile({
     try { await api('PUT', `/equipacion/blocks/${block.id}`, { done: true }); onChanged(); onMarcarPuesto?.() }
     finally { setBusy(false) }
   }
+  // 23/12 (Ramiro — "desmarcar un bloque como puesto, igual que Desmarcar hecha de las tareas"):
+  // si ya tiene un bloke real publicado en la app (blokePostId), antes de desmarcar hace falta
+  // elegir si el bloke se queda vivo en la app o si también se manda a la papelera — nunca
+  // confirm() nativo, un aviso en la propia tarjeta (mismo patrón que TaskActionsMenu).
+  const [confirmandoDesmarcar, setConfirmandoDesmarcar] = useState(false)
+  const desmarcarPuesto = async (removeFromApp) => {
+    setConfirmandoDesmarcar(false)
+    setBusy(true)
+    try { await api('PUT', `/equipacion/blocks/${block.id}`, { done: false, removeFromApp: !!removeFromApp }); onChanged() }
+    finally { setBusy(false) }
+  }
   const remove = async () => {
     if (!window.confirm('¿Borrar este bloque?')) return
     setBusy(true)
@@ -718,19 +729,29 @@ function BlockPileTile({
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         <span className="org__tile-bloque-estado" onPointerDown={e => e.stopPropagation()}>
           {block.done ? (
-            block.blokePostId ? (
+            confirmandoDesmarcar ? (
+              <span className="org__block-desmarcar-confirma">
+                El bloke sigue publicado en la app.{' '}
+                <button type="button" className="org__link-btn" onClick={() => desmarcarPuesto(false)} disabled={busy}>Desmarcar solo aquí (el bloke sigue en la app)</button>{' · '}
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => desmarcarPuesto(true)} disabled={busy}>Desmarcar y quitarlo de la app</button>{' · '}
+                <button type="button" className="org__link-btn" onClick={() => setConfirmandoDesmarcar(false)} disabled={busy}>Cancelar</button>
+              </span>
+            ) : block.blokePostId ? (
               <span className="org__block-publicado">
                 Publicado ✓ · <a href={`${WORDPRESS_URL}/?p=${block.blokePostId}`} target="_blank" rel="noopener noreferrer">ver bloke</a>
+                {' · '}<button type="button" className="org__link-btn" onClick={() => setConfirmandoDesmarcar(true)} disabled={busy}>☐ Desmarcar puesto</button>
               </span>
             ) : block.uploadedWebapp ? (
               <label className="org__block-upload">
                 <input type="checkbox" checked={block.uploadedWebapp} onChange={toggleUploaded} disabled={busy} />
                 subido a la webapp
+                {' · '}<button type="button" className="org__link-btn" onClick={() => desmarcarPuesto(false)} disabled={busy}>☐ Desmarcar puesto</button>
               </label>
             ) : (
               <span className="org__block-pendiente-publicar">
                 Puesto · pendiente de publicar{' '}
                 <button type="button" className="org__link-btn" onClick={onPublicarEnApp} disabled={busy}>Publicar en la app</button>
+                {' · '}<button type="button" className="org__link-btn" onClick={() => desmarcarPuesto(false)} disabled={busy}>☐ Desmarcar puesto</button>
               </span>
             )
           ) : (
@@ -4606,6 +4627,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
           </button>
         )}
       </div>
+      <div className="org__cp-tabla-wrap">
       <table className="org__grade-table">
         <thead><tr><th>Color</th><th>Grado</th><th>Nota</th><th>¿Se planifica?</th><th>Aviso</th><th>Objetivo/mes</th><th>Duración (min)</th>{!editar && <th />}</tr></thead>
         <tbody>
@@ -4648,6 +4670,7 @@ function GradesSection({ config, canManage, onConfigChanged }) {
           ))}
         </tbody>
       </table>
+      </div>
       {editar && (
         <div className="org__add-actions">
           <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando...' : 'Guardar escala'}</button>

@@ -914,6 +914,15 @@
   }
   .org__bloques-objetivo-controles { gap: 8px; }
   .org__tile-actions { opacity: 1; gap: 6px; }
+  /* 23/12 (Ramiro — "el texto de la tarjeta de bloque queda en una columna estrecha, una
+     palabra por línea"): en escritorio .org__tile es flex-wrap:nowrap y los 6 botones de
+     .org__tile-actions (~270px con botones de 40px) se comen casi todo el ancho de la fila.
+     En movil los botones pasan a su propia fila (debajo del texto) y el texto ocupa el 100%
+     del ancho de la tarjeta, igual que ya se hizo para .org__task-actions en el plan de la
+     compe (ver mas abajo, "flex:1 0 100%"). */
+  .org__tile { flex-wrap: wrap; }
+  .org__tile-body { flex: 1 1 100%; min-width: 0; }
+  .org__tile-actions { flex: 1 0 100%; margin-left: 0; justify-content: flex-start; }
 }
 /* Hoja inferior de acciones (alternativa táctil a lo que en escritorio son botones sueltos/
    arrastre) — "⇄ Reasignar a…" reutiliza el mismo reassignTask() del tablero. */
