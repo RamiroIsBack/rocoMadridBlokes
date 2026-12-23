@@ -4925,7 +4925,10 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                   </td>
                   <td className="sv-pc-acciones">
                     {f.enPausa ? (
-                      <span className="sv-ot-muted">Sin acciones mientras esté en pausa.</span>
+                      <button className="sv-tests-select" onClick={() => setAccion({
+                        tipo: 'reanudar', targetId: f.subId,
+                        alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
+                      })}>Reanudar</button>
                     ) : (<>
                     {f.etiqueta === 'duplicado' && (
                       <button className="sv-tests-select" onClick={() => setAccion({
@@ -4967,7 +4970,11 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                       <button className="sv-tests-select" onClick={() => setAccion({
                         tipo: 'dar_de_baja', targetId: f.subId,
                         alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
-                      })}>Dar de baja{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
+                      })}>Dar de baja{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>{' '}
+                      <button className="sv-tests-select" onClick={() => setAccion({
+                        tipo: 'pausar', targetId: f.subId,
+                        alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
+                      })}>Pausar{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
                     </>)}
                     </>)}
                   </td>

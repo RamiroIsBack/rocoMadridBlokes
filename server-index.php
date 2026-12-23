@@ -16,6 +16,20 @@ $_path  = trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
 $_parts = explode('/', $_path);
 $slug   = !empty($_parts[0]) ? $_parts[0] : 'blokes';
 
+// 23/12 (Ramiro, PageSpeed: "ninguna página de Blokes se indexa"): decisión — indexar solo las
+// pantallas públicas (home "Los blokes", /ligas, /compe sin subruta), todo lo demás (gestión,
+// fichaje, diario, superadmin...) se queda con noindex,nofollow como hasta ahora. /compe/directo
+// (control en vivo) no es público aunque empiece por /compe, por eso se mira la subruta aparte.
+$_ruta       = $_parts[1] ?? '';
+$_subruta    = $_parts[2] ?? '';
+$_es_publica = in_array($_ruta, ['', 'ligas', 'compe'], true) && !($_ruta === 'compe' && $_subruta !== '');
+$_robots_meta = $_es_publica ? 'index,follow' : 'noindex,nofollow';
+$_seo = [
+    ''      => ['title' => 'Los blokes — Rocoteca Madrid',       'desc' => 'Los blokes de boulder de esta semana en Rocoteca Madrid: foto, dificultad y zona de cada bloque puesto en la pared.'],
+    'ligas' => ['title' => 'Ligas — Rocoteca Madrid',             'desc' => 'Ligas y clasificación de boulder de Rocoteca Madrid.'],
+    'compe' => ['title' => 'Competición — Rocoteca Madrid',       'desc' => 'Competición de boulder en Rocoteca Madrid: bloques, puntuación y clasificación.'],
+][$_ruta] ?? ['title' => 'Blokes — Rocoteca Madrid', 'desc' => ''];
+
 // Locate built assets in this same directory
 $app_dir = __DIR__ . '/';
 $app_url = trailingslashit(home_url($slug));
@@ -142,8 +156,9 @@ header('Content-Type: text/html; charset=UTF-8');
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex,nofollow">
-<title>Blokes — Rocoteca Madrid</title>
+<meta name="robots" content="<?php echo esc_attr($_robots_meta); ?>">
+<title><?php echo esc_html($_seo['title']); ?></title>
+<?php if ($_seo['desc']): ?><meta name="description" content="<?php echo esc_attr($_seo['desc']); ?>"><?php endif; ?>
 <!-- App instalable (PWA): manifest + iconos + service worker (lo registra main.jsx) -->
 <link rel="manifest" href="<?php echo esc_url($app_url . 'manifest.webmanifest?v=2'); ?>">
 <meta name="theme-color" content="#e9eef6">
