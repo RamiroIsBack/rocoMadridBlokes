@@ -8,21 +8,29 @@ import './ImageGallery.css'
 // falta. width/height (cuando WordPress los tiene) reservan el hueco para evitar el salto de
 // layout; ver también el aspect-ratio de respaldo en ImageGallery.css.
 // 23/12 (Ramiro — recuperar la reproducción automática sin volver a descargar todo al abrir la
-// página): un único IntersectionObserver compartido por todas las tarjetas decide cuál vídeo
-// reproducir — como mucho uno a la vez, el más visible (≥60% en pantalla) — y el <video> no
-// tiene `src` hasta que le toca reproducirse (se guarda en data-src mientras tanto), así que
-// PageSpeed, que no hace scroll, solo puede llegar a descargar el vídeo que ya esté visible al
-// cargar la página, nunca los demás.
+// página; probado en vivo: la primera versión, exigiendo un 60% de visibilidad para decidir
+// cuál reproducir, se quedaba SIEMPRE sin ganador en escritorio —7 tarjetas por fila, ninguna
+// llega sola al 60%— y ningún vídeo arrancaba nunca): la decisión ya no depende de llegar a un
+// umbral fijo. Cualquier tarjeta con AL MENOS 1 píxel visible entra en el grupo de candidatas;
+// de ésas, gana la más centrada verticalmente en la ventana — así SIEMPRE hay un ganador en
+// cuanto haya algo visible, nunca "ninguna". El <video> no tiene `src` hasta que le toca
+// reproducirse (se guarda en data-src mientras tanto), así que PageSpeed, que no hace scroll,
+// solo puede llegar a descargar el vídeo que ya esté visible al cargar la página, nunca los demás.
 const blokesAutoplay = {
   observer: null,
-  ratios: new Map(), // <video> -> ratio visible (0 si no se ve)
+  visibles: new Set(), // <video> actualmente con alguna parte en pantalla
   current: null,
 }
 
 function blokesAutoplayReconciliar() {
-  let mejor = null, mejorRatio = 0.6
-  for (const [el, ratio] of blokesAutoplay.ratios) {
-    if (ratio >= mejorRatio) { mejor = el; mejorRatio = ratio }
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0
+  const centroViewport = vh / 2
+  let mejor = null, mejorDist = Infinity
+  for (const el of blokesAutoplay.visibles) {
+    const r = el.getBoundingClientRect()
+    if (r.bottom <= 0 || r.top >= vh || r.width <= 0 || r.height <= 0) continue
+    const dist = Math.abs((r.top + r.height / 2) - centroViewport)
+    if (dist < mejorDist) { mejorDist = dist; mejor = el }
   }
   if (mejor === blokesAutoplay.current) return
   if (blokesAutoplay.current) blokesAutoplay.current.pause()
@@ -37,10 +45,21 @@ function blokesAutoplayObserver() {
   if (!blokesAutoplay.observer) {
     blokesAutoplay.observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
-        blokesAutoplay.ratios.set(entry.target, entry.isIntersecting ? entry.intersectionRatio : 0)
+        if (entry.isIntersecting) blokesAutoplay.visibles.add(entry.target)
+        else blokesAutoplay.visibles.delete(entry.target)
       }
       blokesAutoplayReconciliar()
-    }, { threshold: [0, 0.6] })
+    }, { threshold: 0 })
+    // El observer de arriba solo avisa cuando una tarjeta ENTRA o SALE del todo de la
+    // pantalla — con 2+ vídeos a la vez visibles (varias filas en pantalla en escritorio), cuál
+    // es "la más centrada" puede cambiar con el scroll sin que ninguna entre/salga; este listener
+    // (con rAF, sin recalcular en cada píxel) es el que de verdad reacciona a eso.
+    let pendiente = false
+    window.addEventListener('scroll', () => {
+      if (pendiente || blokesAutoplay.visibles.size < 2) return
+      pendiente = true
+      requestAnimationFrame(() => { pendiente = false; blokesAutoplayReconciliar() })
+    }, { passive: true })
   }
   return blokesAutoplay.observer
 }
@@ -51,20 +70,37 @@ function CardVideo({ src, poster, width, height, className, alt }) {
   useEffect(() => {
     const el = videoRef.current
     if (!el) return
-    // Ahorro de datos o movimiento reducido: se queda en póster + ▶, como antes — nunca autoplay.
+    // Ahorro de datos o movimiento reducido: NUNCA autoplay, pero el frame de abajo (sin
+    // póster propio → carga solo metadatos al entrar en pantalla) sigue aplicando igual, para
+    // que la tarjeta no se quede en blanco.
     const saveData = typeof navigator !== 'undefined' && navigator.connection?.saveData
     const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (saveData || reducedMotion) return
+    const sinAutoplay = saveData || reducedMotion
+
+    // 23/12 (bug "tarjetas solo-vídeo en blanco"): sin foto propia del bloke no hay poster, y
+    // sin poster ni src un <video> no enseña nada — en cuanto entra en pantalla (aunque sea un
+    // poco, no hace falta esperar a ser "la elegida") pedimos solo los metadatos + primer
+    // fotograma (#t=0.1, preload="metadata"), nunca el vídeo entero, así que PageSpeed —que no
+    // hace scroll— sigue sin descargar nada de los que no estén ya visibles al cargar.
+    const metaObserver = !poster ? new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting) && !el.getAttribute('src')) {
+        el.preload = 'metadata'
+        el.src = src + '#t=0.1'
+      }
+    }, { threshold: 0 }) : null
+    metaObserver?.observe(el)
+
+    if (sinAutoplay) return () => metaObserver?.disconnect()
 
     const observer = blokesAutoplayObserver()
-    blokesAutoplay.ratios.set(el, 0)
     observer.observe(el)
     return () => {
+      metaObserver?.disconnect()
       observer.unobserve(el)
-      blokesAutoplay.ratios.delete(el)
+      blokesAutoplay.visibles.delete(el)
       if (blokesAutoplay.current === el) blokesAutoplay.current = null
     }
-  }, [])
+  }, [src, poster])
 
   return (
     <div className="gallery__video-wrap">

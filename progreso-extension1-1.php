@@ -26068,9 +26068,15 @@ function progreso_equip_sincronizar_ficha_a_semanas($worker_id) {
             $ya_creados_sp = intval($wpdb->get_var($wpdb->prepare(
                 "SELECT COUNT(*) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
             )));
-            $faltan_sp = max(0, $target_sin_patron - $ya_creados_sp);
-            for ($i = 0; $i < $faltan_sp; $i++) {
-                progreso_equip_insertar_bloque_sin_especificar($assignment_id, null, false);
+            if ($target_sin_patron < $ya_creados_sp) {
+                // 23/12 (bug: "al bajar el objetivo no quita la tarjeta que sobra") — solo
+                // tarjetas "sin especificar" sin hacer y sin fijar a mano, nunca una real.
+                progreso_equip_quitar_sobrantes_sin_especificar($assignment_id, $ya_creados_sp - $target_sin_patron);
+            } else {
+                $faltan_sp = $target_sin_patron - $ya_creados_sp;
+                for ($i = 0; $i < $faltan_sp; $i++) {
+                    progreso_equip_insertar_bloque_sin_especificar($assignment_id, null, false);
+                }
             }
         }
         if ($target === null) continue;
@@ -26084,19 +26090,42 @@ function progreso_equip_sincronizar_ficha_a_semanas($worker_id) {
     }
 }
 
+// 23/12 (Ramiro — "al bajar el objetivo no quita la tarjeta que sobra"): borra, como mucho,
+// $sobran tarjetas "sin especificar" que no estén hechas ni fijadas a mano — nunca una real
+// (con color/zona de verdad) ni una ya trabajada o movida a mano (pinned=1).
+function progreso_equip_quitar_sobrantes_sin_especificar($assignment_id, $sobran) {
+    global $wpdb;
+    if ($sobran <= 0) return 0;
+    $ids = $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('blocks') . "
+         WHERE assignment_id = %d AND grade_color = 'SIN_DEFINIR' AND done = 0 AND pinned = 0
+         ORDER BY id DESC LIMIT %d",
+        $assignment_id, $sobran
+    ));
+    if (!$ids) return 0;
+    $ph = implode(',', array_fill(0, count($ids), '%d'));
+    $wpdb->query($wpdb->prepare("DELETE FROM " . progreso_equip_table('blocks') . " WHERE id IN ($ph)", $ids));
+    return count($ids);
+}
+
 // 22/12: crea solo lo que falte del patrón en una semana ya existente (por TOTAL, no por
-// fecha exacta, para no duplicar si ya se movió un bloque a mano a otro día).
+// fecha exacta, para no duplicar si ya se movió un bloque a mano a otro día). 23/12: si el
+// patrón bajó, borra el sobrante en vez de dejarlo colgado.
 function progreso_equip_sincronizar_patron_a_semana($assignment_id, $worker_id, $week_start) {
     global $wpdb;
     $worker = $wpdb->get_row($wpdb->prepare("SELECT block_pattern FROM " . progreso_equip_table('workers') . " WHERE id = %d", $worker_id), ARRAY_A);
     if (!$worker) return 0;
     $patron = progreso_equip_decodificar_patron_bloques($worker['block_pattern'] ?? null);
     $patron_total = array_sum($patron);
-    if ($patron_total <= 0) return 0;
     $ya_tiene = intval($wpdb->get_var($wpdb->prepare(
         "SELECT COUNT(*) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d AND grade_color = 'SIN_DEFINIR'", $assignment_id
     )));
-    $faltan = max(0, $patron_total - $ya_tiene);
+    if ($patron_total < $ya_tiene) {
+        progreso_equip_quitar_sobrantes_sin_especificar($assignment_id, $ya_tiene - $patron_total);
+        return 0;
+    }
+    if ($patron_total <= 0) return 0;
+    $faltan = $patron_total - $ya_tiene;
     if ($faltan <= 0) return 0;
     $day_offset = array('mon' => 0, 'tue' => 1, 'wed' => 2, 'thu' => 3, 'fri' => 4, 'sat' => 5, 'sun' => 6);
     $dates = progreso_equip_worker_pattern_work_dates($worker_id, $week_start);
