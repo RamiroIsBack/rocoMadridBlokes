@@ -48,19 +48,25 @@ export const STATUS_LABELS = {
 export const CLOSED = ['hecha', 'descartada', 'comprada', 'hecho']
 export const isOpen = it => !CLOSED.includes(it.status)
 
-// Lista de todo lo del Diario. Se recarga sola cada 2 minutos (para los avisos).
+// Lista de todo lo del Diario. Se recarga sola cada 5 minutos (para los avisos) — pero solo
+// mientras la pestaña está visible (23/12, Ramiro: esto se pedía cada 2 min desde CUALQUIER
+// pestaña abierta aunque estuviera en otra sección o en segundo plano, y eso con un ordenador
+// de recepción + tablet + varios móviles todo el día sumaba miles de consultas, cada una ~0,66 s
+// de servidor — ver también la caché de 90 s en diario_items_list() en el backend).
 export function useDiarioItems(enabled = true) {
   const [data, setData]       = useState(null)   // { items, me }
   const [error, setError]     = useState('')
   const load = useCallback(() => {
-    if (!enabled) return
+    if (!enabled || document.visibilityState !== 'visible') return
     request('/diario/items').then(json => { setData(json); setError('') }).catch(e => setError(e.message))
   }, [enabled])
   useEffect(() => {
     load()
     if (!enabled) return
-    const t = setInterval(load, 120000)
-    return () => clearInterval(t)
+    const t = setInterval(load, 300000)
+    const onVisible = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible) }
   }, [load, enabled])
   return { data, error, reload: load }
 }

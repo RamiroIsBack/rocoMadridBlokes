@@ -12,6 +12,9 @@ const REFRESCO_MS = 30000 // Ramiro: "sondeo cada 30 s, nada pesado" — ver el 
 // haya compe activa" — con compe activa hay que detectar un top nuevo rápido para animarlo;
 // sin compe activa (diapositivas, mapa, cuenta atrás) 30 s sigue de sobra.
 const REFRESCO_ACTIVO_MS = 10000
+// 23/12 (Ramiro — CPU de SiteGround: "sin compe activa, que pase a 2–5 min"): la tele está
+// encendida todo el día en recepción; sin compe no hace falta mirar /compe/estado cada 30 s.
+const REFRESCO_INACTIVO_MS = 3 * 60000
 const ROTACION_MS = 22000 // "Precompe" rota entre cuenta atrás+cartel y el mapa cada 20-30 s
 const LOGO_URL = 'https://rocomadrid.com/wp-content/uploads/2026/03/logo-estilo-retro1.png'
 // "Esta semana han subido": cuántas filas caben por página antes de pasar a repartir en varias
@@ -347,17 +350,25 @@ export default function CompeDirectoPage() {
     // este intervalo cada 30 s (menos que ROTACION_MS=22 s, pero frágil igual) sin necesidad.
   }, [!!proxima, slidesNormales.length, ligaSemana.length, temporadaCatsConGente.length, resultadosCompeDisponibles.length, !!statsBlokes, !!videoBloke]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 23/12 (Ramiro, CPU de SiteGround): la tele en sí está encendida todo el día (siempre
+  // visible, no se beneficia de esto), pero si alguien deja esta misma página en una pestaña de
+  // fondo del ordenador de recepción, que no siga pidiendo temporada/diapositivas/liga sin que
+  // nadie la mire — mismo patrón que useLeague.js.
   useEffect(() => {
     let activo = true
+    let id = null
     const cargarTemporada = () => {
       fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/clasificacion-temporada`)
         .then(r => r.json())
         .then(j => { if (activo) setTemporada(j.data || null) })
         .catch(() => {})
     }
-    cargarTemporada()
-    const id = setInterval(cargarTemporada, 5 * 60000)
-    return () => { activo = false; clearInterval(id) }
+    const empezar = () => { cargarTemporada(); id = setInterval(cargarTemporada, 5 * 60000) }
+    const parar = () => { if (id) { clearInterval(id); id = null } }
+    const onVisibility = () => { if (document.visibilityState === 'visible') empezar(); else parar() }
+    if (document.visibilityState === 'visible') empezar()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { activo = false; parar(); document.removeEventListener('visibilitychange', onVisibility) }
   }, [])
 
   // Mientras la fase "temporada" está en pantalla, rota entre las categorías que tengan a
@@ -370,28 +381,36 @@ export default function CompeDirectoPage() {
 
   useEffect(() => {
     let activo = true
+    let id = null
     const cargarSlides = () => {
       fetch(`${CLUB_URL}/wp-json/progreso/v1/tele/diapositivas`)
         .then(r => r.json())
         .then(j => { if (activo) setSlides(j.data || []) })
         .catch(() => {})
     }
-    cargarSlides()
-    const id = setInterval(cargarSlides, 5 * 60000) // cada 5 min como mucho, como pide la nota
-    return () => { activo = false; clearInterval(id) }
+    const empezar = () => { cargarSlides(); id = setInterval(cargarSlides, 5 * 60000) } // cada 5 min como mucho, como pide la nota
+    const parar = () => { if (id) { clearInterval(id); id = null } }
+    const onVisibility = () => { if (document.visibilityState === 'visible') empezar(); else parar() }
+    if (document.visibilityState === 'visible') empezar()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { activo = false; parar(); document.removeEventListener('visibilitychange', onVisibility) }
   }, [])
 
   useEffect(() => {
     let activo = true
+    let id = null
     const cargarLiga = () => {
       fetch(`${WORDPRESS_URL}/wp-json/blokes/v1/tele/liga-semana`)
         .then(r => r.json())
         .then(j => { if (activo) setLigaSemana(j.data || []) })
         .catch(() => {})
     }
-    cargarLiga()
-    const id = setInterval(cargarLiga, 5 * 60000)
-    return () => { activo = false; clearInterval(id) }
+    const empezar = () => { cargarLiga(); id = setInterval(cargarLiga, 5 * 60000) }
+    const parar = () => { if (id) { clearInterval(id); id = null } }
+    const onVisibility = () => { if (document.visibilityState === 'visible') empezar(); else parar() }
+    if (document.visibilityState === 'visible') empezar()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { activo = false; parar(); document.removeEventListener('visibilitychange', onVisibility) }
   }, [])
 
   const avanzarSlide = () => setSlideIndex(i => (slidesNormales.length ? (i + 1) % slidesNormales.length : 0))
@@ -433,12 +452,17 @@ export default function CompeDirectoPage() {
     const previewHeaders = previewId && window.blokesSiteData?.clubNonce ? { 'X-WP-Nonce': window.blokesSiteData.clubNonce } : {}
     const previewFetchOpts = previewId ? { credentials: 'include', headers: previewHeaders } : {}
     const estadoUrl = `${CLUB_URL}/wp-json/progreso/v1/compe/estado${previewId ? `?previewCompeId=${encodeURIComponent(previewId)}` : ''}`
+    // 23/12: ya no es un setInterval fijo — cada vuelta decide ella misma la siguiente espera
+    // según si hay compe activa (30 s) o no (REFRESCO_INACTIVO_MS, 3 min), en vez de preguntar
+    // cada 30 s los 364 días al año sin compe.
+    let timeoutId
     const cargar = () => {
       fetch(estadoUrl, previewFetchOpts)
         .then(r => r.json())
         .then(j => {
           if (!activo) return
           setEstado(j.data)
+          timeoutId = setTimeout(cargar, j.data?.activo ? REFRESCO_MS : REFRESCO_INACTIVO_MS)
           if (j.data?.activo) {
             return fetch(`${CLUB_URL}/wp-json/progreso/v1/compe/clasificacion?competitionId=${j.data.competitionId}`)
               .then(r => r.json())
@@ -451,11 +475,14 @@ export default function CompeDirectoPage() {
             .then(jj => { if (activo) setProxima(jj.data || null) })
             .catch(() => {})
         })
-        .catch(e => activo && setErr(e.message))
+        .catch(e => {
+          if (!activo) return
+          setErr(e.message)
+          timeoutId = setTimeout(cargar, REFRESCO_MS)
+        })
     }
     cargar()
-    const id = setInterval(cargar, REFRESCO_MS)
-    return () => { activo = false; clearInterval(id) }
+    return () => { activo = false; clearTimeout(timeoutId) }
   }, [])
 
   // 20/11 06:30 (punto 2): con compe activa, la clasificación se sondea aparte y más rápido

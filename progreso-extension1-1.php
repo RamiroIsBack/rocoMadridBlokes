@@ -30552,6 +30552,7 @@ function progreso_equip_set_modo_compe($request) {
     }
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => $activo ? 1 : 0), array('id' => $id), array('%d'), array('%d'));
+    delete_transient('blokes_compe_estado_cache');
     return rest_ensure_response(array('success' => true, 'data' => array('modoActivo' => $activo, 'bloques' => $bloques_tocados)));
 }
 
@@ -30611,6 +30612,7 @@ function progreso_equip_apagar_compe_auto($comp) {
     blokes_tele_crear_slide_resultados_compe($id);
 
     $wpdb->update(progreso_equip_table('competitions'), array('modo_activo' => 0), array('id' => $id), array('%d'), array('%d'));
+    delete_transient('blokes_compe_estado_cache');
 
     // Aviso en el Diario (Ramiro, 29/11): recordatorio sin asignar — socios y gestión lo ven
     // siempre (diario_item_visible), y sin asignar también lo ve el resto del equipo.
@@ -30657,6 +30659,9 @@ add_action('init', function () {
 // mostrar "apuntar resultados" como (más adelante) la pantalla de la tele. Nunca enseña la foto
 // de los bloques (eso solo se revela al apagar el modo compe) ni ningún dato de quién ha hecho
 // qué — eso va aparte, con sesión, en el endpoint de apuntar/leer resultados.
+// 23/12 (Ramiro — CPU de SiteGround: la tele consulta esto cada 30 s/10 s desde cada pantalla
+// encendida, cada consulta ~0,7 s de servidor): se guarda 45 s en un transient — nunca con
+// previewCompeId, que es un caso raro/de socio y no debe compartir caché con la tele pública.
 function progreso_compe_estado($request) {
     global $wpdb;
     // Vista previa del modo compe para grabar un vídeo tutorial (Ramiro 12/11 16:15): con
@@ -30667,6 +30672,10 @@ function progreso_compe_estado($request) {
     // de "ver como"): un socio tiene que poder combinar la vista previa con "Ver como: Usuario"
     // para grabar exactamente lo que ve un alumno normal.
     $preview_id = intval($request->get_param('previewCompeId'));
+    if (!$preview_id) {
+        $cached = get_transient('blokes_compe_estado_cache');
+        if ($cached !== false) return rest_ensure_response($cached);
+    }
     if ($preview_id && blokes_get_app_role_real() === 'socio') {
         $comp = $wpdb->get_row($wpdb->prepare(
             "SELECT * FROM " . progreso_equip_table('competitions') . " WHERE id = %d AND is_test = 1", $preview_id
@@ -30695,7 +30704,11 @@ function progreso_compe_estado($request) {
         );
         $terminada = (bool) $comp;
     }
-    if (!$comp) return rest_ensure_response(array('success' => true, 'data' => array('activo' => false)));
+    if (!$comp) {
+        $resp = array('success' => true, 'data' => array('activo' => false));
+        if (!$preview_id) set_transient('blokes_compe_estado_cache', $resp, 45);
+        return rest_ensure_response($resp);
+    }
     $blocks = $wpdb->get_results($wpdb->prepare(
         "SELECT id, number, grade_color, bloke_post_id, subzone, x_pct, y_pct FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", $comp['id']
     ), ARRAY_A);
@@ -30738,7 +30751,7 @@ function progreso_compe_estado($request) {
         $estrellas[intval($b['id'])] = $estrellas_usuarios + ($votos_tablet[intval($b['id'])] ?? 0);
     }
     if (is_multisite()) restore_current_blog();
-    return rest_ensure_response(array('success' => true, 'data' => array(
+    $resp = array('success' => true, 'data' => array(
         'activo' => !$terminada, 'terminada' => $terminada, 'competitionId' => intval($comp['id']), 'nombre' => $comp['name'],
         'compDate' => $comp['comp_date'], 'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date'],
         'bloques' => array_map(function($b) use ($sala_de, $sala_label, $totales, $estrellas) {
@@ -30758,26 +30771,36 @@ function progreso_compe_estado($request) {
                 'starCount' => $estrellas[intval($b['id'])] ?? 0,
             );
         }, $blocks),
-    )));
+    ));
+    if (!$preview_id) set_transient('blokes_compe_estado_cache', $resp, 45);
+    return rest_ensure_response($resp);
 }
 
 // GET /progreso/v1/compe/proxima — la próxima compe real (no de prueba), para el gancho de
 // "Instala Blokes". A diferencia de compe/estado, no exige modo_activo=1 (eso solo se enciende
 // el día de la compe) — aquí hace falta verla desde días antes.
+// 23/12 (Ramiro — misma caché de CPU que compe/estado, 45 s): esto casi nunca cambia (solo
+// cuando se programa/mueve una compe futura), así que una caché corta cuesta nada en frescura.
 function progreso_compe_proxima($request) {
     global $wpdb;
+    $cached = get_transient('blokes_compe_proxima_cache');
+    if ($cached !== false) return rest_ensure_response($cached);
     $comp = $wpdb->get_row(
         "SELECT id, name, comp_date, comp_end_date FROM " . progreso_equip_table('competitions') . "
          WHERE is_test = 0 AND comp_date >= CURDATE() ORDER BY comp_date ASC LIMIT 1", ARRAY_A
     );
-    if (!$comp) return rest_ensure_response(array('success' => true, 'data' => null));
+    if (!$comp) {
+        $resp = array('success' => true, 'data' => null);
+        set_transient('blokes_compe_proxima_cache', $resp, 45);
+        return rest_ensure_response($resp);
+    }
     // Posiciones de los bloques ya colocados en el mapa, para la pantalla "Próximamente" de
     // la tele (cowork, 11/11 05:15: "falta... mapa de los 16 bloques, cartel y cuenta atrás
     // en movimiento").
     $blocks = $wpdb->get_results($wpdb->prepare(
         "SELECT number, x_pct, y_pct, tested FROM " . progreso_equip_table('comp_blocks') . " WHERE competition_id = %d ORDER BY number ASC", intval($comp['id'])
     ), ARRAY_A);
-    return rest_ensure_response(array('success' => true, 'data' => array(
+    $resp = array('success' => true, 'data' => array(
         'nombre'      => $comp['name'],
         'compDate'    => $comp['comp_date'],
         'compEndDate' => $comp['comp_end_date'] ?: $comp['comp_date'],
@@ -30789,7 +30812,9 @@ function progreso_compe_proxima($request) {
                 'tested' => (bool) $b['tested'],
             );
         }, $blocks),
-    )));
+    ));
+    set_transient('blokes_compe_proxima_cache', $resp, 45);
+    return rest_ensure_response($resp);
 }
 
 // 20/11 12:10 (Ramiro, categoría automática de la compe, opción B): ¿tiene esta cuenta una sub
@@ -33310,6 +33335,72 @@ add_filter('heartbeat_settings', function($settings) {
     $settings['interval'] = 120;
     return $settings;
 });
+
+// 23/12 (Ramiro, CPU de SiteGround — "Bytespider entra a menudo, es poca cosa"): disallow en el
+// robots.txt virtual de WordPress. Es solo un aviso (un bot que no lo respetara seguiría
+// entrando igual), pero Bytespider normalmente sí lo respeta y es el mínimo esfuerzo razonable
+// para algo descrito como menor.
+add_filter('robots_txt', function($output, $public) {
+    if ($public) $output .= "\nUser-agent: Bytespider\nDisallow: /\n";
+    return $output;
+}, 10, 2);
+
+// 23/12 (Ramiro, CPU de SiteGround — "mide primero, cuánto tarda cada cron"): registro temporal
+// de duración/memoria de los 3 crons propios cada vez que corren, en su propia tabla pequeña
+// (se purga sola a los 14 días) — sin esto no se puede decidir con datos si el de Grupos
+// necesita menos frecuencia. Reporte: GET /wp-json/superadmin/v1/cpu-log/cron-resumen (socio).
+function blokes_cpu_log_table() { global $wpdb; return $wpdb->prefix . 'blokes_cpu_log'; }
+function blokes_cpu_log_ensure_table() {
+    if (get_option('blokes_cpu_log_table_v1')) return;
+    global $wpdb;
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+    dbDelta("CREATE TABLE " . blokes_cpu_log_table() . " (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        hook VARCHAR(80) NOT NULL,
+        duration_ms INT UNSIGNED NOT NULL,
+        memory_kb INT UNSIGNED NOT NULL,
+        created_at DATETIME NOT NULL,
+        KEY hook_idx (hook, created_at)
+    ) " . $wpdb->get_charset_collate());
+    update_option('blokes_cpu_log_table_v1', 1, false);
+}
+function blokes_cpu_log_medir($hook) {
+    $t0 = microtime(true);
+    $mem0 = memory_get_usage();
+    add_action($hook, function() use ($hook, $t0, $mem0) {
+        global $wpdb;
+        blokes_cpu_log_ensure_table();
+        $wpdb->insert(blokes_cpu_log_table(), array(
+            'hook'        => $hook,
+            'duration_ms' => max(0, (int) round((microtime(true) - $t0) * 1000)),
+            'memory_kb'   => max(0, (int) round((memory_get_usage() - $mem0) / 1024)),
+            'created_at'  => current_time('mysql'),
+        ));
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM " . blokes_cpu_log_table() . " WHERE created_at < %s",
+            gmdate('Y-m-d H:i:s', time() - 14 * DAY_IN_SECONDS)
+        ));
+    }, 9999);
+}
+foreach (array('blokes_sync_grupos_cron', 'blokes_9to5_sync', 'blokes_auto_factura_cron') as $blokes_cpu_log_hook) {
+    add_action($blokes_cpu_log_hook, function() use ($blokes_cpu_log_hook) { blokes_cpu_log_medir($blokes_cpu_log_hook); }, 1);
+}
+add_action('rest_api_init', function() {
+    register_rest_route('superadmin/v1', '/cpu-log/cron-resumen', array(
+        'methods' => 'GET', 'callback' => 'blokes_cpu_log_cron_resumen',
+        'permission_callback' => 'blokes_es_socio',
+    ));
+});
+function blokes_cpu_log_cron_resumen() {
+    blokes_cpu_log_ensure_table();
+    global $wpdb;
+    $rows = $wpdb->get_results(
+        "SELECT hook, COUNT(*) AS runs, ROUND(AVG(duration_ms)) AS avg_ms, MAX(duration_ms) AS max_ms,
+                ROUND(AVG(memory_kb)) AS avg_kb, MAX(created_at) AS last_run
+         FROM " . blokes_cpu_log_table() . " GROUP BY hook ORDER BY avg_ms DESC", ARRAY_A
+    );
+    return rest_ensure_response(array('success' => true, 'data' => $rows));
+}
 
 // Sincronización automática cada hora
 add_action('init', function() {
@@ -35955,20 +36046,33 @@ function diario_eventos_avisos() {
     return $out;
 }
 
+// 23/12 (Ramiro — CPU de SiteGround: Blokes pregunta por el Diario cada 2 min desde CUALQUIER
+// pestaña abierta, sin caché): la consulta a la tabla se guarda 90 s en un transient — SOLO las
+// filas crudas de la BD, antes de filtrar por visibilidad, porque diario_item_visible() depende
+// de QUIÉN pregunta (el creador, el asignado...) y cachear ya filtrado enseñaría o escondería
+// filas a la persona equivocada. El filtro y el mapeo a la salida siguen siendo por request
+// (barato, sin tocar la BD). Se borra al crear/editar/borrar un item para que un cambio se vea
+// al momento sin esperar los 90 s.
+const BLOKES_DIARIO_ITEMS_CACHE_KEY = 'blokes_diario_items_cache';
+
 function diario_items_list() {
     global $wpdb;
     diario_items_ensure_table();
     $full = diario_full_access();
-    $rows = array();
+    $items = array();
     if ($full) {
-        $since = gmdate('Y-m-d H:i:s', time() - 60 * DAY_IN_SECONDS);
-        $rows  = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM " . diario_items_table() . " WHERE closed_at IS NULL OR closed_at >= %s ORDER BY created_at DESC LIMIT 500",
-            $since
-        ), ARRAY_A);
-        $rows = array_values(array_filter((array) $rows, 'diario_item_visible'));
+        $rows = get_transient(BLOKES_DIARIO_ITEMS_CACHE_KEY);
+        if ($rows === false) {
+            $since = gmdate('Y-m-d H:i:s', time() - 60 * DAY_IN_SECONDS);
+            $rows  = $wpdb->get_results($wpdb->prepare(
+                "SELECT * FROM " . diario_items_table() . " WHERE closed_at IS NULL OR closed_at >= %s ORDER BY created_at DESC LIMIT 500",
+                $since
+            ), ARRAY_A);
+            set_transient(BLOKES_DIARIO_ITEMS_CACHE_KEY, $rows, 90);
+        }
+        $rows  = array_values(array_filter((array) $rows, 'diario_item_visible'));
+        $items = array_map('diario_item_out', $rows);
     }
-    $items = array_map('diario_item_out', $rows);
     if (events_can_access()) $items = array_merge(diario_eventos_avisos(), $items);
     $u = wp_get_current_user();
     return rest_ensure_response(array(
@@ -36014,6 +36118,7 @@ function diario_items_create($request) {
     if ($wpdb->insert(diario_items_table(), $row) === false) {
         return new WP_Error('db_error', 'No se pudo guardar', array('status' => 500));
     }
+    delete_transient(BLOKES_DIARIO_ITEMS_CACHE_KEY);
     return rest_ensure_response(array('success' => true, 'item' => diario_item_out(diario_get_item_row($wpdb->insert_id))));
 }
 
@@ -36063,6 +36168,7 @@ function diario_items_update($request) {
     $f['updated_by'] = activities_who();
     $f['updated_at'] = current_time('mysql');
     $wpdb->update(diario_items_table(), $f, array('id' => (int) $r['id']));
+    delete_transient(BLOKES_DIARIO_ITEMS_CACHE_KEY);
     return rest_ensure_response(array('success' => true, 'item' => diario_item_out(diario_get_item_row((int) $r['id']))));
 }
 
@@ -36079,6 +36185,7 @@ function diario_items_delete($request) {
         return new WP_Error('forbidden', 'Ya no se puede borrar', array('status' => 403));
     }
     $wpdb->delete(diario_items_table(), array('id' => (int) $r['id']));
+    delete_transient(BLOKES_DIARIO_ITEMS_CACHE_KEY);
     return rest_ensure_response(array('success' => true));
 }
 
