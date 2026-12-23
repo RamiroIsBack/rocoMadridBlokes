@@ -26058,10 +26058,21 @@ function progreso_equip_sincronizar_ficha_a_semanas($worker_id) {
             array('blocks_min' => $blocks_min, 'blocks_max' => $blocks_max),
             array('id' => $assignment_id), array('%d', '%d'), array('%d')
         );
+        $target = $patron_total > 0 ? $patron_total : $target_sin_patron;
         if ($patron_total > 0) {
             progreso_equip_sincronizar_patron_a_semana($assignment_id, $worker_id, $f['start_date']);
+        } elseif ($target_sin_patron !== null) {
+            // 23/12 (bug: al subir el objetivo de alguien SIN patrón de días —ej. Edu de 3 a
+            // 4— la semana subía el número pero no creaba la tarjeta "sin especificar" que
+            // faltaba): crea, sin fijar y sin fecha, las que falten hasta el nuevo objetivo.
+            $ya_creados_sp = intval($wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
+            )));
+            $faltan_sp = max(0, $target_sin_patron - $ya_creados_sp);
+            for ($i = 0; $i < $faltan_sp; $i++) {
+                progreso_equip_insertar_bloque_sin_especificar($assignment_id, null, false);
+            }
         }
-        $target = $patron_total > 0 ? $patron_total : $target_sin_patron;
         if ($target === null) continue;
         $ya_creados = intval($wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id

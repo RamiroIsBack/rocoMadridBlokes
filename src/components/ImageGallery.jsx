@@ -3,22 +3,80 @@ import { createPortal } from 'react-dom'
 import './ImageGallery.css'
 
 // 22/12 (Ramiro, velocidad — PageSpeed descarga 129 MB al abrir /blokes, "casi todo mp4 de las
-// tarjetas"): la lista/mapa de tarjetas ya NO reproduce nada — ni al pasar el ratón ni al
-// centrarse en el scroll. preload="none" + un póster fijo (foto propia del bloke si tiene otra
-// imagen; si no hay ninguna, sin póster) para que el navegador no pida ni un byte del vídeo
-// hasta que el usuario toque/abra la ficha (el lightbox de abajo, que ya reproducía el vídeo
-// completo con controles). width/height (cuando WordPress los tiene) reservan el hueco para
-// evitar el salto de layout; ver también el aspect-ratio de respaldo en ImageGallery.css.
+// tarjetas"): preload="none" + un póster fijo (foto propia del bloke si tiene otra imagen; si no
+// hay ninguna, sin póster) para que el navegador no pida ni un byte del vídeo hasta que haga
+// falta. width/height (cuando WordPress los tiene) reservan el hueco para evitar el salto de
+// layout; ver también el aspect-ratio de respaldo en ImageGallery.css.
+// 23/12 (Ramiro — recuperar la reproducción automática sin volver a descargar todo al abrir la
+// página): un único IntersectionObserver compartido por todas las tarjetas decide cuál vídeo
+// reproducir — como mucho uno a la vez, el más visible (≥60% en pantalla) — y el <video> no
+// tiene `src` hasta que le toca reproducirse (se guarda en data-src mientras tanto), así que
+// PageSpeed, que no hace scroll, solo puede llegar a descargar el vídeo que ya esté visible al
+// cargar la página, nunca los demás.
+const blokesAutoplay = {
+  observer: null,
+  ratios: new Map(), // <video> -> ratio visible (0 si no se ve)
+  current: null,
+}
+
+function blokesAutoplayReconciliar() {
+  let mejor = null, mejorRatio = 0.6
+  for (const [el, ratio] of blokesAutoplay.ratios) {
+    if (ratio >= mejorRatio) { mejor = el; mejorRatio = ratio }
+  }
+  if (mejor === blokesAutoplay.current) return
+  if (blokesAutoplay.current) blokesAutoplay.current.pause()
+  blokesAutoplay.current = mejor
+  if (mejor) {
+    if (!mejor.getAttribute('src') && mejor.dataset.src) mejor.src = mejor.dataset.src
+    mejor.play().catch(() => {})
+  }
+}
+
+function blokesAutoplayObserver() {
+  if (!blokesAutoplay.observer) {
+    blokesAutoplay.observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        blokesAutoplay.ratios.set(entry.target, entry.isIntersecting ? entry.intersectionRatio : 0)
+      }
+      blokesAutoplayReconciliar()
+    }, { threshold: [0, 0.6] })
+  }
+  return blokesAutoplay.observer
+}
+
 function CardVideo({ src, poster, width, height, className, alt }) {
+  const videoRef = useRef(null)
+
+  useEffect(() => {
+    const el = videoRef.current
+    if (!el) return
+    // Ahorro de datos o movimiento reducido: se queda en póster + ▶, como antes — nunca autoplay.
+    const saveData = typeof navigator !== 'undefined' && navigator.connection?.saveData
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (saveData || reducedMotion) return
+
+    const observer = blokesAutoplayObserver()
+    blokesAutoplay.ratios.set(el, 0)
+    observer.observe(el)
+    return () => {
+      observer.unobserve(el)
+      blokesAutoplay.ratios.delete(el)
+      if (blokesAutoplay.current === el) blokesAutoplay.current = null
+    }
+  }, [])
+
   return (
     <div className="gallery__video-wrap">
       <video
-        src={src}
+        ref={videoRef}
+        data-src={src}
         poster={poster || undefined}
         width={width || undefined}
         height={height || undefined}
         className={className}
         muted
+        loop
         playsInline
         preload="none"
         aria-label={alt}
