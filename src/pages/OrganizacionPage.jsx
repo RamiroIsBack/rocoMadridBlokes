@@ -697,8 +697,11 @@ function BlockPileTile({
     try { await api('PUT', `/equipacion/blocks/${block.id}`, { done: false, removeFromApp: !!removeFromApp }); onChanged() }
     finally { setBusy(false) }
   }
+  // 23/12 (Ramiro, punto 1 — "nada de confirm() ni prompt() del navegador"): confirmación
+  // dentro de la propia tarjeta, mismo patrón que "Desmarcar puesto" de arriba.
+  const [confirmandoBorrar, setConfirmandoBorrar] = useState(false)
   const remove = async () => {
-    if (!window.confirm('¿Borrar este bloque?')) return
+    setConfirmandoBorrar(false)
     setBusy(true)
     try { await api('DELETE', `/equipacion/blocks/${block.id}`); onChanged() }
     finally { setBusy(false) }
@@ -776,10 +779,17 @@ function BlockPileTile({
           </span>
         </div>
       ) : editando ? (
-        <BlockEditForm
-          block={block} config={config} holdsets={holdsets} subzonasElegibles={subzonasElegibles || []}
-          onDone={() => { setEditando(false); onChanged() }} onCancel={() => setEditando(false)}
-        />
+        // 23/12 (Ramiro, punto 1 — "al pulsar 📝 abre un diálogo, no la tarjeta ampliada en la
+        // columna"): mismo patrón de diálogo que PublicarBlokeModal — centrado en escritorio,
+        // a pantalla completa en móvil (ver .org__modal-full en el CSS), nunca confirm()/prompt().
+        <div className="org__modal-overlay" onClick={() => setEditando(false)}>
+          <div className="org__modal-full" onClick={e => e.stopPropagation()}>
+            <BlockEditForm
+              block={block} config={config} holdsets={holdsets} subzonasElegibles={subzonasElegibles || []}
+              onDone={() => { setEditando(false); onChanged() }} onCancel={() => setEditando(false)}
+            />
+          </div>
+        </div>
       ) : moviendoDia ? (
         <select
           autoFocus
@@ -790,6 +800,12 @@ function BlockPileTile({
           <option value="">— mover a… —</option>
           {(diasSemana || []).map(d => <option key={d.date} value={d.date}>{d.label}</option>)}
         </select>
+      ) : confirmandoBorrar ? (
+        <span className="org__tile-actions org__tile-actions--confirmar" onPointerDown={e => e.stopPropagation()}>
+          ¿Borrar este bloque? No se puede deshacer.
+          <button type="button" className="org__link-btn org__link-btn--danger" onClick={remove} disabled={busy}>Sí, borrar</button>
+          <button type="button" className="org__link-btn" onClick={() => setConfirmandoBorrar(false)} disabled={busy}>No</button>
+        </span>
       ) : (
         <span className="org__tile-actions" onPointerDown={e => e.stopPropagation()}>
           <button type="button" className="org__tile-icon-btn" onClick={onMoveUp} disabled={busy} title="Subir">↑</button>
@@ -806,7 +822,7 @@ function BlockPileTile({
             <button type="button" className="org__tile-icon-btn" onClick={() => setEditando(true)} disabled={busy} title="Editar tipo/color/subzona">✎</button>
           )}
           <button type="button" className="org__tile-icon-btn" onClick={() => setEscribiendoNota(true)} disabled={busy} title="Nota">📝</button>
-          <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={remove} disabled={busy} title="Quitar">✕</button>
+          <button type="button" className="org__tile-icon-btn org__tile-icon-btn--danger" onClick={() => setConfirmandoBorrar(true)} disabled={busy} title="Quitar">✕</button>
         </span>
       )}
     </div>
@@ -2065,12 +2081,16 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 )
               } else {
                 tile = editingTask === t.id ? (
-                  <TaskEditForm
-                    key={t.id} task={t} byWorkerId={workerId} config={config}
-                    assignments={detail.assignments} assignmentId={a.id}
-                    onDone={() => { setEditingTask(null); openWeek(detail.id) }}
-                    onCancel={() => setEditingTask(null)}
-                  />
+                  <div key={t.id} className="org__modal-overlay" onClick={() => setEditingTask(null)}>
+                    <div className="org__modal-full" onClick={e => e.stopPropagation()}>
+                      <TaskEditForm
+                        task={t} byWorkerId={workerId} config={config}
+                        assignments={detail.assignments} assignmentId={a.id}
+                        onDone={() => { setEditingTask(null); openWeek(detail.id) }}
+                        onCancel={() => setEditingTask(null)}
+                      />
+                    </div>
+                  </div>
                 ) : (
                   <TaskTile
                     key={t.id}
@@ -2831,6 +2851,23 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
     } catch (e) { showToast(e.message || 'No se ha podido guardar el patrón de bloques.') } finally { setSavingPattern(false) }
   }
 
+  // 23/12 (Ramiro — "el número de bloques solo se puede poner al crear el equipador"): el
+  // backend ya aceptaba blocksMin/blocksMax en progreso_equip_update_worker() (solo socio, con
+  // su propio 403) y ya propaga a la semana en curso y a las futuras
+  // (progreso_equip_sincronizar_ficha_a_semanas()) — solo faltaba el botón en la ficha.
+  const [editingBlocksMinMax, setEditingBlocksMinMax] = useState(null) // workerId
+  const [blocksMinMaxDraft, setBlocksMinMaxDraft] = useState({ min: 1, max: 2 })
+  const [savingBlocksMinMax, setSavingBlocksMinMax] = useState(false)
+  const startEditBlocksMinMax = w => { setEditingBlocksMinMax(w.id); setBlocksMinMaxDraft({ min: w.blocksMin ?? 1, max: w.blocksMax ?? 2 }) }
+  const saveBlocksMinMax = async workerId => {
+    setSavingBlocksMinMax(true)
+    try {
+      await api('PUT', `/equipacion/workers/${workerId}`, { blocksMin: blocksMinMaxDraft.min, blocksMax: blocksMinMaxDraft.max })
+      setEditingBlocksMinMax(null)
+      onChanged()
+    } catch (e) { showToast(e.message || 'No se han podido guardar los bloques mínimo/máximo.') } finally { setSavingBlocksMinMax(false) }
+  }
+
   // 19/11 (Ramiro: "todos nos logueamos con nuestro email, ya sabes quién está editando") — la
   // propia persona vincula su fila de un clic, con el email de su sesión real; el servidor nunca
   // se fía de un email escrito a mano aquí. Hace falta para que "responsable" (is_lead) se
@@ -2898,6 +2935,26 @@ function WorkersAdmin({ workers, canManage, isSocio, onChanged }) {
           <li key={w.id} className="org__worker-row">
             <span className="org__worker-name">{w.name}{w.isLead ? ' · responsable' : ''}{w.eventual ? ' · eventual' : ''}</span>
             <span className="org__worker-meta">{w.workDays.map(d => DAY_LABEL[d]).join('/')} · {w.blocksMin}-{w.blocksMax} bloques</span>
+            {isSocio && (
+              <button className="org__link-btn" onClick={() => startEditBlocksMinMax(w)}>Editar bloques</button>
+            )}
+            {editingBlocksMinMax === w.id && (
+              <div className="org__add-form">
+                <div className="org__add-row">
+                  <label>Mínimo</label>
+                  <input type="number" min="0" max="20" value={blocksMinMaxDraft.min} onChange={e => setBlocksMinMaxDraft(cur => ({ ...cur, min: Number(e.target.value) }))} />
+                </div>
+                <div className="org__add-row">
+                  <label>Máximo</label>
+                  <input type="number" min="0" max="20" value={blocksMinMaxDraft.max} onChange={e => setBlocksMinMaxDraft(cur => ({ ...cur, max: Number(e.target.value) }))} />
+                </div>
+                <p className="org__hint">Se propaga a la semana en curso y a las futuras, como ya hace el sync de la ficha.</p>
+                <div className="org__add-actions">
+                  <button className="org__btn org__btn--ghost" onClick={() => setEditingBlocksMinMax(null)} disabled={savingBlocksMinMax}>Cancelar</button>
+                  <button className="org__btn" onClick={() => saveBlocksMinMax(w.id)} disabled={savingBlocksMinMax}>{savingBlocksMinMax ? 'Guardando...' : 'Guardar bloques'}</button>
+                </div>
+              </div>
+            )}
             {/* 22/12 (Ramiro): workDays de una ficha ya existente es del mismo grupo que
                 horas/tiempo-bloque/patrón — solo un socio (antes bastaba canManage, que incluye
                 a Eva vía gestión, y el backend tampoco lo impedía). */}
@@ -3996,12 +4053,16 @@ function MisTareasMovil({
       }
       const idx = tareas.findIndex(x => x.id === t.id)
       return editingTask === t.id ? (
-        <TaskEditForm
-          key={t.id} task={t} byWorkerId={myWorkerId} config={config}
-          assignments={assignments} assignmentId={a.id}
-          onDone={() => { setEditingTask(null); onReload() }}
-          onCancel={() => setEditingTask(null)}
-        />
+        <div key={t.id} className="org__modal-overlay" onClick={() => setEditingTask(null)}>
+          <div className="org__modal-full" onClick={e => e.stopPropagation()}>
+            <TaskEditForm
+              task={t} byWorkerId={myWorkerId} config={config}
+              assignments={assignments} assignmentId={a.id}
+              onDone={() => { setEditingTask(null); onReload() }}
+              onCancel={() => setEditingTask(null)}
+            />
+          </div>
+        </div>
       ) : (
         <TaskLineaMovil
           key={t.id}

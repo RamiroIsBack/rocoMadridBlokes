@@ -844,6 +844,9 @@
    de arriba (.org__tile-postpone, ya sin uso real — .org__tile-edit/-delete los sigue usando
    el plan de la compe, ajustados el 23/11 06:40 para que quepan en columnas de 280px). */
 .org__tile-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; margin-left: auto; opacity: 0; transition: opacity 0.1s; }
+/* 23/12 (punto 1 — "nada de confirm() nativo"): fila de confirmación dentro de la propia
+   tarjeta, siempre visible (no depende de hover como el resto de .org__tile-actions). */
+.org__tile-actions--confirmar { opacity: 1 !important; flex-wrap: wrap; gap: 6px; font-size: 0.72rem; color: var(--color-text-secondary); }
 .org__tile:hover .org__tile-actions, .org__tile:focus-within .org__tile-actions { opacity: 1; }
 .org__tile-icon-btn {
   background: none; border: 1px solid var(--color-border);

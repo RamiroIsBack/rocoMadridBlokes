@@ -443,8 +443,13 @@ function EquipacionPorSemanasSection() {
                           if (!c) return <td key={w.weekStart}>—</td>
                           return (
                             <td key={w.weekStart} className={colorCelda(c.hecho, c.objetivo)}>
+                              {/* 23/12 (Ramiro — "Luis ya no pone bloques, que no salga como 0/–"): con
+                                  objetivo 0 y nada hecho no hay nada que mostrar como fracción —
+                                  "no pone bloques" en vez de "0/0" (o "0/–" si objetivo viniera nulo). */}
                               <button type="button" className="eqs__celda-btn" onClick={() => setDesglose(cur => cur === dKey ? null : dKey)}>
-                                {c.hecho}/{c.objetivo ?? '–'}{c.hechoSinPublicar > 0 ? ` (+${c.hechoSinPublicar} sin publicar)` : ''}
+                                {c.objetivo === 0 && c.hecho === 0 && !c.hechoSinPublicar
+                                  ? 'no pone bloques'
+                                  : `${c.hecho}/${c.objetivo ?? '–'}${c.hechoSinPublicar > 0 ? ` (+${c.hechoSinPublicar} sin publicar)` : ''}`}
                               </button>
                               {desglose === dKey && (
                                 <div className="eqs__desglose">
