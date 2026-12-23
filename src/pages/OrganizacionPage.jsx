@@ -1068,12 +1068,22 @@ function PanelesResumen({ panels }) {
   )
 }
 
-function AddBlockForm({ config, holdsets, subzones, assignmentId, onDone, onCreated, onCancel }) {
-  // 13/12 (probado en vivo — "la subzona sale por defecto en la #1, no en las de la semana"):
-  // subzones es la lista de ESTA asignación (a.subzones, p. ej. #3/#4) — config.subzones es la
-  // lista maestra entera (1-8), solo de respaldo si la asignación no tiene ninguna propia.
-  const subzonasElegibles = subzones?.length ? subzones : config.subzones
-  const [subzone, setSubzone] = useState(subzonasElegibles[0])
+function AddBlockForm({ config, holdsets, defaultZonaId, assignmentId, onDone, onCreated, onCancel }) {
+  // 23/12 (Ramiro — "Crear bloque: zona y subzonas"): antes esto ofrecía a.subzones, el snapshot
+  // guardado en la asignación al crearla, que se queda desfasado si luego cambia la zona de la
+  // semana o las subzonas de una zona en Normas (bug real: toda la semana del 21/12 con solo
+  // [5,6] pudiendo ser en verdad Salón derecha = 5,6,7). Ahora sale de config.zonasCatalog (el
+  // mismo catálogo en vivo que usa el selector de zona de una tarea), con zona por defecto la de
+  // la semana y subzona por defecto la primera de esa zona — igual que LooseTaskForm.
+  const zonas = config.zonasCatalog || []
+  const [zonaId, setZonaId] = useState(() => defaultZonaId ?? (zonas[0]?.id ?? ''))
+  const subzonasDeZona = zonaId !== '' ? (zonas.find(z => z.id === Number(zonaId))?.subzonas || []) : (config.subzones || []).map(s => ({ subzone: s, nombre: null }))
+  const [subzone, setSubzone] = useState(() => subzonasDeZona[0]?.subzone ?? (config.subzones || [])[0])
+  const elegirZona = id => {
+    setZonaId(id)
+    const subs = (zonas.find(z => z.id === Number(id))?.subzonas || [])
+    if (subs.length && !subs.some(s => s.subzone === subzone)) setSubzone(subs[0].subzone)
+  }
   const [tipo, setTipo] = useState('bloke')
   const [grade, setGrade] = useState('VERDE')
   const [holdSetIds, setHoldSetIds] = useState([])
@@ -1118,9 +1128,15 @@ function AddBlockForm({ config, holdsets, subzones, assignmentId, onDone, onCrea
   return (
     <div className="org__add-form">
       <div className="org__add-row">
+        <label>Zona</label>
+        <select value={zonaId} onChange={e => elegirZona(e.target.value)}>
+          {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+        </select>
+      </div>
+      <div className="org__add-row">
         <label>Subzona</label>
         <select value={subzone} onChange={e => setSubzone(Number(e.target.value))}>
-          {subzonasElegibles.map(s => <option key={s} value={s}>#{s}</option>)}
+          {subzonasDeZona.map(s => <option key={s.subzone} value={s.subzone}>#{s.subzone}{s.nombre ? ` · ${s.nombre}` : ''}</option>)}
         </select>
       </div>
       <div className="org__add-row">
@@ -1243,7 +1259,7 @@ function BlockEditForm({ block, config, holdsets, subzonasElegibles, onDone, onC
 // contador de horas — cuántos bloques le quedan por CREAR esta semana (null = el apartado no
 // sale, "esta semana no toca poner bloques"). Subir/bajar/quitar el número es solo de Álvaro o
 // un socio; "+ Añadir bloque" sigue abierto a cualquiera, como ya estaba.
-function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, onChanged, onBlockCreated }) {
+function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBlockFor, setAddingBlockFor, weekZonaId, onChanged, onBlockCreated }) {
   const [busy, setBusy] = useState(false)
   const activar = async () => {
     setBusy(true)
@@ -1305,7 +1321,7 @@ function PonerBloquesHeader({ a, worker, canManage, config, holdsets, addingBloc
       </p>
       {addingBlockFor === a.id ? (
         <AddBlockForm
-          config={config} holdsets={holdsets} subzones={a.subzones} assignmentId={a.id}
+          config={config} holdsets={holdsets} defaultZonaId={weekZonaId} assignmentId={a.id}
           onDone={() => { setAddingBlockFor(null); onChanged() }}
           onCreated={block => onBlockCreated?.(block)}
           onCancel={() => setAddingBlockFor(null)}
@@ -1991,7 +2007,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     onUnpin={() => unpinBlock(t.id)}
                     pinning={pinningId === t.id}
                     config={config} canManage={canManage}
-                    subzonasElegibles={a.subzones?.length ? a.subzones : config.subzones}
+                    subzonasElegibles={config.subzones}
                   />
                 )
               } else {
@@ -2099,6 +2115,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 <PonerBloquesHeader
                   a={a} worker={worker} canManage={canManage} config={config} holdsets={holdsets}
                   addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
+                  weekZonaId={detail.zonaId}
                   onChanged={() => openWeek(detail.id)}
                   onBlockCreated={block => setPublicando({ block, workerName: worker?.name || a.workerName })}
                 />
@@ -3877,7 +3894,7 @@ function MisTareasMovil({
             onUnpin={() => onUnpinBlock(t.id)}
             pinning={pinningId === t.id}
             config={config} canManage={canManage}
-            subzonasElegibles={a.subzones?.length ? a.subzones : config.subzones}
+            subzonasElegibles={config.subzones}
           />
         )
       }
@@ -3926,6 +3943,7 @@ function MisTareasMovil({
         <PonerBloquesHeader
           a={a} worker={workerById[a.workerId]} canManage={canManage} config={config} holdsets={holdsets}
           addingBlockFor={addingBlockFor} setAddingBlockFor={setAddingBlockFor}
+          weekZonaId={weekZonaId}
           onChanged={onReload}
           onBlockCreated={block => setPublicando({ block, workerName: workerById[a.workerId]?.name || a.workerName })}
         />

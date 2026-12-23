@@ -26657,6 +26657,9 @@ function progreso_equip_update_zonas($request) {
     if (!is_array($zonas_in)) return new WP_Error('invalid_data', 'Faltan las zonas.', array('status' => 400));
     $table = progreso_equip_table('zonas');
     $vistos = array();
+    // 23/12 ("Crear bloque: zona y subzonas", punto 3): si cambian las subzonas de una zona que ya
+    // existía, las semanas de hoy en adelante que usan esa zona refrescan su snapshot después.
+    $zonas_con_subzonas_cambiadas = array();
     foreach ($zonas_in as $i => $z) {
         $nombre = sanitize_text_field((string) ($z['nombre'] ?? ''));
         if ($nombre === '') continue;
@@ -26665,6 +26668,8 @@ function progreso_equip_update_zonas($request) {
         $activa = empty($z['activa']) ? 0 : 1;
         $id = intval($z['id'] ?? 0);
         if ($id > 0) {
+            $anterior = $wpdb->get_var($wpdb->prepare("SELECT subzonas FROM {$table} WHERE id = %d", $id));
+            if ($anterior !== $subzonas) $zonas_con_subzonas_cambiadas[] = $id;
             $wpdb->update($table, array(
                 'nombre' => $nombre, 'color' => $color, 'subzonas' => $subzonas, 'orden' => $i, 'activa' => $activa,
             ), array('id' => $id), array('%s', '%s', '%s', '%d', '%d'), array('%d'));
@@ -26676,6 +26681,7 @@ function progreso_equip_update_zonas($request) {
             $vistos[] = $wpdb->insert_id;
         }
     }
+    foreach ($zonas_con_subzonas_cambiadas as $zid) progreso_equip_refrescar_subzones_de_zona($zid);
     return rest_ensure_response(array('success' => true));
 }
 
@@ -28498,6 +28504,32 @@ function progreso_equip_delete_assignment($request) {
 // próxima vez que se cree una semana. Las semanas de prueba (`isTest`) se
 // borran siempre de verdad, aunque tengan hechas/retrasadas — cowork
 // (1/11) las necesita para poder probar sin dejar residuos en producción.
+// 23/12 (Ramiro — "Crear bloque: zona y subzonas", punto 3): las asignaciones guardan su propia
+// lista de subzonas (assignments.subzones) como respaldo para "+ Añadir bloque" cuando el bloque
+// no trae zona explícita — un snapshot tomado al crear la asignación que se queda desfasado si
+// luego cambia la zona de la semana o las subzonas de esa zona en el catálogo. Refresca ese
+// snapshot con las subzonas QUE TIENE AHORA la zona, solo en semanas de hoy en adelante (nunca
+// toca una semana ya pasada — eso es histórico, no se reescribe).
+function progreso_equip_refrescar_subzones_de_zona($zona_id) {
+    global $wpdb;
+    if (!$zona_id) return;
+    $zona = $wpdb->get_row($wpdb->prepare(
+        "SELECT subzonas FROM " . progreso_equip_table('zonas') . " WHERE id = %d", $zona_id
+    ), ARRAY_A);
+    if (!$zona) return;
+    $monday = progreso_equip_monday_of(current_time('mysql'));
+    $week_ids = $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('weeks') . " WHERE zona_id = %d AND start_date >= %s",
+        $zona_id, $monday
+    ));
+    if (!$week_ids) return;
+    $ph = implode(',', array_fill(0, count($week_ids), '%d'));
+    $wpdb->query($wpdb->prepare(
+        "UPDATE " . progreso_equip_table('assignments') . " SET subzones = %s WHERE week_id IN ($ph) AND removed_at IS NULL",
+        $zona['subzonas'], ...$week_ids
+    ));
+}
+
 // PUT /equipacion/weeks/{id} — corrección manual de la zona ("esta semana repetimos la
 // #3-4", "saltamos a la Cueva") desde "⚙️ Configurar zonas" si van retrasados o adelantados.
 // Al cambiar zona_id de una semana, las siguientes se recolocan solas (ver
@@ -28523,6 +28555,10 @@ function progreso_equip_update_week($request) {
     }
     if (empty($upd)) return new WP_Error('invalid_data', 'Nada que actualizar.', array('status' => 400));
     $wpdb->update(progreso_equip_table('weeks'), $upd, array('id' => $id), $fmt, array('%d'));
+    // 23/12: tras cambiar la zona de la semana, las asignaciones de ESA semana (y, más abajo en
+    // progreso_equip_update_zonas, las de cualquier otra semana actual/futura con esa misma zona)
+    // refrescan su snapshot de subzonas con el de la zona nueva.
+    if (isset($upd['zona_id']) && $upd['zona_id']) progreso_equip_refrescar_subzones_de_zona($upd['zona_id']);
     return rest_ensure_response(array('success' => true));
 }
 
