@@ -724,8 +724,11 @@
   color: var(--color-text-secondary); margin: 0 0 4px; border-bottom: 1px solid var(--color-border); padding-bottom: 3px;
 }
 .org__day-group-vacio { font-size: 0.72rem; margin: 0 0 6px; }
-/* 21/12 ("bloques sin especificar"): pequeño y discreto, debajo de las tarjetas del día. */
-.org__day-group-add-bloque { display: block; font-size: 0.72rem; margin: 2px 0 8px; }
+/* 21/12 ("bloques sin especificar"): pequeño y discreto, debajo de las tarjetas del día.
+   23/12: "+ tarea" al lado, misma fila — abre el diálogo de tarea con el día ya elegido en vez
+   de tener que usar el "+ Tarea" de arriba de la columna y luego mover la tarea. */
+.org__day-group-add-row { display: flex; align-items: center; gap: 10px; margin: 2px 0 8px; }
+.org__day-group-add-bloque, .org__day-group-add-tarea { font-size: 0.72rem; min-height: 28px; }
 /* 15/12 ("fijar una tarea o bloque a un día"): un día solo se pasa de horas por piezas FIJADAS
    (lo que no está fijado nunca supera la capacidad, el apilado las reparte en otro día) — el
    aviso es que el día se ponga en rojo, nunca mover la pieza fijada. */
@@ -923,6 +926,7 @@
   .org__tile { flex-wrap: wrap; }
   .org__tile-body { flex: 1 1 100%; min-width: 0; }
   .org__tile-actions { flex: 1 0 100%; margin-left: 0; justify-content: flex-start; }
+  .org__day-group-add-bloque, .org__day-group-add-tarea { min-height: 40px; }
 }
 /* Hoja inferior de acciones (alternativa táctil a lo que en escritorio son botones sueltos/
    arrastre) — "⇄ Reasignar a…" reutiliza el mismo reassignTask() del tablero. */

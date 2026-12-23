@@ -1619,6 +1619,10 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
 
   const [editingDaysFor, setEditingDaysFor] = useState(null)
   const [addingTaskFor, setAddingTaskFor] = useState(null)
+  // 23/12 (Ramiro — "+ tarea al lado de + bloque en cada día"): igual que addingTaskFor pero con
+  // el día ya elegido (clave `${assignmentId}|${date}`) — así no hay que usar el "+ Tarea" de
+  // arriba de la columna y luego mover la tarea al día que tocaba.
+  const [addingTaskForDay, setAddingTaskForDay] = useState(null)
   const [editingTask, setEditingTask] = useState(null)
   // Añadir a alguien a una semana que ya existe (Álvaro/cowork, 2/11 12:55: el plan de una compe
   // la crea solo con el responsable). Solo la asignación, sin tareas de mantenimiento — sus
@@ -1907,6 +1911,8 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             setAddingBlockFor={setAddingBlockFor}
             addingTaskFor={addingTaskFor}
             setAddingTaskFor={setAddingTaskFor}
+            addingTaskForDay={addingTaskForDay}
+            setAddingTaskForDay={setAddingTaskForDay}
             onReload={() => openWeek(detail.id)}
             postponing={postponing}
             onPostpone={postponeTask}
@@ -2146,12 +2152,29 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                         {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
                         {/* 21/12 ("bloques sin especificar"): solo socio/jefe — el resto puede seguir
                             añadiendo bloques normales (ya especificados) desde "+ Añadir bloque". */}
-                        {canManage && (
-                          <button
-                            type="button" className="org__link-btn org__day-group-add-bloque"
-                            onClick={() => anadirBloqueSinEspecificar(a.id, dia.date)}
-                            disabled={creandoSinEspecificar === `${a.id}|${dia.date}`}
-                          >+ bloque</button>
+                        <p className="org__day-group-add-row">
+                          {canManage && (
+                            <button
+                              type="button" className="org__link-btn org__day-group-add-bloque"
+                              onClick={() => anadirBloqueSinEspecificar(a.id, dia.date)}
+                              disabled={creandoSinEspecificar === `${a.id}|${dia.date}`}
+                            >+ bloque</button>
+                          )}
+                          {canManage && (
+                            <button
+                              type="button" className="org__link-btn org__day-group-add-tarea"
+                              onClick={() => setAddingTaskForDay(cur => cur === `${a.id}|${dia.date}` ? null : `${a.id}|${dia.date}`)}
+                            >+ tarea</button>
+                          )}
+                        </p>
+                        {addingTaskForDay === `${a.id}|${dia.date}` && (
+                          <LooseTaskForm
+                            config={config} weekStart={detail.startDate} byWorkerId={workerId}
+                            defaultZonaId={detail.zonaId} defaultDate={dia.date}
+                            onDone={() => { setAddingTaskForDay(null); openWeek(detail.id) }}
+                            onCancel={() => setAddingTaskForDay(null)}
+                            assignmentId={a.id}
+                          />
                         )}
                       </div>
                     ))}
@@ -3849,7 +3872,7 @@ function TaskActionsMenu({
 // lógica nueva de negocio, solo una disposición distinta.
 function MisTareasMovil({
   assignments, myWorkerId, canManage, taskTypeById, todayS, holdsets, config,
-  addingBlockFor, setAddingBlockFor, addingTaskFor, setAddingTaskFor, onReload,
+  addingBlockFor, setAddingBlockFor, addingTaskFor, setAddingTaskFor, addingTaskForDay, setAddingTaskForDay, onReload,
   postponing, onPostpone, deletingTask, onDelete, editingTask, setEditingTask, onToggleDone,
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
@@ -4025,13 +4048,31 @@ function MisTareasMovil({
                 </p>
                 {dia.tareas.map(renderLinea)}
                 {dia.tareas.length === 0 && <p className="org__hint org__day-group-vacio">Sin tareas este día.</p>}
-                {/* 21/12 ("bloques sin especificar"): solo socio/jefe, igual que en escritorio. */}
-                {canManage && (
-                  <button
-                    type="button" className="org__link-btn org__day-group-add-bloque"
-                    onClick={() => onAnadirBloqueSinEspecificar(a.id, dia.date)}
-                    disabled={creandoSinEspecificar === `${a.id}|${dia.date}`}
-                  >+ bloque</button>
+                {/* 21/12 ("bloques sin especificar"): solo socio/jefe, igual que en escritorio.
+                    23/12: "+ tarea" al lado, con el día ya elegido (punto 5). */}
+                <p className="org__day-group-add-row">
+                  {canManage && (
+                    <button
+                      type="button" className="org__link-btn org__day-group-add-bloque"
+                      onClick={() => onAnadirBloqueSinEspecificar(a.id, dia.date)}
+                      disabled={creandoSinEspecificar === `${a.id}|${dia.date}`}
+                    >+ bloque</button>
+                  )}
+                  {canManage && (
+                    <button
+                      type="button" className="org__link-btn org__day-group-add-tarea"
+                      onClick={() => setAddingTaskForDay(cur => cur === `${a.id}|${dia.date}` ? null : `${a.id}|${dia.date}`)}
+                    >+ tarea</button>
+                  )}
+                </p>
+                {addingTaskForDay === `${a.id}|${dia.date}` && (
+                  <LooseTaskForm
+                    config={config} weekStart={weekStart} byWorkerId={myWorkerId}
+                    defaultZonaId={weekZonaId} defaultDate={dia.date}
+                    onDone={() => { setAddingTaskForDay(null); onReload() }}
+                    onCancel={() => setAddingTaskForDay(null)}
+                    assignmentId={a.id}
+                  />
                 )}
               </div>
             ))}
