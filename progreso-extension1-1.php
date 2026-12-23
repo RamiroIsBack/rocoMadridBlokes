@@ -27500,7 +27500,7 @@ function progreso_equip_stats_equipacion_semanal($request) {
     // --- Planificado + objetivo de cada persona: a partir de assignments/blocks (semanas reales,
     // no de prueba). ---
     $filas_asig = $wpdb->get_results($wpdb->prepare(
-        "SELECT a.id as assignment_id, a.worker_id, a.blocks_objetivo, w.start_date, wk.name as worker_name
+        "SELECT a.id as assignment_id, a.worker_id, a.blocks_min, a.blocks_max, w.start_date, wk.name as worker_name
          FROM {$assign_table} a
          JOIN {$weeks_table} w ON w.id = a.week_id
          JOIN {$workers_table} wk ON wk.id = a.worker_id
@@ -27510,7 +27510,10 @@ function progreso_equip_stats_equipacion_semanal($request) {
     ), ARRAY_A);
 
     $planificado_por_semana_assig = array();
-    $objetivo_por_semana_assig = array();
+    // 23/12 (Ramiro — bug "objetivo mal calculado"): blocks_objetivo son los bloques que quedan
+    // por CREAR (normalmente 0 en cuanto el patrón ya los creó todos) y nunca el objetivo real de
+    // la persona esa semana — eso lo dice blocks_min/blocks_max de SU ficha para esa semana.
+    $objetivo_ficha_por_assig = array();
     $nombre_por_semana_assig = array();
     $worker_id_por_assig = array();
     $assig_ids_por_semana = array();
@@ -27518,7 +27521,7 @@ function progreso_equip_stats_equipacion_semanal($request) {
     foreach ($filas_asig as $f) {
         $ws = $f['start_date'];
         $aid = intval($f['assignment_id']);
-        $objetivo_por_semana_assig[$ws][$aid] = $f['blocks_objetivo'] !== null ? intval($f['blocks_objetivo']) : null;
+        $objetivo_ficha_por_assig[$aid] = max(intval($f['blocks_min']), intval($f['blocks_max']));
         $nombre_por_semana_assig[$ws][$aid] = $f['worker_name'];
         $worker_id_por_assig[$aid] = intval($f['worker_id']);
         $assig_ids_por_semana[$ws][] = $aid;
@@ -27526,6 +27529,14 @@ function progreso_equip_stats_equipacion_semanal($request) {
         $semana_por_assig[$aid] = $ws;
     }
     $todos_assig_ids = array_keys($worker_id_por_assig);
+    // 23/12: total de bloques YA ASIGNADOS esa semana (incluidos los "sin especificar" todavía
+    // sin color, que $planificado_por_semana_assig deja fuera a propósito — ver más abajo) — si
+    // es mayor que el objetivo de la ficha, el objetivo real es ese total, no el de la ficha.
+    $total_bloques_por_assig = array();
+    // 23/12 (punto 2, "hecho debería contar también lo puesto aunque no esté publicado"): puestos
+    // de verdad (done=1) que todavía no están enlazados a un bloke publicado — la vía normal de
+    // "hecho" (más abajo) solo cuenta blokes YA publicados en la app.
+    $sin_publicar_por_assig = array();
     if ($todos_assig_ids) {
         $ph = implode(',', array_fill(0, count($todos_assig_ids), '%d'));
         $filas_blocks = $wpdb->get_results($wpdb->prepare(
@@ -27536,9 +27547,17 @@ function progreso_equip_stats_equipacion_semanal($request) {
             $aid = intval($fb['assignment_id']);
             $color = strtoupper((string) $fb['grade_color']);
             $ws = $semana_por_assig[$aid] ?? null;
-            if ($ws === null || !in_array($color, $claves_color, true)) continue;
+            if ($ws === null) continue;
+            $total_bloques_por_assig[$aid] = ($total_bloques_por_assig[$aid] ?? 0) + intval($fb['n']);
+            if (!in_array($color, $claves_color, true)) continue;
             $planificado_por_semana_assig[$ws][$aid][$color] += intval($fb['n']);
         }
+        $filas_sin_publicar = $wpdb->get_results($wpdb->prepare(
+            "SELECT assignment_id, COUNT(*) as n FROM {$blocks_table}
+             WHERE assignment_id IN ($ph) AND done = 1 AND bloke_post_id IS NULL GROUP BY assignment_id",
+            ...$todos_assig_ids
+        ), ARRAY_A);
+        foreach ($filas_sin_publicar as $fsp) $sin_publicar_por_assig[intval($fsp['assignment_id'])] = intval($fsp['n']);
     }
 
     // --- Trabajadores (todos, no solo los de esta semana): para enlazar un bloke "hecho" sin
@@ -27645,16 +27664,25 @@ function progreso_equip_stats_equipacion_semanal($request) {
             $wid = $worker_id_por_assig[$aid];
             $workerids_usados[$wid] = true;
             $planificado = $planificado_por_semana_assig[$ws][$aid] ?? $vacio_colores;
-            // 19/12 (bug "objetivo a 0"): blocksObjetivo puede quedarse a 0 aunque esa semana haya
-            // bloques planificados de verdad — en ese caso el objetivo real es ese planificado.
-            $objetivo = $objetivo_por_semana_assig[$ws][$aid];
-            if ($objetivo === 0 && array_sum($planificado) > 0) $objetivo = array_sum($planificado);
+            // 23/12 (Ramiro — bug "objetivo mal calculado", reportado con la semana del 21/12:
+            // Álvaro 2/3 en vez de 2/6, Ana 0/0 en vez de 0/3, Sara 1/1 en vez de 1/2, Edu 0/1 en
+            // vez de 0/3): el objetivo real es el de la ficha esa semana (blocks_min/blocks_max),
+            // o el total de bloques YA asignados (incluidos los "sin especificar" sin color
+            // todavía, que $planificado no cuenta), si ese total es mayor. blocks_objetivo (lo
+            // que queda por CREAR) nunca es el objetivo — normalmente es 0 en cuanto el patrón ya
+            // creó todos los bloques, que es precisamente cuando ya hay algo que mostrar.
+            $objetivo = max($objetivo_ficha_por_assig[$aid] ?? 0, $total_bloques_por_assig[$aid] ?? 0);
             $personas[] = array(
                 'workerId' => $wid,
                 'workerName' => $nombre_por_semana_assig[$ws][$aid],
                 'objetivo' => $objetivo,
                 'hecho' => $hecho_por_semana_workerid[$ws][$wid] ?? $vacio_colores,
                 'planificado' => $planificado,
+                // 23/12 (punto 2 del aviso): puestos de verdad que aún no están publicados en la
+                // app — "hecho" (arriba) solo cuenta lo YA publicado, a propósito (es lo que ve
+                // el público); esto es solo para que la ficha no parezca "0 hechos" cuando en
+                // realidad ya hay algo puesto, pendiente de publicar.
+                'hechoSinPublicar' => $sin_publicar_por_assig[$aid] ?? 0,
             );
         }
         foreach (($hecho_por_semana_workerid[$ws] ?? array()) as $wid => $colores) {

@@ -318,6 +318,9 @@ function EquipacionPorSemanasSection() {
       porPersona.get(key).porSemana[w.weekStart] = {
         hecho: sumaCampo(p, 'hecho'), objetivo: p.objetivo,
         hechoPorColor: p.hecho, planificadoPorColor: p.planificado,
+        // 23/12 (Ramiro, punto 2): puestos de verdad (done=1) aún no publicados en la app —
+        // "hecho" de arriba solo cuenta lo ya publicado, a propósito.
+        hechoSinPublicar: p.hechoSinPublicar || 0,
       }
     }))
     return Array.from(porPersona.values()).sort(eqsOrdenPersonas)
@@ -441,7 +444,7 @@ function EquipacionPorSemanasSection() {
                           return (
                             <td key={w.weekStart} className={colorCelda(c.hecho, c.objetivo)}>
                               <button type="button" className="eqs__celda-btn" onClick={() => setDesglose(cur => cur === dKey ? null : dKey)}>
-                                {c.hecho}/{c.objetivo ?? '–'}
+                                {c.hecho}/{c.objetivo ?? '–'}{c.hechoSinPublicar > 0 ? ` (+${c.hechoSinPublicar} sin publicar)` : ''}
                               </button>
                               {desglose === dKey && (
                                 <div className="eqs__desglose">
@@ -450,6 +453,9 @@ function EquipacionPorSemanasSection() {
                                       <span style={{ color: EQS_COLOR_HEX[ck] }}>●</span> {EQS_COLOR_LABEL[ck]}: {c.hechoPorColor?.[ck] || 0} hecho / {c.planificadoPorColor?.[ck] || 0} planificado
                                     </div>
                                   ))}
+                                  {c.hechoSinPublicar > 0 && (
+                                    <div className="eqs__desglose-fila">{c.hechoSinPublicar} puesto(s) sin publicar todavía en la app</div>
+                                  )}
                                 </div>
                               )}
                             </td>
