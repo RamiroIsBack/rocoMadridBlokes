@@ -1877,7 +1877,11 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
           ) : (
             <button className="org__link-btn" onClick={() => setAddingPerson(true)}>+ Persona</button>
           ))}
+          <button className="org__link-btn" onClick={() => setShowWorkers(s => !s)}>
+            {showWorkers ? 'Ocultar personas' : 'Gestionar personas'}
+          </button>
         </div>
+        {showWorkers && <WorkersAdmin workers={workers} canManage={canManage} isSocio={isSocio} onChanged={onWorkersChanged} />}
         <h3 className="org__section-title">Semana del {weekLabel(detail.startDate)} — subzonas {detail.subzones.map(s => `#${s}`).join(', ')}</h3>
         {/* 15/12 ("Álvaro planifica, el equipador cambia cosas al ponerlo", punto 4): solo Álvaro
             o un socio revisa — lo que está en la pared manda, no hace falta aprobar nada, solo

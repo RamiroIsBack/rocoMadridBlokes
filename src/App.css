@@ -476,7 +476,16 @@
 /* 21/12 (Ramiro, 3er ajuste): el "mástil" de P5 es alto y estrecho — en columna (max-width:
    none) para que, si no caben en una fila, crezcan hacia abajo (hay mucho margen hasta el
    siguiente panel) en vez de ensancharse hacia los lados y salirse del mástil. */
-.map-bubble-group--5 { flex-direction: column; align-items: center; max-width: none; }
+/* 23/12 (Ramiro, "las burbujas de la subzona 5 se salen por debajo del mapa"): sin alto máximo,
+   la columna nunca envolvía a una 2ª columna — crecía sin límite hacia abajo hasta salirse del
+   plano entero (6 colores a la vez ya no cabían en una sola fila vertical). Con max-height el
+   flex-wrap de .map-bubble-group (ya activo) envuelve solo a una 2ª columna en vez de seguir
+   creciendo. */
+.map-bubble-group--5 { flex-direction: column; align-items: center; max-width: none; max-height: 30%; }
+/* Con más de 4 colores a la vez (ver `compacta` en App.jsx), burbujas más pequeñas para que
+   quepan sin invadir las subzonas vecinas — en vez de, o además de, la 2ª columna de arriba. */
+.map-bubble-group--compact { gap: 1px; }
+.map-bubble-group--compact .map-bubble { width: 15px; height: 15px; font-size: 8px; border-width: 1px; }
 /* 21/12 (Ramiro, 3er ajuste): el panel de arriba de la Cueva es ancho pero bajo (solo ~21%
    de alto) — más ancho que el por defecto (78px) para que quepan varios colores en una sola
    fila en vez de envolver a una 2ª línea que ya no entra en el panel. */

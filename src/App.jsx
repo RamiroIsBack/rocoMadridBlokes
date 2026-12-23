@@ -316,10 +316,14 @@ export default function App() {
             // si no hay burbujas de siempre pero esta subzona SÍ se está resaltando, igual se
             // enseña un marcador, para que resaltar no se quede sin efecto visible.
             if (!colorCounts && !resaltada) return null
+            // 23/12 (Ramiro, "las burbujas de la subzona 5 se salen por debajo del mapa"): con
+            // muchos colores a la vez, burbujas más pequeñas para que sigan cabiendo sin invadir
+            // las subzonas vecinas — ver .map-bubble-group--compact en App.css.
+            const compacta = colorCounts && Object.keys(colorCounts).length > 4
             return (
               <div
                 key={subsala}
-                className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${subsala === '8' ? ' map-bubble-group--8' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}`}
+                className={`map-bubble-group${subsala === '5' ? ' map-bubble-group--5' : ''}${subsala === '8' ? ' map-bubble-group--8' : ''}${resaltada ? ' map-bubble-group--resaltada' : ''}${compacta ? ' map-bubble-group--compact' : ''}`}
                 style={{ position: 'absolute', ...pos }}
               >
                 {colorCounts ? Object.entries(colorCounts).map(([color, count]) => (
