@@ -172,6 +172,18 @@ function zonaTexto(t, config) {
   const sub = subRaw ? zona.subzonas.find(s => String(s.subzone) === String(subRaw)) : null
   return sub ? `${zona.nombre} · ${sub.nombre}` : zona.nombre
 }
+// 23/12 (Ramiro — "la tarjeta de una travesía muestra 1h en vez de 30 min"): una travesía nunca
+// cuenta el tiempo por bloque del equipador, sino el de BLANCO en Normas → Escala de dificultad
+// (config.grades) — el backend ya resta así las horas del día (progreso_equip_recalcular_
+// apilado_semana(), $tiempo_trave), pero la tarjeta siempre mostraba worker.timePerBlockMin sin
+// mirar el tipo de bloque.
+function duracionBloque(block, worker, config) {
+  if (block?.tipo === 'trave' || block?.isTraverse) {
+    const blanco = (config?.grades || []).find(g => g.color === 'BLANCO')
+    if (blanco?.duracionMin != null) return blanco.duracionMin
+  }
+  return worker?.timePerBlockMin
+}
 function taskFullLabel(t, taskTypeById, worker, bloquesCreados) {
   const base = taskLabel(t, taskTypeById)
   if (t.taskTypeId === 'poner_bloques' && worker?.timePerBlockMin) {
@@ -1945,7 +1957,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                 tile = (
                   <BlockPileTile
                     key={`block-${t.id}`} block={t} holdsets={holdsets}
-                    durationMin={worker?.timePerBlockMin}
+                    durationMin={duracionBloque(t, worker, config)}
                     dragging={dragPieceKind === 'block' && dragPieceId === t.id}
                     onPointerDown={onPieceDown('block', t.id, t.date, a.id)}
                     onChanged={() => openWeek(detail.id)}
@@ -3834,7 +3846,7 @@ function MisTareasMovil({
         return (
           <BlockPileTile
             key={`block-${t.id}`} block={t} holdsets={holdsets} onChanged={onReload}
-            durationMin={workerById[a.workerId]?.timePerBlockMin}
+            durationMin={duracionBloque(t, workerById[a.workerId], config)}
             onMoveUp={() => moverPieza(a.id, 'block', t.id, -1)}
             onMoveDown={() => moverPieza(a.id, 'block', t.id, 1)}
             onMarcarPuesto={() => setPublicando({ block: t, workerName: workerById[a.workerId]?.name || a.workerName })}
