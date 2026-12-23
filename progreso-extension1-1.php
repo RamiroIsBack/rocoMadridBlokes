@@ -1870,6 +1870,16 @@ add_action('rest_api_init', function() {
     register_rest_route('progreso/v1', '/equipacion/block-log/(?P<id>\d+)/visto', array(
         'methods' => 'POST', 'callback' => 'progreso_equip_marcar_block_log_visto', 'permission_callback' => $equip_perm,
     ));
+    // 23/12 (Ramiro — "las notas de un bloque solo se pueden añadir, falta editar y borrar"):
+    // mismo permiso que crearlas ($equip_perm) — progreso_equip_update_block_nota()/
+    // progreso_equip_delete_block_nota() comprueban dentro que la fila sea tipo='nota' (nunca
+    // tocan un cambio automático 'auto') y dejan su propio rastro en el historial.
+    register_rest_route('progreso/v1', '/equipacion/block-log/(?P<id>\d+)', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_update_block_nota', 'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/block-log/(?P<id>\d+)', array(
+        'methods' => 'DELETE', 'callback' => 'progreso_equip_delete_block_nota', 'permission_callback' => $equip_perm,
+    ));
 
     // 17/12 ("cuadrícula de arañas por panel"): $equip_perm — cualquier equipador (Luis incluido)
     // revisa paneles o pone arañas, no hace falta ser jefe/socio.
@@ -29374,6 +29384,43 @@ function progreso_equip_create_block_nota($request) {
     if ($texto === '') return new WP_Error('invalid_data', 'La nota no puede quedar vacía.', array('status' => 400));
     $log_id = progreso_equip_log_block_cambio_o_nota($request, $id, 'nota', null, sanitize_text_field($texto));
     return rest_ensure_response(array('success' => true, 'id' => $log_id));
+}
+
+// 23/12 (Ramiro — "las notas de un bloque solo se pueden añadir, falta editar y borrar, con los
+// mismos permisos que crearlas y quedando en el historial"): PUT cambia el texto de una nota
+// propia (tipo='nota'); DELETE la quita del todo. Ninguna de las dos toca jamás una fila
+// tipo='auto' (cambio detectado al publicar) — esas no son "notas", son el rastro automático de
+// progreso_equip_update_block(). Para que quede constancia aunque la nota desaparezca o cambie
+// de texto, cada acción deja además una fila 'auto' aparte con quién y cuándo.
+function progreso_equip_update_block_nota($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $fila = $wpdb->get_row($wpdb->prepare(
+        "SELECT block_id, tipo, mensaje FROM " . progreso_equip_table('block_log') . " WHERE id = %d", $id
+    ), ARRAY_A);
+    if (!$fila) return new WP_Error('not_found', 'Nota no encontrada.', array('status' => 404));
+    if ($fila['tipo'] !== 'nota') return new WP_Error('invalid_data', 'Esto no es una nota libre — no se puede editar así.', array('status' => 400));
+    $texto = sanitize_text_field(trim((string) $request->get_param('texto')));
+    if ($texto === '') return new WP_Error('invalid_data', 'La nota no puede quedar vacía — bórrala si ya no hace falta.', array('status' => 400));
+    $resultado = $wpdb->update(progreso_equip_table('block_log'), array('mensaje' => $texto), array('id' => $id), array('%s'), array('%d'));
+    if ($resultado === false) {
+        return new WP_Error('db_error', 'No se ha podido guardar la nota: ' . $wpdb->last_error, array('status' => 500));
+    }
+    progreso_equip_log_block_cambio_o_nota($request, intval($fila['block_id']), 'auto', 'nota_editada', "Nota editada (antes: «{$fila['mensaje']}»)");
+    return rest_ensure_response(array('success' => true));
+}
+
+function progreso_equip_delete_block_nota($request) {
+    global $wpdb;
+    $id = intval($request['id']);
+    $fila = $wpdb->get_row($wpdb->prepare(
+        "SELECT block_id, tipo, mensaje FROM " . progreso_equip_table('block_log') . " WHERE id = %d", $id
+    ), ARRAY_A);
+    if (!$fila) return new WP_Error('not_found', 'Nota no encontrada.', array('status' => 404));
+    if ($fila['tipo'] !== 'nota') return new WP_Error('invalid_data', 'Esto no es una nota libre — no se puede borrar así.', array('status' => 400));
+    $wpdb->delete(progreso_equip_table('block_log'), array('id' => $id), array('%d'));
+    progreso_equip_log_block_cambio_o_nota($request, intval($fila['block_id']), 'auto', 'nota_borrada', "Nota borrada: «{$fila['mensaje']}»");
+    return rest_ensure_response(array('success' => true));
 }
 
 // POST /equipacion/block-log/{id}/visto — "Visto ✓" de la revisión de la semana (punto 4): quita

@@ -1457,6 +1457,21 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     try { await api('POST', `/equipacion/block-log/${logId}/visto`) } catch { showToast('No se ha podido marcar como visto.') }
     await openWeek(detail.id)
   }
+  // 23/12 (Ramiro — "las notas de un bloque solo se pueden añadir, falta editar y borrar"): solo
+  // sobre notas libres (tipo==='nota'), nunca sobre un cambio automático — eso lo filtra ya el
+  // propio backend (progreso_equip_update_block_nota()/progreso_equip_delete_block_nota()).
+  const [editandoNotaBloque, setEditandoNotaBloque] = useState(null) // { id, texto }
+  const guardarNotaBloque = async () => {
+    const { id, texto } = editandoNotaBloque
+    if (!texto.trim()) return
+    try { await api('PUT', `/equipacion/block-log/${id}`, { texto: texto.trim() }) } catch (e) { showToast(e.message || 'No se ha podido guardar la nota.') }
+    setEditandoNotaBloque(null)
+    await openWeek(detail.id)
+  }
+  const borrarNotaBloque = async logId => {
+    try { await api('DELETE', `/equipacion/block-log/${logId}`) } catch (e) { showToast(e.message || 'No se ha podido borrar la nota.') }
+    await openWeek(detail.id)
+  }
 
   // 21/12 (Ramiro, "bloques sin especificar"): solo día + persona, sin color ni subzona — un
   // "+ bloque" por click, tantas veces como bloques quiera dejar sin especificar ese día.
@@ -1549,6 +1564,14 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     try { await api('PUT', `/equipacion/blocks/${blockId}`, { pinned: false }) } catch { showToast('No se ha podido desfijar el bloque.') }
     await openWeek(detail.id)
     setPinningId(null)
+  }
+  // 23/12 (Ramiro — "las notas de una tarea se pueden cambiar pero borrarlas no está claro"):
+  // notas:'' ya borra la nota de verdad en el backend (progreso_equip_update_task() hace unset
+  // del campo si llega vacío) — solo faltaba una "×" directa en la tarjeta, sin tener que abrir
+  // el diálogo de editar para vaciar el campo a mano.
+  const borrarNotaTarea = async taskId => {
+    try { await api('PUT', `/equipacion/tasks/${taskId}`, { notas: '' }) } catch { showToast('No se ha podido borrar la nota.') }
+    await openWeek(detail.id)
   }
   const toggleTaskDone = async (taskId, done) => {
     setDetail(d => ({
@@ -1852,11 +1875,34 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
               <ul className="org__revision-lista">
                 {cambiosPendientes.map(c => (
                   <li key={c.id} className="org__revision-item">
-                    <span className="org__revision-texto">
-                      <strong>{c.workerName}</strong> · subzona {c.subzone}: {c.mensaje}
-                      <span className="org__revision-meta"> — {c.nombre}, {fmtFechaHora(c.fecha)}</span>
-                    </span>
-                    <button type="button" className="org__link-btn" onClick={() => marcarVisto(c.id)}>Visto ✓</button>
+                    {editandoNotaBloque?.id === c.id ? (
+                      <span className="org__revision-texto org__revision-editar">
+                        <input
+                          type="text" autoFocus value={editandoNotaBloque.texto}
+                          onChange={e => setEditandoNotaBloque(cur => ({ ...cur, texto: e.target.value }))}
+                        />
+                        <button type="button" className="org__link-btn" onClick={guardarNotaBloque}>Guardar</button>
+                        <button type="button" className="org__link-btn" onClick={() => setEditandoNotaBloque(null)}>Cancelar</button>
+                      </span>
+                    ) : (
+                      <span className="org__revision-texto">
+                        <strong>{c.workerName}</strong> · subzona {c.subzone}: {c.mensaje}
+                        <span className="org__revision-meta"> — {c.nombre}, {fmtFechaHora(c.fecha)}</span>
+                      </span>
+                    )}
+                    {editandoNotaBloque?.id !== c.id && (
+                      <span className="org__revision-acciones">
+                        <button type="button" className="org__link-btn" onClick={() => marcarVisto(c.id)}>Visto ✓</button>
+                        {/* 23/12 (punto 2): editar/borrar solo sobre notas libres — un cambio
+                            automático ('auto', detectado al publicar) no se puede tocar así. */}
+                        {c.tipo === 'nota' && (
+                          <>
+                            <button type="button" className="org__link-btn" onClick={() => setEditandoNotaBloque({ id: c.id, texto: c.mensaje })}>Editar</button>
+                            <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => borrarNotaBloque(c.id)}>Borrar</button>
+                          </>
+                        )}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1918,6 +1964,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             onPostpone={postponeTask}
             deletingTask={deletingTask}
             onDelete={deleteTask}
+            onDeleteNota={borrarNotaTarea}
             editingTask={editingTask}
             setEditingTask={setEditingTask}
             onToggleDone={toggleTaskDone}
@@ -2044,6 +2091,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
                     pinning={pinningId === t.id}
                     onEdit={() => setEditingTask(t.id)}
                     onDelete={deleteTask}
+                    onDeleteNota={borrarNotaTarea}
                     deleting={deletingTask === t.id}
                     onDuplicate={taskId => { setDuplicandoTask(taskId); setDuplicarSeleccion([]) }}
                     otherAssignments={detail.assignments.filter(other => other.id !== a.id)}
@@ -3499,7 +3547,7 @@ function TaskEditForm({ task, byWorkerId, config, assignments, assignmentId, onD
 // histórico de lo que se fue quedando atrás.
 function TaskTile({
   task, typeName, durationMin, zonaLabel, isMissed, dragging, postponing, onPointerDown, onToggleDone, onPostpone, canManage, onEdit, onDelete, deleting, onDuplicate,
-  otherAssignments, onReassign, diasSemana, onPinDay, onUnpin, pinning, cicloProgreso, onCerrarCiclo, cerrandoCiclo,
+  otherAssignments, onReassign, diasSemana, onPinDay, onUnpin, pinning, cicloProgreso, onCerrarCiclo, cerrandoCiclo, onDeleteNota,
 }) {
   // 17/11 punto B.5: "se mantiene el arrastre con ratón. Además, Reasignar a… en el ⋯, para que
   // el móvil y el ordenador hagan lo mismo" — alternativa de un clic al arrastre (que sigue
@@ -3518,8 +3566,8 @@ function TaskTile({
   const esPonerAranas = task.taskTypeId === 'poner-aranas-faltantes'
   const [paneles, setPaneles] = useState(false)
   // "objetivo" ya sale dentro de typeName (taskFullLabel, "Poner bloques · N bloques · Xh") —
-  // no se repite aquí.
-  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo' && k !== 'subzona').map(([k, v]) => `${k}: ${v}`).join(' · ')
+  // no se repite aquí. "notas" tiene su propia línea con "×" (ver más abajo), no se repite aquí.
+  const params = Object.entries(task.params || {}).filter(([k, v]) => v && k !== 'texto' && k !== 'objetivo' && k !== 'subzona' && k !== 'notas').map(([k, v]) => `${k}: ${v}`).join(' · ')
   const movedAway = task.status === 'retrasada' && task.movedToTaskId
   // Una tarea ya hecha no es "un atraso visible" — solo importa que quede constancia discreta
   // de que venía de antes (cowork, 11/11 05:40: en rojo a todo volumen parecía que Álvaro lo
@@ -3575,6 +3623,18 @@ function TaskTile({
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {zonaLabel && <span className="org__tile-params">{zonaLabel}</span>}
         {params && <span className="org__tile-params">{params}</span>}
+        {/* 23/12 (Ramiro, punto 2): nota en su propia línea, pulsable (abre Editar) y con "×"
+            directa para borrarla sin tener que abrir el diálogo y vaciar el campo a mano. */}
+        {task.params?.notas && (
+          <span className="org__tile-nota">
+            {canManage ? (
+              <>
+                <button type="button" className="org__tile-nota-texto" onClick={onEdit} title="Editar nota">📝 {task.params.notas}</button>
+                <button type="button" className="org__tile-nota-borrar" onClick={() => onDeleteNota?.(task.id)} title="Borrar nota">✕</button>
+              </>
+            ) : <span className="org__tile-nota-texto">📝 {task.params.notas}</span>}
+          </span>
+        )}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
@@ -3730,7 +3790,7 @@ function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
 // a quién.
 function TaskLineaMovil({
   task, typeName, durationMin, zonaLabel, isMissed, canManage, canPostpone, postponing, deleting,
-  onToggleDone, onPostpone, onEdit, onDelete, onDuplicateOpen, onReassignOpen, movedAway,
+  onToggleDone, onPostpone, onEdit, onDelete, onDeleteNota, onDuplicateOpen, onReassignOpen, movedAway,
   onMoveUp, onMoveDown, diasSemana, pinning, onPinDay, onUnpin, cicloProgreso, onCerrarCiclo, cerrandoCiclo,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -3768,6 +3828,19 @@ function TaskLineaMovil({
         <span className="org__tm-nombre">{typeName}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         {zonaLabel && <span className="org__tile-params">{zonaLabel}</span>}
+        {/* 23/12 (Ramiro, punto 2): antes el móvil no mostraba la nota en ningún sitio (solo el
+            escritorio la metía en el texto genérico de parámetros) — ahora en su propia línea,
+            con "×" directa, igual que en el tablero de escritorio. */}
+        {task.params?.notas && (
+          <span className="org__tile-nota" onClick={e => e.stopPropagation()}>
+            {canManage ? (
+              <>
+                <button type="button" className="org__tile-nota-texto" onClick={onEdit} title="Editar nota">📝 {task.params.notas}</button>
+                <button type="button" className="org__tile-nota-borrar" onClick={() => onDeleteNota?.(task.id)} title="Borrar nota">✕</button>
+              </>
+            ) : <span className="org__tile-nota-texto">📝 {task.params.notas}</span>}
+          </span>
+        )}
         {arrastradaSinHacer && <span className="org__tile-arrastre-iconos" title="Viene de antes, sin hacer"><span className="org__tile-reloj">⏳</span><span className="org__tile-exclamacion">!</span></span>}
         {badge && <span className={`org__tile-badge${badgeDiscreto ? ' org__tile-badge--discreto' : ''}`}>{badge}</span>}
         {task.pinned && <span className="org__tile-badge org__tile-badge--discreto" title="Fijada a este día: el apilado automático no la mueve">📌 fijada</span>}
@@ -3873,7 +3946,7 @@ function TaskActionsMenu({
 function MisTareasMovil({
   assignments, myWorkerId, canManage, taskTypeById, todayS, holdsets, config,
   addingBlockFor, setAddingBlockFor, addingTaskFor, setAddingTaskFor, addingTaskForDay, setAddingTaskForDay, onReload,
-  postponing, onPostpone, deletingTask, onDelete, editingTask, setEditingTask, onToggleDone,
+  postponing, onPostpone, deletingTask, onDelete, onDeleteNota, editingTask, setEditingTask, onToggleDone,
   duplicandoTask, setDuplicandoTask, duplicarSeleccion, toggleDuplicarWorker, confirmarDuplicar, duplicando,
   onReassign, nombresEquipo, filtroEquip, onRemoveAssignment, removingAssignmentId,
   isSocio, workerById, editingHoursFor, setEditingHoursFor, hoursForDraft, setHoursForDraft, saveAssignmentHours,
@@ -3945,6 +4018,7 @@ function MisTareasMovil({
           onPostpone={onPostpone}
           onEdit={() => setEditingTask(t.id)}
           onDelete={onDelete}
+          onDeleteNota={onDeleteNota}
           onDuplicateOpen={() => { setDuplicandoTask(t.id) }}
           onReassignOpen={() => setReasignando({ taskId: t.id, assignmentId: a.id, date: t.date })}
           movedAway={tareaMovida(t)}
