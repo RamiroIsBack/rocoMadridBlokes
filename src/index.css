@@ -38,6 +38,25 @@
   src: url('../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-700-normal.woff2') format('woff2');
 }
 
+/* 24/12 (Ramiro, CLS 0,206 persiste tras lo de arriba): el mismo salto de fuente de respaldo
+   a la definitiva pasaba también con Caveat — el claim de la cabecera (".app-header__subtitle")
+   y el saludo ("app-header__frase") usan var(--font-hand), que es Caveat Variable, y esa
+   importación se quedó con el font-display:swap de fábrica de @fontsource (solo se corrigió
+   Barlow). Con una letra manuscrita tan distinta de la de respaldo (Segoe Print/cursive), el
+   cambio de anchura de letra reparte el claim en más o menos líneas y la cabecera entera crece
+   o encoge justo después de la primera pintura, empujando <main> — el "main se mueve entero"
+   que señala PageSpeed. Mismo arreglo: font-display:optional, sin unicode-range, para que gane
+   sobre las 4 reglas de arriba (cyrillic-ext/cyrillic/latin-ext/latin) y nunca haya sustitución
+   tardía.
+*/
+@font-face {
+  font-family: 'Caveat Variable';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: optional;
+  src: url('../node_modules/@fontsource-variable/caveat/files/caveat-latin-wght-normal.woff2') format('woff2-variations');
+}
+
 /* ============================================
    GLOBAL RESET & DESIGN TOKENS
    ============================================ */

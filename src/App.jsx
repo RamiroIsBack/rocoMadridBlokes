@@ -363,9 +363,9 @@ export default function App() {
             {/* Logotipo del manual: completo en ordenador (versión clara u oscura según el
                 modo) y solo el isotipo redondo en móvil, donde la cabecera va en una fila. */}
             <a href="https://rocomadrid.com" className="app-header__logo-link">
-              <img src={logotipo} alt="RocoMadrid · Escuela de escalada" className="app-header__logo app-header__logo--claro" />
-              <img src={logotipoOscuro} alt="RocoMadrid · Escuela de escalada" className="app-header__logo app-header__logo--oscuro" />
-              <img src={isotipo} alt="RocoMadrid" className="app-header__logo app-header__logo--iso" />
+              <img src={logotipo} alt="RocoMadrid · Escuela de escalada" width="1200" height="675" className="app-header__logo app-header__logo--claro" />
+              <img src={logotipoOscuro} alt="RocoMadrid · Escuela de escalada" width="1200" height="675" className="app-header__logo app-header__logo--oscuro" />
+              <img src={isotipo} alt="RocoMadrid" width="512" height="512" className="app-header__logo app-header__logo--iso" />
             </a>
             <p className="app-header__subtitle">¿Hay blokes que se te resisten?</p>
 
