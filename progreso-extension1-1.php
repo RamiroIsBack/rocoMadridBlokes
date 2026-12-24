@@ -5444,6 +5444,14 @@ function superadmin_alumnos_onhold_diagnostico($request) {
     return rest_ensure_response(array('success' => true, 'data' => blokes_onhold_diagnostico_calcular()));
 }
 
+// Suscripciones de pruebas de Ramiro (Para Code, 24/12: "excluye las de prueba, 7092 y 5376,
+// las mías") — fuera de cualquier diagnóstico/baja/cobro real. Antes solo existía la 7092
+// (hardcodeada en dos sitios de blokes_onhold_diagnostico_calcular()); centralizada aquí para
+// no tener que tocar más de un sitio si aparece una tercera.
+function blokes_subs_prueba_ids() {
+    return array(7092, 5376);
+}
+
 // El cálculo de verdad, separado de la respuesta REST — lo reutiliza también
 // superadmin_alumnos_pendientes_cobro() (14/11 18:05) para no repetir las mismas ~130 líneas de
 // clasificación. Devuelve el array "data" tal cual, nunca una WP_REST_Response.
@@ -5533,9 +5541,9 @@ function blokes_onhold_diagnostico_calcular() {
     $grupos_en_espera = array(); // clave cliente/teléfono+clase => [sub_id, ...]
     foreach ($on_hold as $s) {
         $sub_id = intval($s['id'] ?? 0);
-        // Suscripción de pruebas de Ramiro — fuera de cualquier lista que proponga baja o cobro,
-        // en su propia lista aparte (cowork, 14/11 17:25: seguía entrando en sinPago).
-        if ($sub_id === 7092) { $pruebas[] = array('subId' => $sub_id); continue; }
+        // Suscripciones de pruebas de Ramiro — fuera de cualquier lista que proponga baja o
+        // cobro, en su propia lista aparte (cowork, 14/11 17:25: seguía entrando en sinPago).
+        if (in_array($sub_id, blokes_subs_prueba_ids(), true)) { $pruebas[] = array('subId' => $sub_id); continue; }
         $sub_obj = blokes_alumno_sub_obj($s);
         $uid = blokes_alumno_customer_id_de_sub($s, $sub_obj);
         $tel = blokes_alumno_telefono_de_sub($s, $uid, $sub_obj);
@@ -5636,7 +5644,7 @@ function blokes_onhold_diagnostico_calcular() {
     };
     foreach ($on_hold as $s) {
         $sub_id = intval($s['id'] ?? 0);
-        if ($sub_id === 7092 || isset($en_grupo_resuelto[$sub_id])) continue;
+        if (in_array($sub_id, blokes_subs_prueba_ids(), true) || isset($en_grupo_resuelto[$sub_id])) continue;
         $datos = $info_por_sub[$sub_id];
         $uid = $datos['uid']; $tel = $datos['telefono']; $nombre = $datos['nombre'];
         $dia = $datos['dia']; $horario = $datos['horario']; $edad = $datos['edad'];
@@ -6146,6 +6154,20 @@ function blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_pedido) {
     return array('etiqueta' => 'sin_pago');
 }
 
+// Para Code, 24/12, punto 2 ("en espera sin ningún pago desde hace 2 meses o más"): meses
+// completos desde el último mes pagado/exento del Excel hasta HOY — null si nunca hay ningún
+// mes registrado (cuenta igual que "2+ meses", nunca menos: Anabel Martos/Fran Vigueras/Luis
+// Araujo/Guillermo Arce/Marina Herrero no tienen ni un solo mes en el Excel).
+function blokes_pendiente_cobro_meses_sin_pagar($meses_pagados, $mes_referencia) {
+    $meses_pagados = is_array($meses_pagados) ? array_filter($meses_pagados) : array();
+    if (!$meses_pagados) return null;
+    $ultimo = max($meses_pagados);
+    $ts_ultimo = strtotime($ultimo . '-01');
+    $ts_ref = strtotime($mes_referencia . '-01');
+    if (!$ts_ultimo || !$ts_ref) return null;
+    return max(0, (intval(date('Y', $ts_ref)) - intval(date('Y', $ts_ultimo))) * 12 + (intval(date('n', $ts_ref)) - intval(date('n', $ts_ultimo))));
+}
+
 // Construye una fila de "Pendientes de cobro" a partir de la info ya calculada por
 // blokes_onhold_diagnostico_calcular() (duplicados/revisar/conPagoExcel/sinPago) + el pedido
 // pendiente real que la originó + el estado guardado de "¿Viene?"/recordatorio. $etiqueta puede
@@ -6192,6 +6214,84 @@ function blokes_pendiente_cobro_fila($info, $etiqueta, $pedido, $estados, $cance
     // espera" para no confundir a Eva sobre qué es lo urgente (cancelar la vieja).
     if ($cobrar_situacion) $fila['cobrarEtiqueta'] = $cobrar_situacion['etiqueta'];
     return $fila;
+}
+
+// Para Code, 24/12, punto 1 ("incluir las altas a mano"): una suscripción creada desde el panel
+// (get_created_via() === 'admin_assign') nunca genera pedido de renovación, así que
+// blokes_pedidos_renovacion_pendientes() —que solo recorre PEDIDOS, nunca suscripciones— no
+// puede verla jamás, pague o no. Son además ACTIVAS, nunca "on-hold", así que tampoco pasan por
+// blokes_onhold_diagnostico_calcular(). El Excel de Eva es la única fuente de verdad posible
+// para estas 5 (Daniel Aragoneses #7443, Marta Verdú #6797, Ángel Lumbreras #7422, José Luis
+// García #6728, Jimena Romero-Toro #7955) y para cualquier otra alta a mano futura sin pago del
+// mes en curso. Deliberadamente NO se aplica a activas normales con cobro automático por
+// tarjeta/Redsys: esas siempre tienen pedido (completado o pendiente) y ya están cubiertas por
+// el camino de siempre — aplicarlo a todas las activas metería falsos positivos (alguien que
+// paga bien por tarjeta pero nunca aparece en el Excel porque no hace falta apuntarlo a mano).
+function blokes_altas_manuales_pendientes_cobro_calcular() {
+    $todas = blokes_get_all_subscription_data();
+    $activas = array_values(array_filter($todas, function($s) { return ($s['status'] ?? '') === 'active'; }));
+    if (!$activas) return array();
+
+    $excel_error = null;
+    $excel_por_tel = array(); $excel_por_nombre = array();
+    foreach (blokes_sync_grupos_todas_las_filas($excel_error) as $f) {
+        $meses = array();
+        foreach (($f['pagos'] ?? array()) as $ym => $pago) {
+            if (blokes_sync_grupos_pago_parece_bug_1711($pago)) continue;
+            if (!empty($pago)) $meses[] = (string) $ym;
+        }
+        foreach (($f['exentoMeses'] ?? array()) as $ym) {
+            if (!in_array((string) $ym, $meses, true)) $meses[] = (string) $ym;
+        }
+        if (!$meses) continue;
+        sort($meses);
+        $valor = array('meses' => $meses, 'pestana' => $f['_pestana']);
+        if ($f['telefono']) $excel_por_tel[$f['telefono']] = $valor;
+        $clave = blokes_sync_grupos_normalizar_nombre($f['nombre']);
+        if ($clave !== '') $excel_por_nombre[$clave] = $valor;
+    }
+
+    $mes_actual = date('Y-m');
+    $subs_prueba = blokes_subs_prueba_ids();
+    $filas = array();
+    foreach ($activas as $s) {
+        $sub_id = intval($s['id'] ?? 0);
+        if (!$sub_id || in_array($sub_id, $subs_prueba, true)) continue;
+        $sub_obj = blokes_alumno_sub_obj($s);
+        if (!$sub_obj || !method_exists($sub_obj, 'get_created_via') || $sub_obj->get_created_via() !== 'admin_assign') continue;
+        if (get_post_meta($sub_id, '_rm_exento', true)) continue;
+        if (get_post_meta($sub_id, '_rm_pausa_motivo', true)) continue;
+        $notas_sub = get_post_meta($sub_id, '_rm_nota', true) ?: '';
+        $wh_meta = get_post_meta($sub_id, '_rm_wellhub', true);
+        $wellhub = $wh_meta !== '' ? (bool) intval($wh_meta) : (stripos($notas_sub, 'wellhub') !== false);
+        if ($wellhub) continue;
+
+        $uid = blokes_alumno_customer_id_de_sub($s, $sub_obj);
+        $tel = blokes_alumno_telefono_de_sub($s, $uid, $sub_obj);
+        $nombre = blokes_alumno_nombre_de_sub($s, $uid, $sub_obj);
+        $excel = blokes_excel_meses_pagados($excel_por_tel, $excel_por_nombre, $tel, $nombre);
+        $meses_pagados = $excel['meses'] ?? array();
+        // Si el Excel ya tiene el mes en curso pagado/exento, no es un pendiente de cobro —
+        // misma clasificación que el resto de "Pendientes de cobro" (blokes_pendiente_cobro_fila
+        // la recalcula igual, con bucket 'sin_pago' crudo, para que salga pago_parcial si solo
+        // falta el mes en curso).
+        $clasif_previa = blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_actual);
+        if ($clasif_previa['etiqueta'] === 'pago_excel') continue;
+
+        $info = array(
+            'subId' => $sub_id, 'nombre' => $nombre, 'telefono' => $tel,
+            'dia' => $s['dia'] ?? '', 'horario' => $s['horario'] ?? '', 'edad' => $s['edad'] ?? 'Adultos',
+            'uid' => $uid, 'mesesPagados' => $meses_pagados, 'pestanaExcel' => $excel['pestana'] ?? null,
+        );
+        $pedido = array(
+            'orderId' => 0, 'importe' => floatval($sub_obj->get_total()),
+            'mesPedido' => $mes_actual, 'pagoUrl' => '',
+        );
+        $fila = blokes_pendiente_cobro_fila($info, 'sin_pago', $pedido, blokes_pendientes_cobro_estado_get_todos());
+        $fila['altaManual'] = true;
+        $filas[] = $fila;
+    }
+    return $filas;
 }
 
 // GET /superadmin/v1/alumnos/pendientes-cobro — ver notas 18:05/18:10/18:12. Cruza los pedidos
@@ -6245,9 +6345,31 @@ function superadmin_alumnos_pendientes_cobro($request) {
         }
         if (!isset($indice[$sub_id])) { $sin_match++; continue; } // pedido pendiente sin suscripción on-hold reconocible — revisar a mano
         $entrada = $indice[$sub_id];
-        if ($entrada['bucket'] === 'prueba') continue; // la 7092 no es un caso real de cobro
+        if ($entrada['bucket'] === 'prueba') continue; // la 7092/5376 no son un caso real de cobro
         $filas[] = blokes_pendiente_cobro_fila($entrada['info'], $entrada['bucket'], $pedido, $estados);
     }
+
+    // Para Code, 24/12, punto 1: altas a mano activas sin pago del mes en curso, sin pedido de
+    // renovación que las traiga por el camino de arriba — nunca pueden coincidir con un subId ya
+    // metido en $filas (esas vienen de pedidos reales; una alta a mano no tiene ninguno).
+    foreach (blokes_altas_manuales_pendientes_cobro_calcular() as $fila_manual) {
+        $filas[] = $fila_manual;
+    }
+
+    // Para Code, 24/12, punto 2: aviso de "en espera sin ningún pago desde hace 2 meses o más",
+    // para decidir la baja — solo en filas todavía sin resolver (sin_pago/pago_parcial). Nunca
+    // en pago_excel/duplicado/revisar (ya tienen su propia acción, "Marcar cobrado"/"Cancelar",
+    // no "Dar de baja" por impago largo) ni en las altas a mano de arriba (esas están ACTIVAS,
+    // no "en espera"; su hueco es un cobro puntual, no una ausencia de hace meses).
+    foreach ($filas as &$fila_ref) {
+        if (!empty($fila_ref['altaManual'])) continue;
+        $etiqueta_real = $fila_ref['etiqueta'] === 'duplicado_en_espera' ? ($fila_ref['cobrarEtiqueta'] ?? '') : $fila_ref['etiqueta'];
+        if (!in_array($etiqueta_real, array('sin_pago', 'pago_parcial'), true)) continue;
+        $meses_sin_pagar = blokes_pendiente_cobro_meses_sin_pagar($fila_ref['mesesPagadosExcel'] ?? null, date('Y-m'));
+        $fila_ref['enEsperaSinPagoLargo'] = ($meses_sin_pagar === null || $meses_sin_pagar >= 2);
+        $fila_ref['mesesSinPagar'] = $meses_sin_pagar;
+    }
+    unset($fila_ref);
 
     return rest_ensure_response(array('success' => true, 'data' => array(
         'filas' => $filas, 'sinMatch' => $sin_match,

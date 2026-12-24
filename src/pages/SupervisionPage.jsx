@@ -4688,6 +4688,8 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
   const [filtroEtiqueta, setFiltroEtiqueta] = useState('')
   const [filtroProfe, setFiltroProfe] = useState('')
   const [filtroViene, setFiltroViene] = useState('')
+  // Para Code, 24/12, punto 2: "en espera sin ningún pago desde hace 2 meses o más", para decidir la baja.
+  const [filtroSinPagoLargo, setFiltroSinPagoLargo] = useState(false)
   const [accion, setAccion] = useState(null)
   const [aviso, setAviso] = useState('')
   // Ramiro, 15/11 08:45 punto B.1: al marcar ❌ (No viene), preguntar si también se cancela la
@@ -4714,6 +4716,7 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
     (!filtroEtiqueta || f.etiqueta === filtroEtiqueta) &&
     (!filtroProfe || f.profes.includes(filtroProfe)) &&
     (!filtroViene || (f.vieneEstado || 'sin_confirmar') === filtroViene) &&
+    (!filtroSinPagoLargo || f.enEsperaSinPagoLargo) &&
     (!busquedaNorm || sgNormalizarTexto(f.nombre || '').includes(busquedaNorm) || (telBusquedaNorm && sgNormalizarTelefono(f.telefono || '').includes(telBusquedaNorm)))
   )
 
@@ -4793,7 +4796,7 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
   return (
     <div className="sv-pc">
       <p className="sv-note">
-        Una fila por pedido de renovación «Pendiente de pago» real en WooCommerce, cruzado con el diagnóstico de suscripciones en espera y el Excel de Eva — nada se cambia solo, cada botón es una acción de Eva.
+        Una fila por pedido de renovación «Pendiente de pago» real en WooCommerce, cruzado con el diagnóstico de suscripciones en espera y el Excel de Eva, más las altas a mano activas (✍️) sin pago del mes en curso aunque no tengan ningún pedido — nada se cambia solo, cada botón es una acción de Eva.
         {data?.sinMatch > 0 && ` ${data.sinMatch} pedido(s) pendiente(s) no se han podido emparejar con ninguna suscripción en espera reconocible — revísalos a mano en WooCommerce.`}
       </p>
       {data?.avisoExcel && <p className="sv-to-warn-txt">⚠ {data.avisoExcel} — los que dependen del Excel pueden no ser de fiar ahora mismo.</p>}
@@ -4862,6 +4865,10 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
           <option value="">¿Viene? (todos)</option>
           {PC_VIENE.map(([id, ic, txt]) => <option key={id} value={id}>{ic} {txt}</option>)}
         </select>
+        <label className="sv-tests-select" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <input type="checkbox" checked={filtroSinPagoLargo} onChange={e => setFiltroSinPagoLargo(e.target.checked)} />
+          ⚠ En espera sin pago 2+ meses
+        </label>
       </div>
 
       <div className="sv-tests-scroll">
@@ -4884,6 +4891,8 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                 <tr key={f.subId}>
                   <td>
                     {f.nombre || <span className="sv-ot-muted">—</span>}
+                    {f.altaManual && <div className="sv-ot-muted" title="Suscripción dada de alta a mano (admin_assign) — nunca genera pedido de renovación, la etiqueta viene solo del Excel.">✍️ alta a mano</div>}
+                    {f.enEsperaSinPagoLargo && <div className="sv-to-warn-txt" title="Sin ningún mes pagado/exento en el Excel desde hace 2 meses o más">⚠ sin pago 2+ meses</div>}
                     {f.activoApp && <div className="sv-ot-muted" title="Ha apuntado algún top en la app en las últimas 2 semanas">🧗 activo en la app ({f.activoApp})</div>}
                   </td>
                   <td className="sv-ot-muted">{f.telefono || '—'}</td>
