@@ -620,7 +620,15 @@ function MainPage() {
           onSortMode={setSortMode}
         />
 
-        {loading && <LoadingSpinner />}
+        {/* 23/12 (Ramiro, CLS 0,204 persiste tras 8368e0f — PageSpeed sigue marcando <main>):
+            el tutorial ya aparece desde el primer render y de forma superpuesta (position:fixed,
+            sin hueco propio), así que no puede ser lo que mueve <main> — lo que de verdad lo
+            hace crecer es el cambio de un spinner pequeño (unos 100px) a la cuadrícula real de
+            tarjetas en cuanto llega la respuesta async (es justo lo que tarda en pasar: el
+            tutorial sigue a la vista en ese instante porque dura varios segundos, de ahí que en
+            la captura de PageSpeed parezca el culpable). Con un hueco reservado del tamaño
+            aproximado de la cuadrícula, el cambio ya no se nota como salto. */}
+        {loading && <div className="coleccion-loading"><LoadingSpinner /></div>}
 
         {error && (
           <div className="error-message" role="alert">

@@ -24,11 +24,12 @@ $_ruta       = $_parts[1] ?? '';
 $_subruta    = $_parts[2] ?? '';
 $_es_publica = in_array($_ruta, ['', 'ligas', 'compe'], true) && !($_ruta === 'compe' && $_subruta !== '');
 $_robots_meta = $_es_publica ? 'index,follow' : 'noindex,nofollow';
+// 24/12 (Ramiro): "RocoMadrid", igual que la web principal, en vez de "Rocoteca Madrid".
 $_seo = [
-    ''      => ['title' => 'Los blokes — Rocoteca Madrid',       'desc' => 'Los blokes de boulder de esta semana en Rocoteca Madrid: foto, dificultad y zona de cada bloque puesto en la pared.'],
-    'ligas' => ['title' => 'Ligas — Rocoteca Madrid',             'desc' => 'Ligas y clasificación de boulder de Rocoteca Madrid.'],
-    'compe' => ['title' => 'Competición — Rocoteca Madrid',       'desc' => 'Competición de boulder en Rocoteca Madrid: bloques, puntuación y clasificación.'],
-][$_ruta] ?? ['title' => 'Blokes — Rocoteca Madrid', 'desc' => ''];
+    ''      => ['title' => 'Los blokes — RocoMadrid',       'desc' => 'Los blokes de boulder de esta semana en Rocoteca Madrid: foto, dificultad y zona de cada bloque puesto en la pared.'],
+    'ligas' => ['title' => 'Ligas — RocoMadrid',             'desc' => 'Ligas y clasificación de boulder de Rocoteca Madrid.'],
+    'compe' => ['title' => 'Competición — RocoMadrid',       'desc' => 'Competición de boulder en Rocoteca Madrid: bloques, puntuación y clasificación.'],
+][$_ruta] ?? ['title' => 'Blokes — RocoMadrid', 'desc' => ''];
 
 // Locate built assets in this same directory
 $app_dir = __DIR__ . '/';

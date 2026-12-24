@@ -1246,6 +1246,15 @@
   gap: var(--spacing-md);
 }
 
+/* 23/12 (Ramiro, CLS 0,204 en /blokes): reserva aproximadamente el alto de la cuadrícula real
+   mientras carga, para que el cambio de spinner a tarjetas no empuje el resto de la página. */
+.coleccion-loading {
+  min-height: 60vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .spinner {
   width: 40px;
   height: 40px;

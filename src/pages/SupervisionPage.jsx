@@ -4951,12 +4951,16 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                         alumno: { subId: f.activaId || f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
                       })}>Cancelar duplicado #{f.subId}</button>
                     )}
-                    {(f.etiqueta === 'pago_excel' || f.cobrarEtiqueta === 'pago_excel') && (
+                    {(f.etiqueta === 'pago_excel' || f.cobrarEtiqueta === 'pago_excel') && (<>
                       <button className="sv-tests-select" onClick={() => setAccion({
                         tipo: 'marcar_cobrado', targetId: f.subId,
                         alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '', importeCatalogo: f.importe },
-                      })}>Marcar cobrado{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
-                    )}
+                      })}>Marcar cobrado{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>{' '}
+                      <button className="sv-tests-select" onClick={() => setAccion({
+                        tipo: 'pausar', targetId: f.subId,
+                        alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
+                      })}>Pausar{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
+                    </>)}
                     {['pago_parcial', 'sin_pago', 'revisar'].includes(f.etiqueta === 'duplicado_en_espera' ? f.cobrarEtiqueta : f.etiqueta) && (<>
                       <button className="sv-tests-select" onClick={() => setAccion({
                         tipo: 'marcar_cobrado', targetId: f.subId,
