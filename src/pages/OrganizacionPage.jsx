@@ -728,7 +728,7 @@ function BlockPileTile({
           {!block.done && <span className="org__block-planificado-tag">planificado</span>}
           {block.pinned && <span className="org__block-planificado-tag" title="Fijado a este día: el apilado automático no lo mueve">📌 fijado</span>}
         </span>
-        <span className="org__tile-name">{block.subzone ? `subzona ${block.subzone}` : 'sin especificar'}{holdsetNames ? ` · ${holdsetNames}` : ''}</span>
+        <span className="org__tile-name">{block.subzone ? `subzona ${block.subzone}` : 'sin especificar'}{block.panelLabel ? ` · panel ${block.panelLabel}` : ''}{holdsetNames ? ` · ${holdsetNames}` : ''}</span>
         {durationMin != null && <span className="org__tile-duration">{formatMinutosRestantes(durationMin)}</span>}
         <span className="org__tile-bloque-estado" onPointerDown={e => e.stopPropagation()}>
           {block.done ? (
@@ -1103,6 +1103,18 @@ function AddBlockForm({ config, holdsets, defaultZonaId, assignmentId, onDone, o
   const [tipo, setTipo] = useState('bloke')
   const [grade, setGrade] = useState('VERDE')
   const [holdSetIds, setHoldSetIds] = useState([])
+  // 24/12 ("paneles (punto C)"): catálogo de tablones de la zona elegida (numero+letra+medida) —
+  // de momento solo el Pasillo lo tiene dado de alta, así que para el resto esto llega vacío y el
+  // selector de panel ni se enseña (nada cambia hasta que esa zona tenga sus medidas en Normas).
+  const [panelCatalog, setPanelCatalog] = useState([])
+  const [panelLabel, setPanelLabel] = useState('')
+  useEffect(() => {
+    setPanelLabel('')
+    if (!zonaId) { setPanelCatalog([]); return }
+    let vivo = true
+    api('GET', `/equipacion/panel-catalog?zonaId=${zonaId}`).then(r => { if (vivo) setPanelCatalog(r.data || []) }).catch(() => { if (vivo) setPanelCatalog([]) })
+    return () => { vivo = false }
+  }, [zonaId])
   // Bloques planificados (Ramiro, 11/11 04:27): la tabla grado→presas que Álvaro llevaba en
   // Notion, para decidir de antemano qué va en cada subzona antes de ponerlo de verdad.
   const [planificado, setPlanificado] = useState(false)
@@ -1127,12 +1139,12 @@ function AddBlockForm({ config, holdsets, defaultZonaId, assignmentId, onDone, o
   const submit = async () => {
     setSaving(true); setError(null)
     try {
-      const res = await api('POST', '/equipacion/blocks', { assignmentId, subzone, tipo, grade, holdSetIds, done: !planificado })
+      const res = await api('POST', '/equipacion/blocks', { assignmentId, subzone, tipo, grade, holdSetIds, done: !planificado, panelLabel })
       if (res.warning) { window.alert(`⚠ ${res.warning}`) }
       if (holdSetIds.length) holdsetsRecientesAnadir(holdSetIds)
       // 13/12 (fallo probado en vivo): guardar sin "solo planificado" deja el bloque puesto
       // directamente — debe abrir el mismo diálogo de Crear bloke que al marcarlo con ✓.
-      if (!planificado) onCreated?.({ id: res.id, subzone, tipo, grade, holdSetIds, done: true })
+      if (!planificado) onCreated?.({ id: res.id, subzone, tipo, grade, holdSetIds, done: true, panelLabel })
       onDone()
     } catch (e) {
       setError(e.message)
@@ -1155,6 +1167,19 @@ function AddBlockForm({ config, holdsets, defaultZonaId, assignmentId, onDone, o
           {subzonasDeZona.map(s => <option key={s.subzone} value={s.subzone}>#{s.subzone}{s.nombre ? ` · ${s.nombre}` : ''}</option>)}
         </select>
       </div>
+      {/* 24/12 ("paneles (punto C)"): solo sale si esta zona ya tiene catálogo (de momento, el
+          Pasillo) — opcional, "— sin panel —" por defecto. */}
+      {panelCatalog.length > 0 && (
+        <div className="org__add-row">
+          <label>Panel</label>
+          <select value={panelLabel} onChange={e => setPanelLabel(e.target.value)}>
+            <option value="">— sin panel —</option>
+            {panelCatalog.map(p => (
+              <option key={p.id} value={p.label}>{p.label} · {p.medida}</option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="org__add-row">
         <label>Tipo</label>
         <select value={tipo} onChange={e => setTipo(e.target.value)}>
@@ -1213,10 +1238,32 @@ function BlockEditForm({ block, config, holdsets, subzonasElegibles, onDone, onC
   const [saving, setSaving] = useState(false)
   const toggleHoldSet = id => setHoldSetIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
 
+  // 24/12 ("paneles (punto C)"): BlockEditForm no tiene selector de Zona (solo Subzona) — la zona
+  // se busca por qué zona de config.zonasCatalog incluye esta subzona, igual que hace el mapa de
+  // Normas. Si se cambia de subzona a otra que cae en otra zona (p. ej. de Entrada a Sala Grande),
+  // el panel elegido deja de tener sentido y se limpia.
+  const zonaIdDeSubzone = sz => (config.zonasCatalog || []).find(z => (z.subzonas || []).some(s => s.subzone === sz))?.id ?? ''
+  const [panelCatalog, setPanelCatalog] = useState([])
+  const [panelLabel, setPanelLabel] = useState(block.panelLabel || '')
+  useEffect(() => {
+    const zonaId = zonaIdDeSubzone(subzone)
+    if (!zonaId) { setPanelCatalog([]); return }
+    let vivo = true
+    api('GET', `/equipacion/panel-catalog?zonaId=${zonaId}`).then(r => { if (vivo) setPanelCatalog(r.data || []) }).catch(() => { if (vivo) setPanelCatalog([]) })
+    return () => { vivo = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subzone])
+  const subzonaAnterior = useRef(subzone)
+  useEffect(() => {
+    if (subzonaAnterior.current !== subzone && zonaIdDeSubzone(subzonaAnterior.current) !== zonaIdDeSubzone(subzone)) setPanelLabel('')
+    subzonaAnterior.current = subzone
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subzone])
+
   const submit = async () => {
     setSaving(true); setError(null)
     try {
-      await api('PUT', `/equipacion/blocks/${block.id}`, { tipo, grade, subzone, holdSetIds })
+      await api('PUT', `/equipacion/blocks/${block.id}`, { tipo, grade, subzone, holdSetIds, panelLabel })
       onDone()
     } catch (e) {
       setError(e.message)
@@ -1234,6 +1281,17 @@ function BlockEditForm({ block, config, holdsets, subzonasElegibles, onDone, onC
           {subzonasElegibles.map(s => <option key={s} value={s}>#{s}</option>)}
         </select>
       </div>
+      {panelCatalog.length > 0 && (
+        <div className="org__add-row">
+          <label>Panel</label>
+          <select value={panelLabel} onChange={e => setPanelLabel(e.target.value)}>
+            <option value="">— sin panel —</option>
+            {panelCatalog.map(p => (
+              <option key={p.id} value={p.label}>{p.label} · {p.medida}</option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="org__add-row">
         <label>Tipo</label>
         <select value={tipo} onChange={e => setTipo(e.target.value)}>
@@ -4508,6 +4566,7 @@ function NormasView({ config, canManage, onConfigChanged }) {
     <div>
       <PropuestasPanel isSocio={canManage} kinds={PROPUESTAS_KINDS_NORMAS} />
       <SubzonasSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
+      <PanelCatalogSection config={config} canManage={canManage} />
       <ObjetivoEquipoSection config={config} canManage={canManage} onConfigChanged={onConfigChanged} />
       <ChecklistSection tipo="mensual" titulo="Mensualmente" items={config.checklistMensual || []} canManage={canManage} onConfigChanged={onConfigChanged} />
       <ChecklistSection tipo="semanal" titulo="Semanalmente" items={config.checklistSemanal || []} canManage={canManage} onConfigChanged={onConfigChanged} />
@@ -4661,6 +4720,127 @@ function SubzonasSection({ config, canManage, onConfigChanged }) {
             Total general: {totalGeneral.bloques} bloques + {totalGeneral.intros} intros + {totalGeneral.travesias} travesías = {totalGeneral.bloques + totalGeneral.intros + totalGeneral.travesias} al mes.
           </p>
         </>
+      )}
+    </section>
+  )
+}
+
+// 24/12 ("paneles (punto C)"): catálogo de tablones por zona — número = columna de derecha a
+// izquierda, letra = posición de abajo arriba dentro de esa columna, techo aparte (T1, T2…), con
+// su medida en filas×columnas de agujeros o "pendiente" cuando no está confirmada (nunca un
+// valor inventado). De momento solo el Pasillo tiene medidas (las ha pasado Luis) — Salón
+// izquierda, Salón derecha y Cueva se dan de alta aquí mismo en cuanto lleguen las suyas, mismo
+// modelo. Independiente del catálogo de "arañas faltantes" (PanelesAdmin, dentro de Tareas →
+// "Revisar las arañas…"): esa sigue con su numeración antigua, sin tocar.
+function PanelCatalogSection({ config, canManage }) {
+  const zonas = config.zonasCatalog || []
+  const [zonaId, setZonaId] = useState(() => zonas[0]?.id ?? '')
+  const [panels, setPanels] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [filas, setFilas] = useState([])
+  const [editando, setEditando] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const showToast = useToast()
+
+  const cargar = useCallback(() => {
+    if (!zonaId) { setPanels([]); setLoading(false); return }
+    setLoading(true)
+    api('GET', `/equipacion/panel-catalog?zonaId=${zonaId}`).then(r => setPanels(r.data || [])).catch(() => {}).finally(() => setLoading(false))
+  }, [zonaId])
+  useEffect(() => { cargar() }, [cargar])
+  useEffect(() => {
+    setFilas(panels.map(p => ({ id: p.id, tipo: p.tipo, numero: p.numero, letra: p.letra, filas: p.filas, columnas: p.columnas, pendiente: p.pendiente, nota: p.nota || '' })))
+    setDirty(false); setEditando(false)
+  }, [panels])
+
+  const actualizar = (i, campo, valor) => { setFilas(cur => cur.map((f, idx) => idx === i ? { ...f, [campo]: valor } : f)); setDirty(true) }
+  const quitar = i => { setFilas(cur => cur.filter((_, idx) => idx !== i)); setDirty(true) }
+  const mover = (i, dir) => {
+    setFilas(cur => {
+      const j = i + dir
+      if (j < 0 || j >= cur.length) return cur
+      const next = [...cur]; [next[i], next[j]] = [next[j], next[i]]
+      return next
+    })
+    setDirty(true)
+  }
+  const añadir = tipo => { setFilas(cur => [...cur, { id: 0, tipo, numero: 1, letra: tipo === 'techo' ? '' : 'a', filas: 6, columnas: 6, pendiente: false, nota: '' }]); setDirty(true) }
+  const guardar = async () => {
+    setSaving(true)
+    try {
+      const r = await api('PUT', `/equipacion/panel-catalog/zona/${zonaId}`, { paneles: filas })
+      setPanels(r.data || [])
+      setDirty(false); setEditando(false)
+    } catch (e) { showToast(e.message || 'No se han podido guardar los paneles.') } finally { setSaving(false) }
+  }
+  const cancelar = () => {
+    setFilas(panels.map(p => ({ id: p.id, tipo: p.tipo, numero: p.numero, letra: p.letra, filas: p.filas, columnas: p.columnas, pendiente: p.pendiente, nota: p.nota || '' })))
+    setDirty(false); setEditando(false)
+  }
+
+  return (
+    <section className="org__section">
+      <div className="org__section-header-row">
+        <h3 className="org__section-title">Paneles por zona (medidas)</h3>
+        {canManage && !loading && (
+          <button type="button" className="org__link-btn" onClick={() => (editando ? cancelar() : setEditando(true))}>
+            {editando ? 'Cancelar' : 'Editar'}
+          </button>
+        )}
+      </div>
+      <p className="org__hint">
+        Número = columna de tablones contando de derecha a izquierda; letra = posición de abajo arriba
+        dentro de esa columna. Techo aparte (T1, T2…). «Por confirmar» = medida todavía sin pasar a limpio.
+      </p>
+      <select value={zonaId} onChange={e => setZonaId(Number(e.target.value))}>
+        {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+      </select>
+      {loading ? <p className="org__hint">Cargando…</p> : canManage && editando ? (
+        <>
+          <ul className="org__subzonas-list">
+            {filas.map((f, i) => (
+              <li key={f.id || `nuevo-${i}`} className="org__panel-crear">
+                <button type="button" className="org__link-btn" onClick={() => mover(i, -1)} disabled={i === 0}>↑</button>
+                <button type="button" className="org__link-btn" onClick={() => mover(i, 1)} disabled={i === filas.length - 1}>↓</button>
+                <select value={f.tipo} onChange={e => actualizar(i, 'tipo', e.target.value)}>
+                  <option value="pared">Pared</option>
+                  <option value="techo">Techo</option>
+                </select>
+                <label>Número <input type="number" min="1" max="30" value={f.numero} onChange={e => actualizar(i, 'numero', Number(e.target.value))} className="org__subzona-num" /></label>
+                {f.tipo !== 'techo' && (
+                  <label>Letra <input type="text" maxLength={2} value={f.letra} onChange={e => actualizar(i, 'letra', e.target.value.toLowerCase())} className="org__subzona-num" /></label>
+                )}
+                <label><input type="checkbox" checked={!!f.pendiente} onChange={e => actualizar(i, 'pendiente', e.target.checked)} /> Por confirmar</label>
+                {!f.pendiente && (
+                  <>
+                    <label>Filas <input type="number" min="1" max="60" value={f.filas || ''} onChange={e => actualizar(i, 'filas', Number(e.target.value))} className="org__subzona-num" /></label>
+                    <label>Columnas <input type="number" min="1" max="26" value={f.columnas || ''} onChange={e => actualizar(i, 'columnas', Number(e.target.value))} className="org__subzona-num" /></label>
+                  </>
+                )}
+                <input type="text" placeholder="Nota (p. ej. depende del lado)" value={f.nota} onChange={e => actualizar(i, 'nota', e.target.value)} className="org__subzona-nombre" />
+                <button type="button" className="org__link-btn org__link-btn--danger" onClick={() => quitar(i)}>✕ Quitar</button>
+              </li>
+            ))}
+          </ul>
+          <div className="org__add-actions">
+            <button type="button" className="org__link-btn" onClick={() => añadir('pared')}>+ Añadir panel de pared</button>
+            <button type="button" className="org__link-btn" onClick={() => añadir('techo')}>+ Añadir panel de techo</button>
+            <button className="org__btn" onClick={guardar} disabled={saving || !dirty}>{saving ? 'Guardando…' : 'Guardar paneles'}</button>
+          </div>
+        </>
+      ) : panels.length === 0 ? (
+        <p className="org__hint">Esta zona todavía no tiene ningún panel dado de alta.</p>
+      ) : (
+        <ul className="org__subzonas-list">
+          {panels.map(p => (
+            <li key={p.id} className="org__subzona-row">
+              <strong>{p.label}</strong>
+              <span>{p.medida}</span>
+              {p.nota && <span className="org__hint">{p.nota}</span>}
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   )

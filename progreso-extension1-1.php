@@ -1911,6 +1911,19 @@ add_action('rest_api_init', function() {
         'methods' => 'POST', 'callback' => 'progreso_equip_marcar_spider_puesta', 'permission_callback' => $equip_perm,
     ));
 
+    // 24/12 ("paneles (punto C)"): catálogo de tablones por zona (zona_id, numero+letra, medida en
+    // filas×columnas, pendiente+nota cuando no está confirmada) — tabla panel_catalog, aparte de
+    // panels/panel_spiders de arriba (arañas, formato antiguo, intacto). GET es de cualquier
+    // equipador (hace falta para elegir panel al crear un bloque, igual que $equip_perm en el
+    // resto de "Crear bloke"); el PUT de alta/baja/reorden es solo de un socio, mismo patrón que
+    // /equipacion/panels/subzona/{subzone}.
+    register_rest_route('progreso/v1', '/equipacion/panel-catalog', array(
+        'methods' => 'GET', 'callback' => 'progreso_equip_get_panel_catalog', 'permission_callback' => $equip_perm,
+    ));
+    register_rest_route('progreso/v1', '/equipacion/panel-catalog/zona/(?P<zonaId>\d+)', array(
+        'methods' => 'PUT', 'callback' => 'progreso_equip_reordenar_panel_catalog_zona', 'permission_callback' => $equip_socio_perm,
+    ));
+
     // 19/12 (Ramiro, Estadísticas "Equipación por semanas"): agregados por semana (hecho real,
     // publicado en blog 1, vs planificado en blocks) — lectura normal, igual que el resto de
     // Organización/Estadísticas.
@@ -24099,7 +24112,19 @@ function progreso_equip_ensure_tables() {
     // NULL = sin personalizar, cae al valor por defecto de la migración de abajo (30). Un bloque
     // tipo 'trave' (grade_color BLANCO) resta esos minutos del día en progreso_equip_recalcular_
     // apilado_semana() en vez del tiempo_per_block_min del equipador (eso se queda para blokes/intro).
-    $version = '46';
+    // v47 (24/12, Ramiro — "paneles (punto C): numeración de Luis"): tabla nueva panel_catalog —
+    // catálogo de verdad de los tablones de madera por zona (zona_id, como tasks.zona_id/weeks.
+    // zona_id — Pasillo/Salón izquierda/Salón derecha/Cueva), numerados número+letra (columna de
+    // derecha a izquierda + posición de abajo arriba dentro de esa columna, como los ha medido
+    // Luis) o 'techo' (T1, T2…), con su medida en filas×columnas de agujeros — NULL/pendiente=1
+    // cuando todavía no está confirmada, nunca inventada. Totalmente aparte de la tabla `panels`
+    // de arriba (arañas faltantes por panel, numeración antigua solo "numero" por subzona): esa
+    // sigue exactamente igual, ningún panel con el formato antiguo se toca. blocks.panel_label
+    // (NULL = bloque sin panel elegido, "formato antiguo" o fuera del Pasillo — se sigue viendo
+    // igual que siempre): qué panel del catálogo se eligió al crear el bloque, guardado como texto
+    // ("3b", "T2") y no como FK, para que editar/borrar un panel del catálogo más adelante nunca
+    // rompa un bloque ya puesto.
+    $version = '47';
     if (get_option('blokes_equip_tables_version') === $version) return;
     $charset = $wpdb->get_charset_collate();
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -24243,6 +24268,7 @@ function progreso_equip_ensure_tables() {
         tipo            varchar(10)         NOT NULL DEFAULT 'bloke',
         bloke_post_id   bigint(20) UNSIGNED NULL,
         notas           text                NULL,
+        panel_label     varchar(10)         NULL,
         PRIMARY KEY (id),
         KEY assignment_id (assignment_id)
     ) {$charset};");
@@ -24307,6 +24333,29 @@ function progreso_equip_ensure_tables() {
         PRIMARY KEY (id),
         KEY por_panel (panel_id),
         KEY por_estado (estado)
+    ) {$charset};");
+
+    // v47 (24/12, "paneles (punto C)"): catálogo de tablones por zona — ver comentario de v47 más
+    // arriba. zona_id = id de progreso_equip_table('zonas') (Pasillo/Salón izquierda/Salón
+    // derecha/Cueva), igual que tasks.zona_id. tipo 'pared' (número+letra) o 'techo' (T + número,
+    // sin letra — letra se queda ''). filas/columnas NULL mientras pendiente=1 (medida sin
+    // confirmar con Luis: nunca se inventa un valor de relleno). orden = posición en la lista de
+    // "Normas" (no siempre coincide con numero/letra, p. ej. huecos todavía sin confirmar).
+    dbDelta("CREATE TABLE " . progreso_equip_table('panel_catalog') . " (
+        id         bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        zona_id    bigint(20) UNSIGNED NOT NULL,
+        tipo       varchar(10)         NOT NULL DEFAULT 'pared',
+        numero     tinyint(3) UNSIGNED NOT NULL,
+        letra      varchar(2)          NOT NULL DEFAULT '',
+        filas      tinyint(3) UNSIGNED NULL,
+        columnas   tinyint(3) UNSIGNED NULL,
+        pendiente  tinyint(1)          NOT NULL DEFAULT 0,
+        nota       varchar(190)        NULL,
+        orden      smallint(5)         NOT NULL DEFAULT 0,
+        created_at datetime            NOT NULL,
+        PRIMARY KEY (id),
+        UNIQUE KEY zona_panel (zona_id, tipo, numero, letra),
+        KEY por_zona (zona_id)
     ) {$charset};");
 
     dbDelta("CREATE TABLE " . progreso_equip_table('competitions') . " (
@@ -24580,6 +24629,7 @@ function progreso_equip_ensure_tables() {
     update_option('blokes_equip_tables_version', $version);
     progreso_equip_seed_if_empty();
     progreso_equip_seed_zonas_if_empty();
+    progreso_equip_seed_panel_catalog_pasillo_if_empty();
     progreso_equip_seed_task_types_if_empty();
     progreso_equip_seed_subzonas_if_empty();
     progreso_equip_seed_grades_campos_if_empty();
@@ -24795,6 +24845,50 @@ function progreso_equip_seed_zonas_if_empty() {
         $wpdb->insert($table, array(
             'nombre' => $z['nombre'], 'color' => $z['color'], 'subzonas' => $z['subzonas'], 'orden' => $i, 'activa' => 1,
         ), array('%s', '%s', '%s', '%d', '%d'));
+    }
+}
+
+// Semilla del catálogo de paneles del Pasillo/Entrada (24/12, "paneles (punto C)", medido por
+// Luis): número = columna de tablones contando de derecha a izquierda, letra = posición de abajo
+// arriba dentro de esa columna, techo aparte (T1, T2…). Solo se siembra una vez (tabla vacía) y
+// solo el Pasillo — Salón izquierda, Salón derecha y Cueva se dan de alta desde Normas en cuanto
+// lleguen sus medidas, con este mismo modelo. 11a/12a/13a/T4/T5/T6: pendientes de confirmar con
+// Luis — se crean con la medida vacía (pendiente=1) y la duda tal cual él la cuenta, nunca un
+// valor inventado.
+function progreso_equip_seed_panel_catalog_pasillo_if_empty() {
+    global $wpdb;
+    $table = progreso_equip_table('panel_catalog');
+    if ((int) $wpdb->get_var("SELECT COUNT(*) FROM $table") > 0) return;
+    $zona_id = $wpdb->get_var($wpdb->prepare(
+        "SELECT id FROM " . progreso_equip_table('zonas') . " WHERE nombre = %s", 'Pasillo'
+    ));
+    if (!$zona_id) return; // se reintenta solo (tabla vacía) la próxima vez que se llame
+    $pared = array(
+        array('1', 'a', 5, 9),  array('1', 'b', 5, 9),  array('2', 'a', 5, 9),  array('2', 'b', 5, 9),
+        array('3', 'a', 5, 10), array('3', 'b', 5, 8),  array('4', 'a', 5, 10), array('4', 'b', 5, 8),
+        array('4', 'c', 8, 6),  array('5', 'a', 11, 5), array('6', 'a', 10, 5), array('7', 'a', 10, 5),
+        array('8', 'a', 10, 5), array('9', 'a', 10, 5), array('10', 'a', 10, 5),
+        array('11', 'a', null, null, 'Depende del lado — pendiente de confirmar con Luis'),
+        array('12', 'a', null, null, 'Depende del lado — pendiente de confirmar con Luis'),
+        array('13', 'a', null, null, 'Medida pendiente de confirmar con Luis'),
+        array('14', 'a', 5, 3),  array('14', 'b', 13, 5), array('15', 'a', 5, 3), array('15', 'b', 13, 5),
+        array('16', 'a', 9, 6), array('17', 'a', 5, 9), array('18', 'a', 5, 9),
+    );
+    $techo = array(
+        array('1', '', 2, 6), array('2', '', 5, 5), array('3', '', 5, 5),
+        array('4', '', null, null, 'Hay dos valores distintos: 5×8 y 5×10 — pendiente de confirmar con Luis'),
+        array('5', '', null, null, 'Medida pendiente de confirmar con Luis'),
+        array('6', '', null, null, 'Medida pendiente de confirmar con Luis'),
+    );
+    $orden = 0;
+    foreach (array('pared' => $pared, 'techo' => $techo) as $tipo => $filas) {
+        foreach ($filas as $f) {
+            $wpdb->insert($table, array(
+                'zona_id' => intval($zona_id), 'tipo' => $tipo, 'numero' => intval($f[0]), 'letra' => $f[1],
+                'filas' => $f[2], 'columnas' => $f[3], 'pendiente' => isset($f[4]) ? 1 : 0, 'nota' => $f[4] ?? null,
+                'orden' => $orden++, 'created_at' => current_time('mysql'),
+            ), array('%d', '%s', '%d', '%s', '%d', '%d', '%d', '%s', '%d', '%s'));
+        }
     }
 }
 
@@ -28110,6 +28204,9 @@ function progreso_equip_build_week_detail($week_id) {
                 'pinned' => (bool) $b['pinned'],
                 'notas' => $b['notas'] ?? null,
                 'cambiosSinVer' => $log_sin_ver_por_bloque[intval($b['id'])] ?? array(),
+                // 24/12 ("paneles (punto C)"): null = "formato antiguo" (sin panel elegido) — la
+                // tarjeta lo omite sin más, nunca rompe.
+                'panelLabel' => $b['panel_label'] ?? null,
             );
         }
     }
@@ -28743,6 +28840,7 @@ function progreso_equip_get_today($request) {
                 'holdSetIds' => array_values(array_filter(array_map('intval', explode(',', $b['hold_set_ids'])))),
                 'isTraverse' => (bool) $b['is_traverse'], 'done' => (bool) $b['done'], 'uploadedWebapp' => (bool) $b['uploaded_webapp'],
                 'tipo' => $b['tipo'] ?? 'bloke', 'blokePostId' => isset($b['bloke_post_id']) ? (intval($b['bloke_post_id']) ?: null) : null,
+                'panelLabel' => $b['panel_label'] ?? null,
             );
         }, $blocks),
     )));
@@ -29101,6 +29199,12 @@ function progreso_equip_create_block($request) {
     $grade         = sanitize_text_field((string) $request->get_param('grade'));
     $hold_set_ids  = $request->get_param('holdSetIds');
     $hold_set_ids  = is_array($hold_set_ids) ? array_map('intval', $hold_set_ids) : array();
+    // 24/12 ("paneles (punto C)"): qué panel del catálogo se eligió (opcional — "3b", "T2"), tal
+    // cual lo manda el selector de AddBlockForm cuando la zona elegida tiene paneles dados de
+    // alta. NULL/'' si no se eligió ninguno (zona sin catálogo todavía, o simplemente no hacía
+    // falta) — un bloque "formato antiguo" (sin panel) se sigue viendo exactamente igual.
+    $panel_label = trim((string) $request->get_param('panelLabel'));
+    $panel_label = $panel_label !== '' ? sanitize_text_field($panel_label) : null;
 
     // 21/12 (Ramiro, "bloques sin especificar"): solo día + persona, sin color ni subzona — Álvaro
     // decide luego qué pone. Mismo endpoint que un bloque normal (a propósito, para no duplicar
@@ -29128,6 +29232,7 @@ function progreso_equip_create_block($request) {
         $grade = 'SIN_DEFINIR';
         $subzone = 0;
         $is_traverse = false;
+        $panel_label = null;
     } elseif ($tipo === 'intro') {
         $grade = 'VERDE';
         $is_traverse = false;
@@ -29208,7 +29313,8 @@ function progreso_equip_create_block($request) {
         'block_date'      => $block_date,
         'sort_order'      => progreso_equip_siguiente_sort_order($assignment_id),
         'tipo'            => $tipo,
-    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%s', '%d', '%s'));
+        'panel_label'     => $panel_label,
+    ), array('%d', '%d', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%s', '%d', '%s', '%s'));
 
     // v30 ("Cada bloque que se añade descuenta 1 del número de la cabecera"): nunca por debajo
     // de 0 — pasados el objetivo, los bloques de más siguen entrando pero el contador se queda
@@ -29303,6 +29409,13 @@ function progreso_equip_update_block($request) {
         $upd['grade_color'] = $grade_in; $fmt[] = '%s';
         $upd['is_traverse'] = $is_traverse; $fmt[] = '%d';
         if ($request->get_param('subzone') !== null) { $upd['subzone'] = intval($request->get_param('subzone')); $fmt[] = '%d'; }
+        // 24/12 ("paneles (punto C)"): mismo permiso que editar la subzona — BlockEditForm manda
+        // panelLabel '' para "quitar panel" (no hay panel en esa zona, o se deselecciona a mano).
+        if ($request->get_param('panelLabel') !== null) {
+            $panel_label_in = trim((string) $request->get_param('panelLabel'));
+            $upd['panel_label'] = $panel_label_in !== '' ? sanitize_text_field($panel_label_in) : null;
+            $fmt[] = '%s';
+        }
         if ($request->get_param('holdSetIds') !== null) {
             $hold_set_ids = $request->get_param('holdSetIds');
             $hold_set_ids = is_array($hold_set_ids) ? array_map('intval', $hold_set_ids) : array();
@@ -29617,6 +29730,102 @@ function progreso_equip_get_panels_subzona($subzone) {
     return array_map(function($r) {
         return array('id' => intval($r['id']), 'subzone' => intval($r['subzone']), 'numero' => intval($r['numero']), 'cols' => intval($r['columnas']), 'rows' => intval($r['filas']));
     }, $rows);
+}
+
+// 24/12 ("paneles (punto C)"): formato de una fila del catálogo para el frontend. `medida` ya
+// viene como texto listo para enseñar ("5×9", "por confirmar") y `label` es lo que se guarda tal
+// cual en blocks.panel_label al elegir este panel en "Crear bloke" ("3b", "T2").
+function progreso_equip_panel_catalog_a_array($p) {
+    $pendiente = (bool) $p['pendiente'];
+    $filas = $p['filas'] !== null ? intval($p['filas']) : null;
+    $columnas = $p['columnas'] !== null ? intval($p['columnas']) : null;
+    return array(
+        'id' => intval($p['id']), 'zonaId' => intval($p['zona_id']), 'tipo' => $p['tipo'],
+        'numero' => intval($p['numero']), 'letra' => $p['letra'],
+        'label' => ($p['tipo'] === 'techo' ? 'T' : '') . $p['numero'] . $p['letra'],
+        'filas' => $filas, 'columnas' => $columnas,
+        'medida' => ($pendiente || $filas === null || $columnas === null) ? 'por confirmar' : "{$filas}×{$columnas}",
+        'pendiente' => $pendiente, 'nota' => $p['nota'],
+    );
+}
+
+// GET /equipacion/panel-catalog — catálogo completo (pocas filas, igual que /equipacion/panels),
+// opcionalmente filtrado por ?zonaId= para el selector de "Crear bloke" (solo enseña el picker si
+// esa zona ya tiene algún panel dado de alta — Salón izquierda/derecha/Cueva, sin medidas todavía,
+// devuelven lista vacía y el formulario no cambia nada).
+function progreso_equip_get_panel_catalog($request) {
+    global $wpdb;
+    progreso_equip_ensure_tables();
+    $zona_id = $request->get_param('zonaId');
+    $table = progreso_equip_table('panel_catalog');
+    if ($zona_id !== null && $zona_id !== '') {
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE zona_id = %d ORDER BY orden ASC", intval($zona_id)), ARRAY_A);
+    } else {
+        $rows = $wpdb->get_results("SELECT * FROM {$table} ORDER BY zona_id ASC, orden ASC", ARRAY_A);
+    }
+    return rest_ensure_response(array('success' => true, 'data' => array_map('progreso_equip_panel_catalog_a_array', $rows)));
+}
+
+// PUT /equipacion/panel-catalog/zona/{zonaId} — sustituye la lista entera de paneles de ESA zona
+// (añadir con id 0, borrar quitándolo de la lista, editar/reordenar mandándolos en el orden
+// deseado — el índice de la lista pasa a ser `orden`). numero/letra/tipo SÍ vienen explícitos del
+// frontend (a diferencia de /equipacion/panels/subzona/{subzone}: aquí número+letra no siempre
+// coincide con la posición en la lista, p. ej. huecos todavía sin confirmar como 11a/12a/13a).
+// Mismo patrón de dos pasadas que progreso_equip_reordenar_panels_subzona() para no chocar con la
+// UNIQUE KEY (zona_id, tipo, numero, letra) al reordenar/editar dos paneles que ya existían.
+function progreso_equip_reordenar_panel_catalog_zona($request) {
+    global $wpdb;
+    $zona_id = intval($request['zonaId']);
+    if (!$zona_id) return new WP_Error('invalid_data', 'Zona no válida.', array('status' => 400));
+    $in = $request->get_param('paneles');
+    if (!is_array($in)) return new WP_Error('invalid_data', 'Falta la lista de paneles.', array('status' => 400));
+    $table = progreso_equip_table('panel_catalog');
+
+    $existentes = array_map('intval', $wpdb->get_col($wpdb->prepare("SELECT id FROM {$table} WHERE zona_id = %d", $zona_id)));
+    $tocados = array_values(array_filter(array_map(function($p) { return intval($p['id'] ?? 0); }, $in)));
+    $sobran = array_diff($existentes, $tocados);
+    foreach ($sobran as $id) {
+        if ($wpdb->delete($table, array('id' => $id), array('%d')) === false) {
+            return new WP_Error('db_error', 'No se ha podido borrar el panel ' . $id . ': ' . $wpdb->last_error, array('status' => 500));
+        }
+    }
+    // Paso 1: numero provisional (negativo) para los que ya existían, así no chocan entre sí al
+    // pasar la segunda pasada con los valores de verdad.
+    foreach ($in as $i => $p) {
+        $id = intval($p['id'] ?? 0);
+        if ($id > 0 && $wpdb->update($table, array('numero' => -($i + 1)), array('id' => $id, 'zona_id' => $zona_id), array('%d'), array('%d', '%d')) === false) {
+            return new WP_Error('db_error', 'No se ha podido reordenar el panel ' . $id . ': ' . $wpdb->last_error, array('status' => 500));
+        }
+    }
+    foreach ($in as $i => $p) {
+        $tipo = ($p['tipo'] ?? 'pared') === 'techo' ? 'techo' : 'pared';
+        $numero = max(1, min(30, intval($p['numero'] ?? 0)));
+        $letra = $tipo === 'techo' ? '' : strtolower(substr(sanitize_text_field((string) ($p['letra'] ?? '')), 0, 2));
+        $pendiente = !empty($p['pendiente']);
+        $filas_in = $p['filas'] ?? null;
+        $columnas_in = $p['columnas'] ?? null;
+        $filas = ($pendiente || $filas_in === null || $filas_in === '') ? null : max(1, min(60, intval($filas_in)));
+        $columnas = ($pendiente || $columnas_in === null || $columnas_in === '') ? null : max(1, min(26, intval($columnas_in)));
+        $nota = isset($p['nota']) && $p['nota'] !== '' ? sanitize_text_field((string) $p['nota']) : null;
+        $id = intval($p['id'] ?? 0);
+        $fila = array(
+            'zona_id' => $zona_id, 'tipo' => $tipo, 'numero' => $numero, 'letra' => $letra,
+            'filas' => $filas, 'columnas' => $columnas, 'pendiente' => $pendiente ? 1 : 0, 'nota' => $nota, 'orden' => $i,
+        );
+        $fmt = array('%d', '%s', '%d', '%s', '%d', '%d', '%d', '%s', '%d');
+        if ($id > 0) {
+            if ($wpdb->update($table, $fila, array('id' => $id, 'zona_id' => $zona_id), $fmt, array('%d', '%d')) === false) {
+                return new WP_Error('db_error', 'No se ha podido guardar el panel ' . $numero . $letra . ': ' . $wpdb->last_error, array('status' => 500));
+            }
+        } else {
+            $fila['created_at'] = current_time('mysql'); $fmt[] = '%s';
+            if ($wpdb->insert($table, $fila, $fmt) === false) {
+                return new WP_Error('db_error', 'No se ha podido crear el panel ' . $numero . $letra . ': ' . $wpdb->last_error, array('status' => 500));
+            }
+        }
+    }
+    $rows = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE zona_id = %d ORDER BY orden ASC", $zona_id), ARRAY_A);
+    return rest_ensure_response(array('success' => true, 'data' => array_map('progreso_equip_panel_catalog_a_array', $rows)));
 }
 
 // POST /equipacion/panels/{id}/guardar — "Guardar panel" de la revisión (punto 2): manda la
