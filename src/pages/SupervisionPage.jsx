@@ -4110,13 +4110,17 @@ const PC_ETIQUETA = {
   pago_parcial:         { txt: 'Pagó el mes anterior, falta el del pedido', cls: 'sv-pc-chip--warn' },
   sin_pago:             { txt: 'Sin pago → preguntar o dar de baja',   cls: 'sv-pc-chip--bad'  },
   revisar:              { txt: 'Revisar',                              cls: 'sv-pc-chip--warn' },
+  // Para Code, 28/12 (ronda 4): alta a mano donde el Excel y los pedidos reales de Grupos no
+  // dicen lo mismo sobre qué mes está pagado — el texto real (con los meses de cada sitio) se
+  // calcula al pintar la fila, este es solo el genérico del filtro desplegable.
+  descuadre_excel_blokes: { txt: 'Excel y Blokes no coinciden → revisar con Eva', cls: 'sv-pc-chip--warn' },
 }
 const PC_VIENE = [
   ['viene', '✅', 'Viene'], ['no_viene', '❌', 'No viene'], ['sin_confirmar', '❓', 'Sin confirmar'],
 ]
 // "Dudosos" = a quien tiene sentido preguntarle al profe si sigue viniendo (no a quien ya pagó
 // o ya está marcado "Viene"/"No viene", ni a los duplicados, que se resuelven solos).
-const PC_DUDOSO = new Set(['sin_pago', 'pago_parcial', 'revisar'])
+const PC_DUDOSO = new Set(['sin_pago', 'pago_parcial', 'revisar', 'descuadre_excel_blokes'])
 
 function pcWhatsappUrl(telefono, texto) {
   return `https://web.whatsapp.com/send?phone=34${telefono}&text=${encodeURIComponent(texto)}`
@@ -4796,7 +4800,7 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
   return (
     <div className="sv-pc">
       <p className="sv-note">
-        Una fila por pedido de renovación «Pendiente de pago» real en WooCommerce, cruzado con el diagnóstico de suscripciones en espera y el Excel de Eva, más las altas a mano activas (✍️) sin pago del mes en curso aunque no tengan ningún pedido — nada se cambia solo, cada botón es una acción de Eva.
+        Una fila por pedido de renovación «Pendiente de pago» real en WooCommerce, cruzado con el diagnóstico de suscripciones en espera y el Excel de Eva, más las altas a mano activas (✍️) sin pago del mes en curso aunque no tengan ningún pedido — nada se cambia solo, cada botón es una acción de Eva. Si en una alta a mano el Excel y los pedidos reales de Blokes no coinciden en qué mes está pagado, sale como «Excel y Blokes no coinciden» con los dos meses a la vista, en vez de decidir por uno de los dos lados.
         {data?.sinMatch > 0 && ` ${data.sinMatch} pedido(s) pendiente(s) no se han podido emparejar con ninguna suscripción en espera reconocible — revísalos a mano en WooCommerce.`}
       </p>
       {data?.avisoExcel && <p className="sv-to-warn-txt">⚠ {data.avisoExcel} — los que dependen del Excel pueden no ser de fiar ahora mismo.</p>}
@@ -4886,6 +4890,8 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
               // este pedido (f.mesAnteriorPagado/f.mesPedidoSinPagar, relativos a SU mesPedido).
               const etTxt = (f.etiqueta === 'pago_parcial' && f.mesAnteriorPagado && f.mesPedidoSinPagar)
                 ? `Pagó ${fmtMonthNombre(f.mesAnteriorPagado)}, falta ${fmtMonthNombre(f.mesPedidoSinPagar)}`
+                : (f.etiqueta === 'descuadre_excel_blokes')
+                ? `Excel: ${f.mesesPagadosExcelVentana?.length ? f.mesesPagadosExcelVentana.map(fmtMonthNombre).join(', ') : 'nada'} — Blokes: ${f.mesesPagadosGrupos?.length ? f.mesesPagadosGrupos.map(fmtMonthNombre).join(', ') : 'nada'}`
                 : et.txt
               return (
                 <tr key={f.subId}>
@@ -4970,7 +4976,7 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                         alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
                       })}>Pausar{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
                     </>)}
-                    {['pago_parcial', 'sin_pago', 'revisar'].includes(f.etiqueta === 'duplicado_en_espera' ? f.cobrarEtiqueta : f.etiqueta) && (<>
+                    {['pago_parcial', 'sin_pago', 'revisar', 'descuadre_excel_blokes'].includes(f.etiqueta === 'duplicado_en_espera' ? f.cobrarEtiqueta : f.etiqueta) && (<>
                       <button className="sv-tests-select" onClick={() => setAccion({
                         tipo: 'marcar_cobrado', targetId: f.subId,
                         alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '', importeCatalogo: f.importe },

@@ -2947,12 +2947,6 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/alumnos/pendientes-cobro/recordado', array(
         'methods' => 'POST', 'callback' => 'superadmin_pendientes_cobro_recordado', 'permission_callback' => $sa_perm,
     ));
-    // 28/12 (Ramiro): temporal, solo para diagnosticar por qué Daniel Aragoneses/Ángel Lumbreras/
-    // José Luis García/Jimena Romero-Toro no salen en pendientes-cobro aunque cumplan todo lo
-    // comprobable desde fuera — de solo lectura, mismo permiso que el resto de esta pantalla.
-    register_rest_route('superadmin/v1', '/alumnos/pendientes-cobro/debug-alta-manual', array(
-        'methods' => 'GET', 'callback' => 'superadmin_pendientes_cobro_debug_alta_manual', 'permission_callback' => $sa_perm,
-    ));
     register_rest_route('superadmin/v1', '/gestion/profes-telefonos', array(
         'methods' => 'GET', 'callback' => 'superadmin_profes_telefonos_get', 'permission_callback' => $sa_perm,
     ));
@@ -6233,6 +6227,41 @@ function blokes_pendiente_cobro_fila($info, $etiqueta, $pedido, $estados, $cance
 // tarjeta/Redsys: esas siempre tienen pedido (completado o pendiente) y ya están cubiertas por
 // el camino de siempre — aplicarlo a todas las activas metería falsos positivos (alguien que
 // paga bien por tarjeta pero nunca aparece en el Excel porque no hace falta apuntarlo a mano).
+//
+// Para Code, 28/12 (ronda 4, con datos reales del endpoint de diagnóstico ya retirado): el
+// código no tenía ningún bug — era un descuadre de MES entre el Excel de Eva y los pedidos
+// reales de Grupos. Ángel Lumbreras/José Luis García/Jimena Romero-Toro tienen el Excel con
+// diciembre pagado y noviembre no, pero su pago real (pedido WooCommerce completed, fechado
+// por date_created) cae en noviembre y diciembre sigue sin ningún pedido; Daniel Aragoneses
+// tiene el Excel con noviembre Y diciembre pagados pero solo hay un pedido real, el de
+// noviembre. Fiarse solo del Excel (como hacía antes: "clasif_previa === pago_excel" => skip)
+// los dejaba fuera sin que nadie lo viera. blokes_grupos_meses_pagados_sub() recalcula los
+// mismos meses pero con la lógica de superadmin_gestion_grupos() (pedidos reales + cobros
+// manuales, nunca el Excel) para los dos meses relevantes (el actual y el anterior); si no
+// coincide con lo que dice el Excel para esos mismos dos meses, no se decide por ninguno de
+// los dos lados — se saca la fila con la etiqueta 'descuadre_excel_blokes' y los meses de cada
+// sitio a la vista, para que Eva lo corrija donde toque.
+function blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, array $meses) {
+    if (!$meses || !$sub_obj) return array();
+    $cobros_manuales = blokes_cobros_manuales_todos();
+    $pagados = array();
+    $order_ids = array_filter(array_merge(array($sub_obj->get_parent_id()), $sub_obj->get_related_orders('ids', 'renewal')));
+    foreach ($order_ids as $oid) {
+        $order = wc_get_order($oid);
+        if (!$order) continue;
+        if (!in_array($order->get_status(), array('completed', 'processing'), true)) continue;
+        if (blokes_pedido_factura_anulada($order)) continue;
+        $fecha_mes = $order->get_date_created();
+        if (!$fecha_mes) continue;
+        $ym = $fecha_mes->date('Y-m');
+        if (in_array($ym, $meses, true)) $pagados[$ym] = true;
+    }
+    foreach ($meses as $ym) {
+        if (isset($cobros_manuales[$sub_id . '|' . $ym])) $pagados[$ym] = true;
+    }
+    return array_keys($pagados);
+}
+
 function blokes_altas_manuales_pendientes_cobro_calcular() {
     $todas = blokes_get_all_subscription_data();
     $activas = array_values(array_filter($todas, function($s) { return ($s['status'] ?? '') === 'active'; }));
@@ -6285,18 +6314,44 @@ function blokes_altas_manuales_pendientes_cobro_calcular() {
         $nombre = blokes_alumno_nombre_de_sub($s, $uid, $sub_obj);
         $excel = blokes_excel_meses_pagados($excel_por_tel, $excel_por_nombre, $tel, $nombre);
         $meses_pagados = $excel['meses'] ?? array();
-        // Si el Excel ya tiene el mes en curso pagado/exento, no es un pendiente de cobro —
-        // misma clasificación que el resto de "Pendientes de cobro" (blokes_pendiente_cobro_fila
-        // la recalcula igual, con bucket 'sin_pago' crudo, para que salga pago_parcial si solo
-        // falta el mes en curso).
-        $clasif_previa = blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_actual);
-        if ($clasif_previa['etiqueta'] === 'pago_excel') continue;
 
         $info = array(
             'subId' => $sub_id, 'nombre' => $nombre, 'telefono' => $tel,
             'dia' => $s['dia'] ?? '', 'horario' => $s['horario'] ?? '', 'edad' => $s['edad'] ?? 'Adultos',
             'uid' => $uid, 'mesesPagados' => $meses_pagados, 'pestanaExcel' => $excel['pestana'] ?? null,
         );
+
+        // Antes de fiarse del Excel para decidir si está pagado o no, se comprueba que Grupos
+        // (pedidos reales de WooCommerce + cobros manuales, NUNCA el Excel) dice lo mismo para
+        // los dos meses que importan (el actual y el anterior) — ver nota arriba de la función.
+        $mes_anterior = date('Y-m', strtotime($mes_actual . '-01 -1 month'));
+        $ventana = array($mes_anterior, $mes_actual);
+        $excel_ventana = array_values(array_intersect($ventana, $meses_pagados));
+        sort($excel_ventana);
+        $grupos_ventana = blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, $ventana);
+        sort($grupos_ventana);
+
+        if ($excel_ventana !== $grupos_ventana) {
+            $pedido = array(
+                'orderId' => 0, 'importe' => floatval($sub_obj->get_total()),
+                'mesPedido' => $mes_actual, 'pagoUrl' => '',
+            );
+            $fila = blokes_pendiente_cobro_fila($info, 'sin_pago', $pedido, blokes_pendientes_cobro_estado_get_todos());
+            $fila['etiqueta'] = 'descuadre_excel_blokes';
+            $fila['altaManual'] = true;
+            $fila['mesesPagadosExcelVentana'] = $excel_ventana;
+            $fila['mesesPagadosGrupos'] = $grupos_ventana;
+            $filas[] = $fila;
+            continue;
+        }
+
+        // Si el Excel ya tiene el mes en curso pagado/exento (y Grupos está de acuerdo, por el
+        // chequeo de arriba), no es un pendiente de cobro — misma clasificación que el resto de
+        // "Pendientes de cobro" (blokes_pendiente_cobro_fila la recalcula igual, con bucket
+        // 'sin_pago' crudo, para que salga pago_parcial si solo falta el mes en curso).
+        $clasif_previa = blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_actual);
+        if ($clasif_previa['etiqueta'] === 'pago_excel') continue;
+
         $pedido = array(
             'orderId' => 0, 'importe' => floatval($sub_obj->get_total()),
             'mesPedido' => $mes_actual, 'pagoUrl' => '',
@@ -6308,80 +6363,6 @@ function blokes_altas_manuales_pendientes_cobro_calcular() {
     return $filas;
 }
 
-// GET /superadmin/v1/alumnos/pendientes-cobro/debug-alta-manual?subId=NNNN — 28/12, temporal:
-// Daniel Aragoneses/Ángel Lumbreras/José Luis García/Jimena Romero-Toro cumplen todo lo
-// comprobable desde fuera (activo, enVigor, altaManual, sin exento/Wellhub/pausa, pagos['2026-12']
-// vacío en /gestion/grupos) y aun así no salen en pendientes-cobro — esto reconstruye paso a paso
-// la MISMA lógica de blokes_altas_manuales_pendientes_cobro_calcular() para un solo sub_id, y
-// enseña CADA fila del Excel que coincide (por teléfono y por nombre) en vez de solo la que
-// "gana" en el diccionario — si hay más de una (pestañas distintas de la misma persona, o un
-// teléfono compartido con otra persona), la que gana puede no ser la correcta.
-function superadmin_pendientes_cobro_debug_alta_manual($request) {
-    $sub_id = intval($request->get_param('subId'));
-    if (!$sub_id) return new WP_Error('bad_request', 'Falta subId.', array('status' => 400));
-
-    $todas = blokes_get_all_subscription_data();
-    $s = null;
-    foreach ($todas as $cand) { if (intval($cand['id'] ?? 0) === $sub_id) { $s = $cand; break; } }
-    if (!$s) return rest_ensure_response(array('success' => true, 'data' => array('subId' => $sub_id, 'encontrado' => false)));
-
-    $sub_obj = blokes_alumno_sub_obj($s);
-    $created_via = ($sub_obj && method_exists($sub_obj, 'get_created_via')) ? $sub_obj->get_created_via() : null;
-    $uid = blokes_alumno_customer_id_de_sub($s, $sub_obj);
-    $tel = blokes_alumno_telefono_de_sub($s, $uid, $sub_obj);
-    $nombre = blokes_alumno_nombre_de_sub($s, $uid, $sub_obj);
-    $clave_alumno = blokes_sync_grupos_normalizar_nombre($nombre);
-
-    $excel_error = null;
-    $excel_por_tel = array(); $excel_por_nombre = array();
-    $filas_match_tel = array(); $filas_match_nombre = array();
-    foreach (blokes_sync_grupos_todas_las_filas($excel_error) as $f) {
-        $meses = array();
-        foreach (($f['pagos'] ?? array()) as $ym => $pago) {
-            if (blokes_sync_grupos_pago_parece_bug_1711($pago)) continue;
-            if (!empty($pago)) $meses[] = (string) $ym;
-        }
-        foreach (($f['exentoMeses'] ?? array()) as $ym) {
-            if (!in_array((string) $ym, $meses, true)) $meses[] = (string) $ym;
-        }
-        if ($meses) {
-            sort($meses);
-            $valor = array('meses' => $meses, 'pestana' => $f['_pestana']);
-            if ($f['telefono']) $excel_por_tel[$f['telefono']] = $valor;
-            $clave = blokes_sync_grupos_normalizar_nombre($f['nombre']);
-            if ($clave !== '') $excel_por_nombre[$clave] = $valor;
-        }
-        if ($tel && $f['telefono'] === $tel) {
-            $filas_match_tel[] = array('pestana' => $f['_pestana'], 'nombreExcel' => $f['nombre'], 'telefonoExcel' => $f['telefono'], 'meses' => $meses, 'exentoMeses' => $f['exentoMeses'] ?? array());
-        }
-        if ($clave_alumno !== '' && blokes_sync_grupos_normalizar_nombre($f['nombre']) === $clave_alumno) {
-            $filas_match_nombre[] = array('pestana' => $f['_pestana'], 'nombreExcel' => $f['nombre'], 'telefonoExcel' => $f['telefono'], 'meses' => $meses, 'exentoMeses' => $f['exentoMeses'] ?? array());
-        }
-    }
-
-    $excel = blokes_excel_meses_pagados($excel_por_tel, $excel_por_nombre, $tel, $nombre);
-    $meses_pagados = $excel['meses'] ?? array();
-    $mes_actual = date('Y-m');
-    $clasif = blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_actual);
-
-    return rest_ensure_response(array('success' => true, 'data' => array(
-        'subId' => $sub_id, 'encontrado' => true,
-        'status' => $s['status'] ?? null,
-        'createdVia' => $created_via,
-        'esAdminAssign' => $created_via === 'admin_assign',
-        'exento' => (bool) get_post_meta($sub_id, '_rm_exento', true),
-        'wellhub' => (bool) intval(get_post_meta($sub_id, '_rm_wellhub', true)),
-        'pausaMotivo' => get_post_meta($sub_id, '_rm_pausa_motivo', true) ?: null,
-        'telefono' => $tel, 'nombre' => $nombre, 'claveNombreNormalizada' => $clave_alumno,
-        'excelMatchGanador' => $excel,
-        'excelFilasQueCoincidenPorTelefono' => $filas_match_tel,
-        'excelFilasQueCoincidenPorNombre' => $filas_match_nombre,
-        'mesesPagados' => $meses_pagados,
-        'mesActual' => $mes_actual,
-        'clasificacion' => $clasif,
-        'avisoExcel' => $excel_error,
-    )));
-}
 
 // GET /superadmin/v1/alumnos/pendientes-cobro — ver notas 18:05/18:10/18:12. Cruza los pedidos
 // de renovación pendientes de verdad con el diagnóstico de on-hold ya existente, para que cada
