@@ -6260,11 +6260,19 @@ function blokes_altas_manuales_pendientes_cobro_calcular() {
         $sub_obj = blokes_alumno_sub_obj($s);
         if (!$sub_obj || !method_exists($sub_obj, 'get_created_via') || $sub_obj->get_created_via() !== 'admin_assign') continue;
         if (get_post_meta($sub_id, '_rm_exento', true)) continue;
-        if (get_post_meta($sub_id, '_rm_pausa_motivo', true)) continue;
-        $notas_sub = get_post_meta($sub_id, '_rm_nota', true) ?: '';
-        $wh_meta = get_post_meta($sub_id, '_rm_wellhub', true);
-        $wellhub = $wh_meta !== '' ? (bool) intval($wh_meta) : (stripos($notas_sub, 'wellhub') !== false);
-        if ($wellhub) continue;
+        // 28/12 (verificado en producción, Daniel/Ángel/José Luis/Jimena ausentes): "no en
+        // pausa" ya lo garantiza el filtro de arriba (status==='active' — una pausa de verdad
+        // mueve la suscripción a on-hold). _rm_pausa_motivo NO se borra siempre al reactivar
+        // (superadmin_gestion_marcar_cobrado con mantener_pausa=false reactiva vía
+        // payment_complete() pero nunca limpia el meta) — por eso Grupos solo lo lee cuando
+        // status==='on-hold' (línea ~9714: "$pausa_motivo = $status === 'on-hold' ? ... : ''").
+        // Comprobarlo aquí sin esa guarda excluía a cualquier activo que alguna vez estuvo en
+        // pausa y se reactivó así, aunque ya no lo estuviera.
+        // 28/12: mismo motivo para "no Wellhub" — solo la marca EXPLÍCITA de Eva (_rm_wellhub),
+        // nunca el texto de las notas: ese heurístico (stripos "wellhub") es para la pantalla de
+        // "Bajo tarifa" en Grupos, donde un falso positivo es solo visual; aquí un falso positivo
+        // borra a alguien entero de Pendientes de cobro sin que nadie lo note.
+        if ((bool) intval(get_post_meta($sub_id, '_rm_wellhub', true))) continue;
 
         $uid = blokes_alumno_customer_id_de_sub($s, $sub_obj);
         $tel = blokes_alumno_telefono_de_sub($s, $uid, $sub_obj);
@@ -6354,6 +6362,28 @@ function superadmin_alumnos_pendientes_cobro($request) {
     // metido en $filas (esas vienen de pedidos reales; una alta a mano no tiene ninguno).
     foreach (blokes_altas_manuales_pendientes_cobro_calcular() as $fila_manual) {
         $filas[] = $fila_manual;
+    }
+
+    // 28/12 (verificado en producción: Guillermo Arce #7383 con pedidos de nov/dic CANCELADOS,
+    // Marina Herrero #6608 con pedido de nov FALLIDO — probablemente también Anabel Martos/Fran
+    // Vigueras/Luis Araujo): blokes_pedidos_renovacion_pendientes() solo mira pedidos en estado
+    // 'pending' — un en-espera cuyo pedido de renovación se canceló o falló (sin que WooCommerce
+    // genere uno nuevo en 'pending') nunca llegaba aquí, aunque el diagnóstico de on-hold SÍ lo
+    // tenga clasificado (duplicado/revisar/conPagoExcel/sinPago). Añade una fila sintética (sin
+    // pedido real, orderId 0, igual que las altas a mano de arriba) para cualquiera de esos que
+    // no haya salido ya por el camino normal — mismos botones, misma etiqueta. No cubre todavía
+    // los grupos "duplicado en espera" sin pedido (caso más raro, sin ejemplo confirmado hoy).
+    $subs_con_fila = array();
+    foreach ($filas as $f_ya) { if (!empty($f_ya['subId'])) $subs_con_fila[intval($f_ya['subId'])] = true; }
+    foreach ($indice as $sub_id_sin_pedido => $entrada) {
+        if ($entrada['bucket'] === 'prueba' || isset($subs_con_fila[$sub_id_sin_pedido]) || isset($grupo_de_sub[$sub_id_sin_pedido])) continue;
+        $sub_obj_sp = function_exists('wcs_get_subscription') ? wcs_get_subscription($sub_id_sin_pedido) : null;
+        $pedido_sintetico = array(
+            'orderId' => 0, 'importe' => $sub_obj_sp ? floatval($sub_obj_sp->get_total()) : 0,
+            'mesPedido' => date('Y-m'), 'pagoUrl' => '',
+        );
+        $filas[] = blokes_pendiente_cobro_fila($entrada['info'], $entrada['bucket'], $pedido_sintetico, $estados);
+        $subs_con_fila[$sub_id_sin_pedido] = true;
     }
 
     // Para Code, 24/12, punto 2: aviso de "en espera sin ningún pago desde hace 2 meses o más",
