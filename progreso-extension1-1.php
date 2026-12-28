@@ -2947,6 +2947,12 @@ add_action('rest_api_init', function() {
     register_rest_route('superadmin/v1', '/alumnos/pendientes-cobro/recordado', array(
         'methods' => 'POST', 'callback' => 'superadmin_pendientes_cobro_recordado', 'permission_callback' => $sa_perm,
     ));
+    // 28/12 (Ramiro): temporal, solo para diagnosticar por qué Daniel Aragoneses/Ángel Lumbreras/
+    // José Luis García/Jimena Romero-Toro no salen en pendientes-cobro aunque cumplan todo lo
+    // comprobable desde fuera — de solo lectura, mismo permiso que el resto de esta pantalla.
+    register_rest_route('superadmin/v1', '/alumnos/pendientes-cobro/debug-alta-manual', array(
+        'methods' => 'GET', 'callback' => 'superadmin_pendientes_cobro_debug_alta_manual', 'permission_callback' => $sa_perm,
+    ));
     register_rest_route('superadmin/v1', '/gestion/profes-telefonos', array(
         'methods' => 'GET', 'callback' => 'superadmin_profes_telefonos_get', 'permission_callback' => $sa_perm,
     ));
@@ -6300,6 +6306,81 @@ function blokes_altas_manuales_pendientes_cobro_calcular() {
         $filas[] = $fila;
     }
     return $filas;
+}
+
+// GET /superadmin/v1/alumnos/pendientes-cobro/debug-alta-manual?subId=NNNN — 28/12, temporal:
+// Daniel Aragoneses/Ángel Lumbreras/José Luis García/Jimena Romero-Toro cumplen todo lo
+// comprobable desde fuera (activo, enVigor, altaManual, sin exento/Wellhub/pausa, pagos['2026-12']
+// vacío en /gestion/grupos) y aun así no salen en pendientes-cobro — esto reconstruye paso a paso
+// la MISMA lógica de blokes_altas_manuales_pendientes_cobro_calcular() para un solo sub_id, y
+// enseña CADA fila del Excel que coincide (por teléfono y por nombre) en vez de solo la que
+// "gana" en el diccionario — si hay más de una (pestañas distintas de la misma persona, o un
+// teléfono compartido con otra persona), la que gana puede no ser la correcta.
+function superadmin_pendientes_cobro_debug_alta_manual($request) {
+    $sub_id = intval($request->get_param('subId'));
+    if (!$sub_id) return new WP_Error('bad_request', 'Falta subId.', array('status' => 400));
+
+    $todas = blokes_get_all_subscription_data();
+    $s = null;
+    foreach ($todas as $cand) { if (intval($cand['id'] ?? 0) === $sub_id) { $s = $cand; break; } }
+    if (!$s) return rest_ensure_response(array('success' => true, 'data' => array('subId' => $sub_id, 'encontrado' => false)));
+
+    $sub_obj = blokes_alumno_sub_obj($s);
+    $created_via = ($sub_obj && method_exists($sub_obj, 'get_created_via')) ? $sub_obj->get_created_via() : null;
+    $uid = blokes_alumno_customer_id_de_sub($s, $sub_obj);
+    $tel = blokes_alumno_telefono_de_sub($s, $uid, $sub_obj);
+    $nombre = blokes_alumno_nombre_de_sub($s, $uid, $sub_obj);
+    $clave_alumno = blokes_sync_grupos_normalizar_nombre($nombre);
+
+    $excel_error = null;
+    $excel_por_tel = array(); $excel_por_nombre = array();
+    $filas_match_tel = array(); $filas_match_nombre = array();
+    foreach (blokes_sync_grupos_todas_las_filas($excel_error) as $f) {
+        $meses = array();
+        foreach (($f['pagos'] ?? array()) as $ym => $pago) {
+            if (blokes_sync_grupos_pago_parece_bug_1711($pago)) continue;
+            if (!empty($pago)) $meses[] = (string) $ym;
+        }
+        foreach (($f['exentoMeses'] ?? array()) as $ym) {
+            if (!in_array((string) $ym, $meses, true)) $meses[] = (string) $ym;
+        }
+        if ($meses) {
+            sort($meses);
+            $valor = array('meses' => $meses, 'pestana' => $f['_pestana']);
+            if ($f['telefono']) $excel_por_tel[$f['telefono']] = $valor;
+            $clave = blokes_sync_grupos_normalizar_nombre($f['nombre']);
+            if ($clave !== '') $excel_por_nombre[$clave] = $valor;
+        }
+        if ($tel && $f['telefono'] === $tel) {
+            $filas_match_tel[] = array('pestana' => $f['_pestana'], 'nombreExcel' => $f['nombre'], 'telefonoExcel' => $f['telefono'], 'meses' => $meses, 'exentoMeses' => $f['exentoMeses'] ?? array());
+        }
+        if ($clave_alumno !== '' && blokes_sync_grupos_normalizar_nombre($f['nombre']) === $clave_alumno) {
+            $filas_match_nombre[] = array('pestana' => $f['_pestana'], 'nombreExcel' => $f['nombre'], 'telefonoExcel' => $f['telefono'], 'meses' => $meses, 'exentoMeses' => $f['exentoMeses'] ?? array());
+        }
+    }
+
+    $excel = blokes_excel_meses_pagados($excel_por_tel, $excel_por_nombre, $tel, $nombre);
+    $meses_pagados = $excel['meses'] ?? array();
+    $mes_actual = date('Y-m');
+    $clasif = blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_actual);
+
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'subId' => $sub_id, 'encontrado' => true,
+        'status' => $s['status'] ?? null,
+        'createdVia' => $created_via,
+        'esAdminAssign' => $created_via === 'admin_assign',
+        'exento' => (bool) get_post_meta($sub_id, '_rm_exento', true),
+        'wellhub' => (bool) intval(get_post_meta($sub_id, '_rm_wellhub', true)),
+        'pausaMotivo' => get_post_meta($sub_id, '_rm_pausa_motivo', true) ?: null,
+        'telefono' => $tel, 'nombre' => $nombre, 'claveNombreNormalizada' => $clave_alumno,
+        'excelMatchGanador' => $excel,
+        'excelFilasQueCoincidenPorTelefono' => $filas_match_tel,
+        'excelFilasQueCoincidenPorNombre' => $filas_match_nombre,
+        'mesesPagados' => $meses_pagados,
+        'mesActual' => $mes_actual,
+        'clasificacion' => $clasif,
+        'avisoExcel' => $excel_error,
+    )));
 }
 
 // GET /superadmin/v1/alumnos/pendientes-cobro — ver notas 18:05/18:10/18:12. Cruza los pedidos
