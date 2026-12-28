@@ -6237,12 +6237,25 @@ function blokes_pendiente_cobro_fila($info, $etiqueta, $pedido, $estados, $cance
 // noviembre. Fiarse solo del Excel (como hacía antes: "clasif_previa === pago_excel" => skip)
 // los dejaba fuera sin que nadie lo viera. blokes_grupos_meses_pagados_sub() recalcula los
 // mismos meses pero con la lógica de superadmin_gestion_grupos() (pedidos reales + cobros
-// manuales, nunca el Excel) para los dos meses relevantes (el actual y el anterior); si no
-// coincide con lo que dice el Excel para esos mismos dos meses, no se decide por ninguno de
-// los dos lados — se saca la fila con la etiqueta 'descuadre_excel_blokes' y los meses de cada
-// sitio a la vista, para que Eva lo corrija donde toque.
+// manuales, nunca el Excel) para los dos meses relevantes (el actual y el anterior).
+//
+// Ronda 5 (86 filas en vez de 60; de 34 "descuadres" solo ~13 eran reales): un pedido
+// trimestral/anual fechado en OCTUBRE cubre también noviembre y diciembre (misma propagación
+// que superadmin_gestion_grupos() hace con "$meses_por_ciclo"/"cubierto"), pero esta función
+// solo miraba el mes EXACTO del date_created — sin esa propagación, un alumno trimestral con
+// todo pagado salía como si Grupos no tuviera nada, un falso "descuadre". Se reproduce aquí la
+// misma propagación (billing_period/billing_interval del propio $sub_obj), sin necesitar la
+// lista completa de meses que usa Grupos para pintar la tabla — solo los meses pedidos en
+// $meses (la ventana de 2 meses de blokes_altas_manuales_pendientes_cobro_calcular()).
 function blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, array $meses) {
     if (!$meses || !$sub_obj) return array();
+    $meses_por_ciclo = 1;
+    if (method_exists($sub_obj, 'get_billing_period')) {
+        $periodo_fact = $sub_obj->get_billing_period();
+        $intervalo_fact = max(1, intval($sub_obj->get_billing_interval()));
+        if ($periodo_fact === 'year') $meses_por_ciclo = $intervalo_fact * 12;
+        elseif ($periodo_fact === 'month') $meses_por_ciclo = $intervalo_fact;
+    }
     $cobros_manuales = blokes_cobros_manuales_todos();
     $pagados = array();
     $order_ids = array_filter(array_merge(array($sub_obj->get_parent_id()), $sub_obj->get_related_orders('ids', 'renewal')));
@@ -6253,8 +6266,11 @@ function blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, array $meses) {
         if (blokes_pedido_factura_anulada($order)) continue;
         $fecha_mes = $order->get_date_created();
         if (!$fecha_mes) continue;
-        $ym = $fecha_mes->date('Y-m');
-        if (in_array($ym, $meses, true)) $pagados[$ym] = true;
+        $ts = strtotime($fecha_mes->date('Y-m') . '-01');
+        for ($k = 0; $k < $meses_por_ciclo; $k++) {
+            $ym = date('Y-m', strtotime("+{$k} month", $ts));
+            if (in_array($ym, $meses, true)) $pagados[$ym] = true;
+        }
     }
     foreach ($meses as $ym) {
         if (isset($cobros_manuales[$sub_id . '|' . $ym])) $pagados[$ym] = true;
@@ -6321,17 +6337,24 @@ function blokes_altas_manuales_pendientes_cobro_calcular() {
             'uid' => $uid, 'mesesPagados' => $meses_pagados, 'pestanaExcel' => $excel['pestana'] ?? null,
         );
 
-        // Antes de fiarse del Excel para decidir si está pagado o no, se comprueba que Grupos
-        // (pedidos reales de WooCommerce + cobros manuales, NUNCA el Excel) dice lo mismo para
-        // los dos meses que importan (el actual y el anterior) — ver nota arriba de la función.
+        // Para Code, 28/12 (ronda 5): comparar los dos conjuntos completos (¿son iguales?) metía
+        // de más cualquier caso donde el Excel simplemente sabe MENOS que Grupos — sin fila en
+        // el Excel, o con solo uno de los dos meses apuntado. Ahí Grupos ya tiene el cobro real;
+        // el problema es que el Excel está incompleto, no algo para "Pendientes de cobro". Lo
+        // único que de verdad importa es la dirección contraria: ¿hay algún mes que el EXCEL dé
+        // por pagado y que Grupos NO tenga como pedido completed ni cobro manual? Eso sí es un
+        // descuadre real — tanto si es el mes en curso (Ángel/José Luis/Jimena/Daniel) como si
+        // es el anterior (8 casos confirmados en producción: a Blokes le falta el cobro de
+        // noviembre aunque diciembre ya esté pagado). Si no hay ningún mes así y Grupos ya tiene
+        // pagado el mes en curso, no hay nada pendiente — aunque el Excel tenga menos meses.
         $mes_anterior = date('Y-m', strtotime($mes_actual . '-01 -1 month'));
         $ventana = array($mes_anterior, $mes_actual);
         $excel_ventana = array_values(array_intersect($ventana, $meses_pagados));
-        sort($excel_ventana);
         $grupos_ventana = blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, $ventana);
-        sort($grupos_ventana);
+        $excel_sin_grupos = array_values(array_diff($excel_ventana, $grupos_ventana));
+        sort($excel_ventana); sort($grupos_ventana); sort($excel_sin_grupos);
 
-        if ($excel_ventana !== $grupos_ventana) {
+        if ($excel_sin_grupos) {
             $pedido = array(
                 'orderId' => 0, 'importe' => floatval($sub_obj->get_total()),
                 'mesPedido' => $mes_actual, 'pagoUrl' => '',
@@ -6345,12 +6368,9 @@ function blokes_altas_manuales_pendientes_cobro_calcular() {
             continue;
         }
 
-        // Si el Excel ya tiene el mes en curso pagado/exento (y Grupos está de acuerdo, por el
-        // chequeo de arriba), no es un pendiente de cobro — misma clasificación que el resto de
-        // "Pendientes de cobro" (blokes_pendiente_cobro_fila la recalcula igual, con bucket
-        // 'sin_pago' crudo, para que salga pago_parcial si solo falta el mes en curso).
-        $clasif_previa = blokes_pendiente_cobro_clasificar_pago($meses_pagados, $mes_actual);
-        if ($clasif_previa['etiqueta'] === 'pago_excel') continue;
+        // Grupos ya sabe de (al menos) todo lo que dice el Excel para estos dos meses — si
+        // además el mes en curso está realmente pagado en Grupos, no hay nada pendiente.
+        if (in_array($mes_actual, $grupos_ventana, true)) continue;
 
         $pedido = array(
             'orderId' => 0, 'importe' => floatval($sub_obj->get_total()),
