@@ -114,6 +114,12 @@ async function gestionCall(method, path, body) {
 const gestionPost = (path, body) => gestionCall('POST', path, body)
 
 export const gestionMarcarCobrado = body => gestionPost('/gestion/marcar-cobrado', body)
+// 29/12 (Eva, punto 5): "Este pago corresponde a…" — corrige a qué mes cuenta el pago real más
+// reciente de la suscripción (Blokes lo cuenta por date_created salvo esta corrección).
+export const gestionPagoMesCorregido = body => gestionPost('/gestion/pago-mes-corregido', body)
+// Marca (o quita, con accion:'quitar') un mes como "no vino / sin cobro" — deja de contar como
+// impago sin exentar a la persona para siempre.
+export const gestionMesSinCobro   = body => gestionPost('/gestion/mes-sin-cobro', body)
 // "Vuelve tras lesión/ausencia" (17/11 19:10, Ramiro): anula los pedidos de los meses que no
 // vino, cobra el actual con el importe/método de Eva y reactiva, todo en la misma suscripción.
 export const gestionVuelveTrasLesion = body => gestionPost('/gestion/vuelve-tras-lesion', body)

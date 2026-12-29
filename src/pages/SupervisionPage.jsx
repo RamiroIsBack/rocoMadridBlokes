@@ -24,7 +24,7 @@ function kpiColorTema(hex, oscuro) {
 }
 import {
   useClasses, usePeopleSummary, useGestionGrupos,
-  gestionMarcarCobrado, gestionVuelveTrasLesion, gestionPausar, gestionReanudar, gestionCongelarMes, gestionNota, gestionDarDeBaja, gestionFusionar, gestionPagaClasesSueltas, gestionAvisarDuplicado, gestionExento, gestionCambiarGrupo, gestionOptinWhatsapp, gestionEditarAlumno, gestionBuscarAlumno, gestionAltaCliente, gestionNombresPorRevisarGet, gestionNombreOmitir, gestionCuentasRepetidasGoogleGet, gestionCuentasRepetidasGoogleFusionar, gestionNinosAsociar, gestionNinosListadoGet, gestionVincularActividadGet, gestionVincularActividad,
+  gestionMarcarCobrado, gestionPagoMesCorregido, gestionMesSinCobro, gestionVuelveTrasLesion, gestionPausar, gestionReanudar, gestionCongelarMes, gestionNota, gestionDarDeBaja, gestionFusionar, gestionPagaClasesSueltas, gestionAvisarDuplicado, gestionExento, gestionCambiarGrupo, gestionOptinWhatsapp, gestionEditarAlumno, gestionBuscarAlumno, gestionAltaCliente, gestionNombresPorRevisarGet, gestionNombreOmitir, gestionCuentasRepetidasGoogleGet, gestionCuentasRepetidasGoogleFusionar, gestionNinosAsociar, gestionNinosListadoGet, gestionVincularActividadGet, gestionVincularActividad,
   gestionGrupoWellhubSet, gestionGrupoWellhubChecks, gestionGrupoBajoTarifaSet,
   gestionListaEsperaGet, gestionListaEsperaCrear, gestionListaEsperaActualizar, gestionListaEsperaBorrar,
   gestionExternoCrear, gestionExternoActualizar, gestionExternoBorrar, gestionExternoPago,
@@ -1100,6 +1100,7 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
   const [metodo, setMetodo]   = useState('tarjeta')
   const [fecha, setFecha]     = useState(hoyISO())
   const [parcial, setParcial] = useState(false)
+  const [parcialAceptado, setParcialAceptado] = useState(false)
   const [motivo, setMotivo]   = useState('')
   const [fechaVuelta, setFechaVuelta] = useState('')
   // "Congelar mes(es)" (19/11 21:30, punto 2) y "cancelar pedido pendiente" al pausar (punto 3).
@@ -1149,6 +1150,10 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
   // así que si hay otra suscripción en vigor el botón de confirmar se queda bloqueado hasta que
   // alguien elija a propósito "sí, quiero las dos/sigo con esta".
   const [confirmarDuplicado, setConfirmarDuplicado] = useState(false)
+  // 29/12 (Eva, caso Guillermo Arce #7383): casilla para confirmar un cobro a mano en una
+  // suscripción que cobra sola por tarjeta/Redsys (su automático está cancelado/fallido) —
+  // antes el servidor lo rechazaba sin remedio, ahora solo lo bloquea sin esta confirmación.
+  const [confirmarCobroManual, setConfirmarCobroManual] = useState(false)
   // 25/11 (Ramiro, caso Sergio Díaz #6526/#7151): casilla para que Gestión/socios puedan
   // desbloquear aquí mismo el bug del auto-aplicado (17/11), sin tener que pasar por "Informe
   // celdas escritas por error" — también sirve para "Vuelve tras lesión".
@@ -1203,11 +1208,14 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
         if (!sim && preview?.importeDistinto && !ajustarPrecio) throw new Error('Elige si el precio distinto es solo este mes o también desde ahora.')
         if (!sim && preview?.importeDistinto && !motivoExcepcionPrecio.trim()) throw new Error('Pon el motivo de la excepción de precio.')
         if (!sim && preview?.posibleDuplicadoSub && !confirmarDuplicado) throw new Error('Confirma qué pasa con la otra suscripción de la misma clase.')
+        if (!sim && preview?.cobroAutomatico && !confirmarCobroManual) throw new Error('Confirma que quieres registrar este cobro a mano aunque la suscripción cobre sola por tarjeta/Redsys.')
         res = await gestionMarcarCobrado({
           sub_id: alumno.subId, importe: esInvitado ? 0 : Number(importe), metodo, fecha, parcial: esInvitado ? false : parcial, nota, mantener_pausa: mantenerPausa, simular: sim,
           ...(!esInvitado && plan ? { plan } : {}),
+          ...(parcial ? { parcialAceptado } : {}),
           ...(preview?.importeDistinto ? { ajustarPrecio, motivoExcepcion: motivoExcepcionPrecio } : {}),
           ...(preview?.posibleDuplicadoSub ? { confirmarDuplicado } : {}),
+          ...(preview?.cobroAutomatico ? { confirmarCobroManual } : {}),
           ...(preview?.bloqueadoBug1711 && puedeRevisarBug1711 ? { confirmarRevisionBug1711 } : {}),
         })
       } else if (tipo === 'pausar') {
@@ -1265,7 +1273,12 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
         res = await gestionEditarAlumno({ sub_id: alumno.subId, nombre: editNombre, apellidos: editApellidos, telefono: editTelefono, tutorNombre: editTutorNombre, tutorTelefono: editTutorTelefono })
       }
       if (sim) setPreview(res)
-      else onDone()
+      else {
+        // Para Code, 29/12 (punto 2): si era el mismo cobro ya anotado, avisarlo — si no, el
+        // botón simplemente cierra sin que Eva sepa que no se ha repetido nada.
+        if (tipo === 'marcar_cobrado' && res?.data?.yaEstabaAnotado && res?.data?.aviso) window.alert(res.data.aviso)
+        onDone()
+      }
     } catch (e) {
       setErr(e.message)
     } finally {
@@ -1286,7 +1299,7 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
             <p className="sv-to-warn-txt">Simulación: no se ha escrito nada todavía.</p>
             <ul className="sv-grp-preview">
               {Object.entries(preview)
-                .filter(([k, v]) => !['aviso', 'importeDistinto', 'totalActual', 'ajustarPrecio', 'opciones', 'posibleDuplicadoSub', 'bloqueadoBug1711', 'pedidosPendientes', 'pedidosCancelados', 'cambioPlan'].includes(k) && v !== null)
+                .filter(([k, v]) => !['aviso', 'importeDistinto', 'totalActual', 'ajustarPrecio', 'opciones', 'posibleDuplicadoSub', 'bloqueadoBug1711', 'cobroAutomatico', 'pedidosPendientes', 'pedidosCancelados', 'cambioPlan'].includes(k) && v !== null)
                 .map(([k, v]) => (
                   <li key={k}><span>{previewLabel(k)}</span><span>{previewValor(v)}</span></li>
                 ))}
@@ -1323,6 +1336,15 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                 <label className="sv-grp-field sv-grp-field--check">
                   <input type="checkbox" checked={confirmarDuplicado} onChange={e => setConfirmarDuplicado(e.target.checked)} />
                   Sí, quiero las dos / sigo adelante con esta (si no, cancela esta acción y resuélvelo a mano)
+                </label>
+              </div>
+            )}
+            {tipo === 'marcar_cobrado' && preview.cobroAutomatico && (
+              <div className="sv-grp-field sv-to-warn-txt sv-dup-aviso">
+                <p>⚠️ <strong>Esta suscripción cobra sola por tarjeta/Redsys.</strong> Si el cobro automático de este mes ya está cancelado o ha fallado de verdad, puedes apuntar este cobro a mano. Si el automático sigue en marcha, no confirmes — se cobraría dos veces.</p>
+                <label className="sv-grp-field sv-grp-field--check">
+                  <input type="checkbox" checked={confirmarCobroManual} onChange={e => setConfirmarCobroManual(e.target.checked)} />
+                  Sí, el cobro automático no se ha hecho — registra este cobro a mano
                 </label>
               </div>
             )}
@@ -1364,7 +1386,7 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
             {tipo === 'marcar_cobrado' && (
               <>
                 {alumno.manual === false && metodo !== 'efectivo' && metodo !== 'invitado' && (
-                  <p className="sv-to-warn-txt">Esta suscripción cobra sola por tarjeta/Redsys: el servidor rechazará la acción (para evitar cobro doble). El efectivo y el invitado/a sí se pueden apuntar.</p>
+                  <p className="sv-to-warn-txt">Esta suscripción cobra sola por tarjeta/Redsys — al simular te pedirá confirmar que el cobro automático no se ha hecho de verdad (para evitar cobro doble) antes de poder apuntar este cobro a mano.</p>
                 )}
                 {alumno.estado === 'pausado' && (
                   <label className="sv-grp-field sv-grp-field--check">
@@ -1401,6 +1423,15 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
                   <label className="sv-grp-field sv-grp-field--check">
                     <input type="checkbox" checked={parcial} onChange={e => setParcial(e.target.checked)} />
                     Pago parcial / medio mes
+                  </label>
+                )}
+                {/* Para Code, 29/12 (Eva, punto 1): sin esto, un parcial deliberado (1 día/semana
+                    con precio de 2, sin tocar la suscripción) se quedaba pendiente para siempre
+                    y seguía saliendo en la lista cada mes. */}
+                {parcial && (
+                  <label className="sv-grp-field sv-grp-field--check">
+                    <input type="checkbox" checked={parcialAceptado} onChange={e => setParcialAceptado(e.target.checked)} />
+                    Darlo por definitivo (no voy a cobrar el resto) — que salga de Pendientes de cobro
                   </label>
                 )}
                 {/* 26/11 (Ramiro, caso Paco Canillas): un "parcial" ya NO completa ni factura el
@@ -1705,13 +1736,14 @@ function AccionModal({ alumno, tipo, targetId, grupos = [], onClose, onDone }) {
               <button
                 className="sv-tests-danger sv-tests-danger--confirm"
                 onClick={() => submit(true)}
-                disabled={busy || (!!preview.bloqueadoBug1711 && !(puedeRevisarBug1711 && confirmarRevisionBug1711)) || !!preview.adelantadoYaGuardado || (preview.importeDistinto && (!ajustarPrecio || !motivoExcepcionPrecio.trim())) || (preview.posibleDuplicadoSub && !confirmarDuplicado)}
+                disabled={busy || (!!preview.bloqueadoBug1711 && !(puedeRevisarBug1711 && confirmarRevisionBug1711)) || !!preview.adelantadoYaGuardado || (preview.importeDistinto && (!ajustarPrecio || !motivoExcepcionPrecio.trim())) || (preview.posibleDuplicadoSub && !confirmarDuplicado) || (preview.cobroAutomatico && !confirmarCobroManual)}
                 title={(preview.bloqueadoBug1711 && !(puedeRevisarBug1711 && confirmarRevisionBug1711))
                   ? (puedeRevisarBug1711 ? 'Marca "He revisado este caso" para poder confirmar.' : 'Bloqueado por el bug del auto-aplicado (17/11) — revísalo en "Informe celdas escritas por error" antes de cobrar.')
                   : (preview.adelantadoYaGuardado
                     ? 'Ya hay un pago adelantado guardado para este mes — anúlalo primero si quieres cambiarlo.'
                     : (preview.importeDistinto && (!ajustarPrecio || !motivoExcepcionPrecio.trim()) ? 'Elige una opción y pon el motivo de la excepción de precio.'
-                      : (preview.posibleDuplicadoSub && !confirmarDuplicado ? 'Marca la casilla si quieres seguir adelante con el duplicado.' : undefined)))}
+                      : (preview.posibleDuplicadoSub && !confirmarDuplicado ? 'Marca la casilla si quieres seguir adelante con el duplicado.'
+                        : (preview.cobroAutomatico && !confirmarCobroManual ? 'Marca la casilla si el cobro automático no se ha hecho de verdad.' : undefined))))}
               >
                 {busy ? 'Guardando…' : ((preview.bloqueadoBug1711 && !(puedeRevisarBug1711 && confirmarRevisionBug1711)) ? 'Bloqueado (revisar primero)' : (preview.adelantadoYaGuardado ? 'Ya hay un adelantado guardado' : 'Confirmar de verdad'))}
               </button>
@@ -3690,7 +3722,7 @@ function GruposTab() {
           <div className="sv-tests-scroll">
             <table className="sv-tests-table">
               <thead>
-                <tr><th>Alumno</th><th>Grupo</th><th>Teléfono</th><th>Importe</th><th></th></tr>
+                <tr><th>Alumno</th><th>Grupo</th><th>Teléfono</th><th>Importe</th><th></th><th></th></tr>
               </thead>
               <tbody>
                 {tarjetaRechazada.map(a => {
@@ -3702,6 +3734,10 @@ function GruposTab() {
                       <td className="sv-ot-muted">{a.telefono || '—'}</td>
                       <td className="sv-to-bad">{fmtEur(a.pagos[mesActual]?.importe)}</td>
                       <td><WhatsAppBtn a={a} mensaje={mensaje} /></td>
+                      {/* Para Code, 29/12 (Eva, punto 4): los mismos botones que en Pendientes de
+                          cobro (Marcar cobrado/Pausar/Dar de baja) — el menú "⋯" ya los tiene
+                          todos, con el mismo modal probado, en vez de duplicar botones sueltos. */}
+                      <td><button className="sv-tests-remove" onClick={() => setMenuFor(a)} title="Acciones">⋯</button></td>
                     </tr>
                   )
                 })}
@@ -4772,6 +4808,34 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
     catch (e) { setAviso(e.message) }
   }
 
+  // Para Code, 29/12 (Eva, punto 5): "Este pago corresponde a…" — corrige a qué mes cuenta el
+  // pago real más reciente de esta suscripción (Blokes lo cuenta por date_created, que puede
+  // no ser el mes que Eva sabe que cubre de verdad).
+  async function corregirMesPago(fila) {
+    const mes = window.prompt(`¿A qué mes corresponde el último pago de ${fila.nombre || `#${fila.subId}`}? (formato AAAA-MM, p. ej. 2026-12)`, fila.mesPedido || '')
+    if (!mes) return
+    if (!/^\d{4}-\d{2}$/.test(mes)) { setAviso('Formato de mes no válido — usa AAAA-MM (p. ej. 2026-12).'); return }
+    try {
+      const res = await gestionPagoMesCorregido({ sub_id: fila.subId, mesCorregido: mes })
+      setAviso(`Pedido #${res.orderId}: corregido de ${res.mesAntes || '—'} a ${res.mesCorregido}.`)
+      refetch()
+    } catch (e) { setAviso(e.message) }
+  }
+
+  // "No vino / sin cobro": un mes concreto deja de contar como impago sin exentar a la persona
+  // para siempre — distinto de "Marcar exento/socio" (permanente).
+  async function marcarMesSinCobro(fila) {
+    const mes = window.prompt(`¿Qué mes de ${fila.nombre || `#${fila.subId}`} se marca como "no vino / sin cobro"? (formato AAAA-MM)`, fila.mesPedido || '')
+    if (!mes) return
+    if (!/^\d{4}-\d{2}$/.test(mes)) { setAviso('Formato de mes no válido — usa AAAA-MM (p. ej. 2026-11).'); return }
+    const nota = window.prompt('Nota (opcional):', '') || ''
+    try {
+      await gestionMesSinCobro({ sub_id: fila.subId, periodo: mes, nota, accion: 'marcar' })
+      setAviso(`${mesLabelLargo(mes)} marcado como "sin cobro" para ${fila.nombre || `#${fila.subId}`}.`)
+      refetch()
+    } catch (e) { setAviso(e.message) }
+  }
+
   function preguntarAProfe(profe) {
     const tel = profesTel[profe]
     const dudosos = filtradas.filter(f => PC_DUDOSO.has(f.etiqueta) && f.vieneEstado !== 'viene' && f.profes.includes(profe))
@@ -4994,6 +5058,12 @@ function PendientesCobroTab({ busquedaExterna = '' } = {}) {
                         tipo: 'pausar', targetId: f.subId,
                         alumno: { subId: f.subId, alumno: f.nombre, telefono: f.telefono, notas: '' },
                       })}>Pausar{f.etiqueta === 'duplicado_en_espera' ? ` #${f.subId}` : ''}</button>
+                      {/* Para Code, 29/12 (Eva, punto 5): solo tiene sentido cuando el problema
+                          es justo un desacuerdo de mes entre el Excel y Blokes. */}
+                      {f.etiqueta === 'descuadre_excel_blokes' && (<>{' '}
+                        <button className="sv-tests-select" onClick={() => corregirMesPago(f)}>Este pago corresponde a…</button>{' '}
+                        <button className="sv-tests-select" onClick={() => marcarMesSinCobro(f)}>No vino / sin cobro</button>
+                      </>)}
                     </>)}
                     </>)}
                   </td>

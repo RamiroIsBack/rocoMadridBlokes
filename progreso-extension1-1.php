@@ -2311,6 +2311,22 @@ add_action('rest_api_init', function() {
         'callback'            => 'superadmin_gestion_marcar_cobrado',
         'permission_callback' => $sa_perm,
     ));
+    // Para Code, 29/12 (Eva, punto 5 — Ángel Lumbreras/José Luis García/Daniel Aragoneses/Jimena
+    // Romero-Toro): "Este pago corresponde a…" — corrige a qué mes cuenta el pago real más
+    // reciente de una suscripción (Blokes lo cuenta por date_created, que puede no ser el mes
+    // real que Eva sabe que cubre).
+    register_rest_route('superadmin/v1', '/gestion/pago-mes-corregido', array(
+        'methods'             => 'POST',
+        'callback'            => 'superadmin_gestion_pago_mes_corregido',
+        'permission_callback' => $sa_perm,
+    ));
+    // Marca (o quita) un mes como "no vino / sin cobro" — ese mes concreto deja de contar como
+    // impago sin tener que exentar a la persona para siempre.
+    register_rest_route('superadmin/v1', '/gestion/mes-sin-cobro', array(
+        'methods'             => 'POST',
+        'callback'            => 'superadmin_gestion_mes_sin_cobro',
+        'permission_callback' => $sa_perm,
+    ));
     // "Vuelve tras lesión/ausencia" (17/11 19:10, Ramiro) — anula los pedidos de los meses que
     // no vino, cobra el actual con el importe/método que diga Eva y reactiva, todo en la misma
     // suscripción.
@@ -6120,6 +6136,11 @@ function blokes_pedidos_renovacion_pendientes() {
     $orders = wc_get_orders(array('status' => 'pending', 'limit' => -1, 'return' => 'objects'));
     $out = array();
     foreach ($orders as $order) {
+        // Para Code, 29/12 (Eva, punto 1): un pago parcial dado por definitivo a propósito
+        // (Eva no va a cobrar el resto, p. ej. 1 día/semana con precio de 2 sin ajustar la
+        // suscripción) se queda "pending" para siempre sin factura — sin esto, seguía saliendo
+        // en Pendientes de cobro como si hiciera falta cobrarlo.
+        if ($order->get_meta('_rm_pago_parcial_aceptado')) continue;
         $subs = wcs_get_subscriptions_for_order($order, array('order_type' => 'any'));
         if (!$subs) continue;
         $sub = reset($subs);
@@ -6266,7 +6287,8 @@ function blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, array $meses) {
         if (blokes_pedido_factura_anulada($order)) continue;
         $fecha_mes = $order->get_date_created();
         if (!$fecha_mes) continue;
-        $ts = strtotime($fecha_mes->date('Y-m') . '-01');
+        $ym_cubre = blokes_pedido_mes_cubre_ym($order, $fecha_mes->date('Y-m'));
+        $ts = strtotime($ym_cubre . '-01');
         for ($k = 0; $k < $meses_por_ciclo; $k++) {
             $ym = date('Y-m', strtotime("+{$k} month", $ts));
             if (in_array($ym, $meses, true)) $pagados[$ym] = true;
@@ -6274,6 +6296,12 @@ function blokes_grupos_meses_pagados_sub($sub_id, $sub_obj, array $meses) {
     }
     foreach ($meses as $ym) {
         if (isset($cobros_manuales[$sub_id . '|' . $ym])) $pagados[$ym] = true;
+    }
+    // Para Code, 29/12 (Eva, punto 5): un mes marcado "sin cobro" (no vino, no se le cobra)
+    // cuenta como resuelto para esta comparación — igual que si lo hubiera pagado, pero sin
+    // inventar un cobro que no existe.
+    foreach (blokes_meses_sin_cobro_de_sub($sub_id) as $ym) {
+        if (in_array($ym, $meses, true)) $pagados[$ym] = true;
     }
     return array_keys($pagados);
 }
@@ -9874,7 +9902,7 @@ function superadmin_gestion_grupos($request) {
             // cubo equivocado (cowork, 3/11-4/11: pedido 7546, date_created 02/11 pero date_paid
             // 29/10 — confirmado con el date_created real antes de aplicar esto).
             $fecha_mes = $order->get_date_created() ?: $fecha;
-            $ym = $fecha_mes->date('Y-m');
+            $ym = blokes_pedido_mes_cubre_ym($order, $fecha_mes->date('Y-m'));
             if (!isset($meses_set[$ym])) continue;
             $metodo = $order->get_payment_method_title();
             if (!$metodo && in_array($o_status, array('completed', 'processing'), true)) $metodo = 'Manual';
@@ -10629,6 +10657,51 @@ function blokes_gestion_ajustar_precio_linea($pedido_o_sub, $importe_nuevo) {
     // a escribirse. Se guarda aquí para que esta función sea autosuficiente.
     $pedido_o_sub->save();
     return true;
+}
+
+// Para Code, 29/12 (Eva, punto 5): a qué mes cuenta de verdad un pedido ya cobrado — por
+// defecto Blokes lo decide por date_created (ver nota en superadmin_gestion_grupos()), pero
+// Eva puede corregirlo a mano con "Este pago corresponde a…" cuando sabe que es otro mes
+// (p. ej. un TPV fechado el 01/12 que en realidad cubre noviembre). El meta gana siempre sobre
+// el cálculo automático — tanto en Grupos como en Pendientes de cobro, para que no se vean
+// cosas distintas en cada sitio.
+function blokes_pedido_mes_cubre_ym($order, $ym_automatico) {
+    $override = $order->get_meta('_rm_mes_cubre_override');
+    return ($override && preg_match('/^\d{4}-\d{2}$/', $override)) ? $override : $ym_automatico;
+}
+
+// "Mes sin cobro" (29/12, Eva, punto 5): un mes concreto en el que la persona no vino (o no se
+// le cobra por lo que sea) sin tener que exentarla para siempre — distinto de _rm_exento
+// (permanente) y de los cobros manuales (que sí son un cobro de verdad). Se guarda aparte para
+// poder quitarlo luego si Eva se equivoca.
+function blokes_meses_sin_cobro_table() {
+    global $wpdb;
+    return $wpdb->prefix . 'blokes_meses_sin_cobro';
+}
+function blokes_ensure_meses_sin_cobro_table() {
+    global $wpdb;
+    $table = blokes_meses_sin_cobro_table();
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table) return;
+    $charset = $wpdb->get_charset_collate();
+    $sql = "CREATE TABLE {$table} (
+        id          bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+        sub_id      bigint(20) UNSIGNED NOT NULL,
+        periodo     varchar(7)          NOT NULL,
+        nota        varchar(255)        NOT NULL DEFAULT '',
+        user_id     bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+        user_login  varchar(100)        NOT NULL DEFAULT '',
+        created_at  datetime            NOT NULL,
+        PRIMARY KEY (id),
+        KEY sub_periodo (sub_id, periodo)
+    ) {$charset};";
+    require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+    dbDelta($sql);
+}
+function blokes_meses_sin_cobro_de_sub($sub_id) {
+    global $wpdb;
+    blokes_ensure_meses_sin_cobro_table();
+    $rows = $wpdb->get_col($wpdb->prepare("SELECT periodo FROM " . blokes_meses_sin_cobro_table() . " WHERE sub_id = %d", intval($sub_id)));
+    return array_values(array_unique(array_map('strval', $rows)));
 }
 
 function blokes_cobros_manuales_table() {
@@ -15966,6 +16039,11 @@ function superadmin_gestion_marcar_cobrado($request) {
     $metodo   = sanitize_key($request->get_param('metodo'));
     $fecha    = sanitize_text_field($request->get_param('fecha')); // 'Y-m-d', opcional
     $parcial  = (bool) $request->get_param('parcial');
+    // 29/12 (Eva, punto 1 de "Problemas encontrados en Pendientes de cobro"): un pago parcial
+    // deliberado (1 día/semana en vez de 2, precio distinto de forma permanente) se quedaba
+    // pendiente para siempre y seguía saliendo en la lista — con esto Eva puede darlo por
+    // definitivo a propósito (no va a cobrar el resto) y que deje de salir.
+    $parcial_aceptado = $parcial && (bool) $request->get_param('parcialAceptado');
     $nota     = sanitize_text_field($request->get_param('nota'));
     $mantener_pausa = $request->get_param('mantener_pausa');
     $mantener_pausa = $mantener_pausa === null ? true : (bool) $mantener_pausa;
@@ -16132,8 +16210,17 @@ function superadmin_gestion_marcar_cobrado($request) {
     }
 
     // ── Transferencia / Tarjeta (TPV) / Bizum / Wellhub: por WooCommerce, con factura ──
-    if (method_exists($sub, 'is_manual') && !$sub->is_manual()) {
-        return new WP_Error('cobro_automatico', 'Esta suscripción cobra sola por tarjeta/Redsys: no se puede marcar cobrado a mano (cobro doble).', array('status' => 409));
+    // 29/12 (Eva, caso Guillermo Arce #7383 — su cobro automático por Redsys está cancelado/
+    // fallido, no hay cobro doble posible): bloquear esto sin remedio impedía apuntar el cobro
+    // real por cualquier otro método cuando el automático simplemente no ha funcionado. Ahora
+    // solo AVISA (nunca bloquea la simulación, para que el diálogo se pueda ver igual) y, para
+    // confirmar de verdad, exige que alguien lo confirme a propósito (confirmarCobroManual) —
+    // mismo patrón que el resto de guardas de esta función (confirmarDuplicado,
+    // confirmarRevisionBug1711).
+    $es_cobro_automatico = method_exists($sub, 'is_manual') && !$sub->is_manual();
+    $confirmar_cobro_manual = (bool) $request->get_param('confirmarCobroManual');
+    if ($es_cobro_automatico && !$simular && !$confirmar_cobro_manual) {
+        return new WP_Error('cobro_automatico', 'Esta suscripción cobra sola por tarjeta/Redsys — si el cobro automático de verdad no se ha hecho (falló o está cancelado) y quieres apuntar este cobro a mano, confírmalo (confirmarCobroManual) para evitar un cobro doble por error.', array('status' => 409));
     }
 
     $pausa_motivo_antes = get_post_meta($sub_id, '_rm_pausa_motivo', true);
@@ -16263,6 +16350,7 @@ function superadmin_gestion_marcar_cobrado($request) {
             'posibleDuplicadoSub'  => !empty($subs_en_vigor) ? $subs_en_vigor : null,
             'estaSub' => $esta_sub_info, 'recomendacionDuplicado' => $recomendacion,
             'bloqueadoBug1711'     => $bloqueado_bug_1711,
+            'cobroAutomatico'      => $es_cobro_automatico,
             'opciones' => !$importe_distinto ? null : array(
                 'solo_este_mes' => array(
                     'disponible' => (bool) $order || $crear_pedido_mes_actual,
@@ -16423,7 +16511,28 @@ function superadmin_gestion_marcar_cobrado($request) {
         }
     }
 
-    blokes_gestion_sin_emails(function() use ($order, $metodo_label, $importe, $fecha, $fecha_ts, $fecha_txt, $parcial, $nota, $importe_distinto, $ajustar_precio, $motivo_excepcion, $total_referencia) {
+    // 29/12 (Eva, punto 2 — pedidos 8164/8147/8140/8114/8008/8005): un pago parcial deja el
+    // pedido pendiente a propósito, así que Eva podía (y lo hizo, varias veces) volver a marcar
+    // cobrado el MISMO pago — cada intento añadía otra nota idéntica. Si es el mismo importe,
+    // método y fecha que el último cobro ya anotado en este pedido, no se repite nada — se
+    // avisa y no se escribe.
+    $cobro_ya_igual = $parcial
+        && abs(floatval($order->get_meta('_rm_importe_cobrado')) - $importe) < 0.009
+        && $order->get_meta('_rm_metodo_cobro') === $metodo
+        && $order->get_meta('_rm_fecha_cobro') === date('Y-m-d', $fecha_ts);
+    if ($cobro_ya_igual) {
+        if ($parcial_aceptado && !$order->get_meta('_rm_pago_parcial_aceptado')) {
+            update_post_meta($order->get_id(), '_rm_pago_parcial_aceptado', '1');
+            $order->add_order_note('ExcelMuerte: pago parcial dado por definitivo (no se va a cobrar el resto) — sale de Pendientes de cobro.');
+        }
+        $despues_dup = array('status' => $sub->get_status(), 'yaEstabaAnotado' => true);
+        blokes_gestion_log($sub_id, 'marcar_cobrado_repetido', $antes, $despues_dup, array('importe' => $importe, 'metodo' => $metodo, 'fecha' => $fecha_txt));
+        return rest_ensure_response(array('success' => true, 'data' => array_merge($despues_dup, array(
+            'aviso' => 'Ya estaba anotado este mismo cobro (mismo importe, método y fecha) en el pedido #' . $order->get_id() . ' — no se ha repetido la nota.' . ($parcial_aceptado ? ' Dado por definitivo: sale de Pendientes de cobro.' : ''),
+        ))));
+    }
+
+    blokes_gestion_sin_emails(function() use ($order, $metodo_label, $importe, $fecha, $fecha_ts, $fecha_txt, $parcial, $parcial_aceptado, $nota, $importe_distinto, $ajustar_precio, $motivo_excepcion, $total_referencia) {
         $order->set_payment_method_title($metodo_label);
         $nota_txt = sprintf('ExcelMuerte: cobrado %s € (%s) el %s.', number_format($importe, 2, ',', '.'), $metodo_label, $fecha_txt);
         if ($importe_distinto && $ajustar_precio) {
@@ -16434,13 +16543,19 @@ function superadmin_gestion_marcar_cobrado($request) {
                 $motivo_excepcion
             );
         }
-        if ($parcial) $nota_txt .= ' PAGO PARCIAL' . ($nota ? ' — ' . $nota : '') . '.';
+        if ($parcial) $nota_txt .= ' PAGO PARCIAL' . ($parcial_aceptado ? ' ACEPTADO COMO DEFINITIVO (no se cobra el resto)' : '') . ($nota ? ' — ' . $nota : '') . '.';
         elseif ($nota) $nota_txt .= ' ' . $nota;
         $order->add_order_note($nota_txt);
         $order->save();
         update_post_meta($order->get_id(), '_rm_importe_cobrado', $importe);
         update_post_meta($order->get_id(), '_rm_metodo_cobro', $metodo);
+        update_post_meta($order->get_id(), '_rm_fecha_cobro', date('Y-m-d', $fecha_ts));
         if ($parcial) update_post_meta($order->get_id(), '_rm_pago_parcial', $nota ?: '1');
+        // Para Code, 29/12 (Eva, punto 1): "deja el pedido como «pago parcial aceptado» y que
+        // salga de la lista" — blokes_pedidos_renovacion_pendientes() lo excluye con esta meta,
+        // así ya no vuelve a aparecer en "Pendientes de cobro" (el pedido se queda pending, sin
+        // factura, a propósito: no se le va a cobrar el resto).
+        if ($parcial && $parcial_aceptado) update_post_meta($order->get_id(), '_rm_pago_parcial_aceptado', '1');
         // 18/11 (cowork §11:00, pedido 3 de la limpieza del bug del auto-aplicado): este pedido
         // puede llegar aquí con la marca de factura anulada de una anulación anterior (los 22 del
         // 17/11, vueltos a "pending" a propósito para que se pudieran cobrar de verdad) — si lo
@@ -16507,10 +16622,15 @@ function superadmin_gestion_marcar_cobrado($request) {
     if ($parcial) {
         $order_recargado_parcial = wc_get_order($order->get_id());
         $despues['pedidoEstado'] = $order_recargado_parcial ? $order_recargado_parcial->get_status() : null;
-        $despues['aviso'] = sprintf(
-            'Pago PARCIAL de %s € anotado — el pedido #%d sigue sin completar ni facturar. Faltan %s € de esta renovación; vuelve a llamar a este endpoint cuando se cobre el resto (o con el total ya sumado).',
-            number_format($importe, 2, ',', '.'), $order->get_id(), number_format(max(0, $total_referencia - $importe), 2, ',', '.')
-        );
+        $despues['aviso'] = $parcial_aceptado
+            ? sprintf(
+                'Pago PARCIAL de %s € anotado y dado por definitivo — el pedido #%d sigue sin completar ni facturar, pero deja de salir en Pendientes de cobro (no se va a cobrar el resto).',
+                number_format($importe, 2, ',', '.'), $order->get_id()
+            )
+            : sprintf(
+                'Pago PARCIAL de %s € anotado — el pedido #%d sigue sin completar ni facturar. Faltan %s € de esta renovación; vuelve a llamar a este endpoint cuando se cobre el resto (o con el total ya sumado).',
+                number_format($importe, 2, ',', '.'), $order->get_id(), number_format(max(0, $total_referencia - $importe), 2, ',', '.')
+            );
     }
     blokes_gestion_log($sub_id, 'marcar_cobrado', $antes, $despues, array(
         'importe' => $importe, 'metodo' => $metodo, 'fecha' => $fecha_txt, 'parcial' => $parcial, 'nota' => $nota,
@@ -16525,6 +16645,83 @@ function superadmin_gestion_marcar_cobrado($request) {
     blokes_sync_grupos_escribir_cobro($dh['dia'], $dh['horario'], $sub ? $sub->get_billing_phone() : '', $sub ? trim($sub->get_billing_first_name() . ' ' . $sub->get_billing_last_name()) : '', $periodo_cubre, $importe, $metodo, $fecha_txt);
 
     return rest_ensure_response(array('success' => true, 'data' => $despues));
+}
+
+// "Este pago corresponde a…" (29/12, Eva, punto 5 — Ángel Lumbreras #7422/José Luis García
+// #6728/Daniel Aragoneses #7443: su único pago real cuenta en Blokes como noviembre por
+// date_created, pero Eva confirma que es de diciembre; Jimena Romero-Toro #7955: su madre lo
+// pagó por adelantado y es de enero). Corrige a qué mes cuenta el pago COBRADO más reciente de
+// esta suscripción (completed/processing, sin descartar el de factura anulada) — tanto Grupos
+// como Pendientes de cobro leen este mismo meta (blokes_pedido_mes_cubre_ym()), así que la
+// corrección se ve igual en los dos sitios.
+function superadmin_gestion_pago_mes_corregido($request) {
+    if (!function_exists('wcs_get_subscription')) {
+        return new WP_Error('class_not_found', 'WooCommerce Subscriptions not available.', array('status' => 503));
+    }
+    $sub_id = intval($request->get_param('sub_id'));
+    $mes_corregido = sanitize_text_field((string) $request->get_param('mesCorregido'));
+    if (!$sub_id || !preg_match('/^\d{4}-\d{2}$/', $mes_corregido)) {
+        return new WP_Error('bad_request', 'Faltan sub_id o mesCorregido (formato Y-m, p. ej. 2026-12).', array('status' => 400));
+    }
+    $sub = wcs_get_subscription($sub_id);
+    if (!$sub) return new WP_Error('not_found', 'Suscripción no encontrada.', array('status' => 404));
+
+    $order_ids = array_filter(array_merge(array($sub->get_parent_id()), $sub->get_related_orders('ids', 'renewal')));
+    $candidato = null;
+    foreach (array_reverse($order_ids) as $oid) { // del más reciente al más antiguo
+        $o = wc_get_order($oid);
+        if (!$o || !in_array($o->get_status(), array('completed', 'processing'), true)) continue;
+        if (blokes_pedido_factura_anulada($o)) continue;
+        $candidato = $o;
+        break;
+    }
+    if (!$candidato) {
+        return new WP_Error('sin_pedido', 'No se ha encontrado ningún pedido cobrado (completed/processing) en esta suscripción para corregirle el mes.', array('status' => 404));
+    }
+    $mes_antes = blokes_pedido_mes_cubre_ym($candidato, $candidato->get_date_created() ? $candidato->get_date_created()->date('Y-m') : '');
+    update_post_meta($candidato->get_id(), '_rm_mes_cubre_override', $mes_corregido);
+    $candidato->add_order_note(sprintf('ExcelMuerte: corregido a mano — este pago cuenta como %s (antes contaba como %s).', $mes_corregido, $mes_antes ?: '—'));
+    blokes_gestion_log($sub_id, 'pago_mes_corregido', array('mes' => $mes_antes), array('mes' => $mes_corregido), array('orderId' => $candidato->get_id()));
+    return rest_ensure_response(array('success' => true, 'data' => array(
+        'subId' => $sub_id, 'orderId' => $candidato->get_id(), 'mesAntes' => $mes_antes, 'mesCorregido' => $mes_corregido,
+    )));
+}
+
+// "Mes sin cobro" (29/12, Eva, punto 5): marca (o quita) un mes concreto como "no vino / sin
+// cobro" para que ese mes deje de contar como impago sin exentar a la persona para siempre.
+function superadmin_gestion_mes_sin_cobro($request) {
+    $sub_id = intval($request->get_param('sub_id'));
+    $periodo = sanitize_text_field((string) $request->get_param('periodo'));
+    if (!$sub_id || !preg_match('/^\d{4}-\d{2}$/', $periodo)) {
+        return new WP_Error('bad_request', 'Faltan sub_id o periodo (formato Y-m, p. ej. 2026-11).', array('status' => 400));
+    }
+    $accion = sanitize_key((string) $request->get_param('accion'));
+    if (!in_array($accion, array('marcar', 'quitar'), true)) $accion = 'marcar';
+    $nota = sanitize_text_field((string) $request->get_param('nota'));
+
+    global $wpdb;
+    blokes_ensure_meses_sin_cobro_table();
+    $tabla = blokes_meses_sin_cobro_table();
+
+    if ($accion === 'quitar') {
+        $wpdb->delete($tabla, array('sub_id' => $sub_id, 'periodo' => $periodo));
+        blokes_gestion_log($sub_id, 'mes_sin_cobro_quitado', null, array('periodo' => $periodo), null);
+        return rest_ensure_response(array('success' => true, 'data' => array('subId' => $sub_id, 'periodo' => $periodo, 'quitado' => true)));
+    }
+
+    $existente = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$tabla} WHERE sub_id = %d AND periodo = %s", $sub_id, $periodo));
+    $user = wp_get_current_user();
+    if ($existente) {
+        $wpdb->update($tabla, array('nota' => $nota), array('id' => intval($existente)));
+    } else {
+        $wpdb->insert($tabla, array(
+            'sub_id' => $sub_id, 'periodo' => $periodo, 'nota' => $nota,
+            'user_id' => $user ? $user->ID : 0, 'user_login' => $user ? $user->user_login : '',
+            'created_at' => current_time('mysql'),
+        ));
+    }
+    blokes_gestion_log($sub_id, 'mes_sin_cobro', null, array('periodo' => $periodo, 'nota' => $nota), null);
+    return rest_ensure_response(array('success' => true, 'data' => array('subId' => $sub_id, 'periodo' => $periodo, 'nota' => $nota)));
 }
 
 // "Vuelve tras lesión/ausencia" (Ramiro, 17/11 19:10, confirmado tras el caso de Sergi Escribano
