@@ -1623,7 +1623,7 @@ function PedidoPanel({ month, rows, entries, config, extrasVia, personal, sel, s
 
 function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extrasVia = {}, sel = null, rect = false }) {
   const today = fmtDate(new Date().toISOString().slice(0, 10))
-  // 30/11: la nómina que mandó la gestoría (líquido), lo que hay que añadir (bruto) y en cuánto debería
+  // 30/12: desde ahora las horas se piden en BRUTO (Álvaro con Naudy). La nómina que mandó la gestoría (líquido), lo que hay que añadir (bruto) y en cuánto debería
   // quedar (aprox.: el plus lleva retenciones y el neto final lo calcula la gestoría).
   const gest = gestoria?.amounts || null
   const enNomina = rows.filter(r => r.pay_mode === 'nomina' && r.type !== 'socio' && (!sel || sel.has(r.id)))
@@ -1657,13 +1657,13 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
       {rect ? (
         <p className="pr-note">
           Os pedimos que <b>rectifiquéis las nóminas de {monthLabel(month).toLowerCase()}</b> de las personas siguientes, añadiendo lo que se
-          indica. Todos los importes son <b>NETOS</b>: lo que tiene que recibir la persona. Subid el bruto lo necesario; las horas, como <b>«Plus Productividad»</b>. El resto de nóminas de {monthLabel(month).toLowerCase()} están bien
+          indica. Las horas y su €/h son <b>BRUTOS</b>: aplicad sobre ellos las retenciones que correspondan; van como <b>«Plus Productividad»</b>. El resto de nóminas de {monthLabel(month).toLowerCase()} están bien
           como nos las mandasteis. Cuando las tengáis, ¿nos reenviáis las nóminas rectificadas y el listado para la remesa? Gracias.
         </p>
       ) : (
         <p className="pr-note">
-          Os pedimos que en las nóminas de {monthLabel(month).toLowerCase()} incluyáis lo siguiente. Todos los importes son <b>NETOS</b>: lo que
-          tiene que recibir la persona. Subid el bruto lo necesario; las horas, como <b>«Plus Productividad»</b>. Quien no aparece en la tabla lleva su nómina habitual sin cambios.
+          Os pedimos que en las nóminas de {monthLabel(month).toLowerCase()} incluyáis lo siguiente. Las horas y su €/h son <b>BRUTOS</b>: aplicad sobre ellos
+          las retenciones que correspondan; van como <b>«Plus Productividad»</b>. La nómina habitual figura en neto, como referencia. Quien no aparece en la tabla lleva su nómina habitual sin cambios.
         </p>
       )}
 
@@ -1676,7 +1676,7 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
               <th>Concepto</th>
               <th className="num">Horas</th>
               <th className="num">€/h</th>
-              <th className="num">Importe neto</th>
+              <th className="num">Importe bruto</th>
             </tr>
           </thead>
           <tbody>
@@ -1708,18 +1708,18 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
                   <td className="num">{fmtEur(nom)}</td>
                 </tr>,
                 <tr key={`${r.id}-sub`}>
-                  <td /><td>Total de las líneas de arriba (neto)</td><td /><td />
+                  <td /><td>Total de las líneas de arriba (bruto)</td><td /><td />
                   <td className="num">{sub < 0 ? '' : '+ '}{fmtEur(sub)}</td>
                 </tr>,
                 <tr key={`${r.id}-tot`} className="pr-subtotal">
-                  <td /><td>Neto que debe recibir{nom != null && rect ? ' (sobre la nómina que mandasteis)' : ', salvo huelga o baja'}</td><td /><td />
+                  <td /><td>Orientativo: nómina + añadidos, antes de sus retenciones{nom != null && rect ? ' (sobre la nómina que mandasteis)' : ''}</td><td /><td />
                   <td className="num"><strong>{nom != null && rect ? fmtEur(nom + sub) : habitual != null ? fmtEur(habitual + sub) : '—'}</strong></td>
                 </tr>,
               ]
             })}
           </tbody>
           <tfoot>
-            <tr><td>Total de cambios (neto)</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
+            <tr><td>Total de cambios (bruto)</td><td /><td /><td /><td className="num">{fmtEur(total)}</td></tr>
           </tfoot>
         </table>
       </section>
@@ -1727,8 +1727,8 @@ function GestoriaPedido({ month, rows, entries, config, personal, gestoria, extr
       <section className="pr-section">
         <h2 className="pr-title">2. Criterios (todos los meses)</h2>
         <ul className="pr-list">
-          <li>Las horas extra y las horas fuera de contrato van <b>dentro de la nómina</b> como «Plus Productividad», y el €/h indicado es <b>neto</b>.</li>
-          <li>Las <b>vacaciones</b> no son horas: ponedlas con el concepto que corresponda y avisadnos si no se pueden pagar así.</li>
+          <li>Las horas extra y las horas fuera de contrato van <b>dentro de la nómina</b> como «Plus Productividad», y el €/h indicado es <b>bruto</b> (12 €/h brutos; 6 €/h brutos las de media tarifa): las retenciones salen de ahí.</li>
+          <li>Las <b>vacaciones</b> no son horas: calculadlas vosotros según convenio (el importe de la tabla es orientativo) y ponedlas con el concepto que corresponda.</li>
           <li>Si una línea lleva un €/h distinto del habitual es un acuerdo puntual para esas horas.</li>
           <li>Los voluntarios y colaboradores <b>no van en nómina</b>: se les paga por transferencia.</li>
           <li>Si hay huelga, baja u otra incidencia, indicadla en Observaciones de la nómina.</li>
