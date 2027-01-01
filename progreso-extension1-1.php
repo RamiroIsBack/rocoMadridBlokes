@@ -26260,17 +26260,7 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
     $resumenes = array();
     foreach ($assignments as $a) {
         $assignment_id = intval($a['id']);
-        $horas = progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null);
-        if (!$horas) $horas = progreso_equip_decodificar_work_hours($work_hours_por_worker[intval($a['worker_id'])] ?? null);
-        if (!$horas) { $resumenes[$assignment_id] = null; continue; }
-
         $tiempo_bloque = $tiempo_bloque_por_worker[intval($a['worker_id'])] ?? 0;
-        // v30: "Poner bloques" ya no es una tarea — assignments.blocks_objetivo son los bloques
-        // que quedan por CREAR esta semana (null = el apartado no sale para esta persona). Sus
-        // minutos entran en el total/restante general, pero no en ningún día concreto (todavía
-        // no tienen fecha) — cada bloque YA CREADO sí entra en la pila como una pieza más, con
-        // su propio día (ver $piezas más abajo).
-        $objetivo_restante_min = ($a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : 0) * $tiempo_bloque;
 
         // 15/12 (aviso de Ramiro, URGENTE — 614ab27 en producción con la columna "pinned" sin
         // crear: estas dos consultas fallaban en silencio, $wpdb->get_results() devolvía null,
@@ -26324,9 +26314,12 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         // el tablero: un bloque sin fecha compartía sort_order con una tarea de la misma
         // persona, y el desempate por fecha del frontend no esperaba null): varios sitios
         // reparten sort_order con bandas fijas (100/200/300...) en vez de progreso_equip_
-        // siguiente_sort_order(), así que dos piezas pueden acabar con el mismo número. Aquí se
-        // detecta y se renumera a 0,1,2… (mismo orden relativo) — se ejecuta en cada lectura de
-        // la semana, así que cualquier duplicado que se cuele por otro sitio se autocorrige solo.
+        // siguiente_sort_order(), así que dos piezas pueden acabar con el mismo número. Esto
+        // tiene que correr SIEMPRE, tenga o no horas puestas la persona (antes vivía después del
+        // "if (!$horas) continue", así que a quien no tenía horas nunca se le deduplicaba) —
+        // se detecta y se renumera a 0,1,2… (mismo orden relativo, tareas y bloques juntos en un
+        // único reparto, nunca tabla por tabla). Se ejecuta en cada lectura de la semana, así que
+        // cualquier duplicado que se cuele por otro sitio se autocorrige solo.
         $sorts_vistos = array();
         $hay_duplicado = false;
         foreach ($piezas as $p) {
@@ -26342,6 +26335,17 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
             }
             unset($p);
         }
+
+        $horas = progreso_equip_decodificar_work_hours($a['work_hours_override'] ?? null);
+        if (!$horas) $horas = progreso_equip_decodificar_work_hours($work_hours_por_worker[intval($a['worker_id'])] ?? null);
+        if (!$horas) { $resumenes[$assignment_id] = null; continue; }
+
+        // v30: "Poner bloques" ya no es una tarea — assignments.blocks_objetivo son los bloques
+        // que quedan por CREAR esta semana (null = el apartado no sale para esta persona). Sus
+        // minutos entran en el total/restante general, pero no en ningún día concreto (todavía
+        // no tienen fecha) — cada bloque YA CREADO sí entra en la pila como una pieza más, con
+        // su propio día (ver $piezas más arriba).
+        $objetivo_restante_min = ($a['blocks_objetivo'] !== null ? intval($a['blocks_objetivo']) : 0) * $tiempo_bloque;
 
         if (($horas['modo'] ?? '') === 'total') {
             $usado = $objetivo_restante_min;
