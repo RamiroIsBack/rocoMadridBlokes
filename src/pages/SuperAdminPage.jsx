@@ -1418,7 +1418,7 @@ function FichasObraSection() {
           </div>
         </div>
       ))}
-      <p className="sa-legend">Se abren en Claude con la cuenta de Álvaro. Solo la ficha de la terraza es pública; las demás hay que compartirlas desde Claude para que otros las vean.</p>
+      <p className="sa-legend">Se abren en Claude, con la cuenta de Álvaro. Solo la ficha de la terraza es pública; las demás hay que compartirlas desde Claude para que otros las vean.</p>
     </section>
   )
 }

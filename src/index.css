@@ -288,3 +288,6 @@ button {
 a {
   color: var(--color-accent);
 }
+
+/* 01/01/2027: renombra la hoja principal para que los navegadores no usen una copia truncada guardada. */
+:root { --blokes-build: 20270101; }
