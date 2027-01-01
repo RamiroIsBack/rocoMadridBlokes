@@ -1383,6 +1383,46 @@ function PLAccordion({ live2026, lastMonth }) {
   )
 }
 
+// ─── Fichas de obra ──────────────────────────────────────────────────
+// 01/01 (Álvaro, «que se pudieran pulsar y abrir»): enlaces a las fichas de obra hechas en Claude.
+// Se abren en una pestaña nueva. Son privadas de la cuenta de Álvaro salvo la ficha de la terraza
+// (pública): a otra persona le dará error hasta que Álvaro la comparta desde Claude.
+const FICHAS_OBRA = [
+  { zona: 'Terraza', fichas: [
+    { titulo: 'Ficha de la terraza nueva', sub: 'Plano, 3D y medidas (rev. C)', url: 'https://claude.ai/artifact/2Xdwwmfm1Gnf1YM3BWxrdg', publica: true },
+    { titulo: 'Compras de la terraza', sub: 'Materiales y tiendas', url: 'https://claude.ai/artifact/FRxkJohLUotNeqvAETfera' },
+  ] },
+  { zona: 'Vestuario', fichas: [
+    { titulo: 'Ficha del vestuario', sub: 'Presas al vestuario: plano, 3D y medidas', url: 'https://claude.ai/artifact/9aStcKXNEncbSDjXvijjBD' },
+    { titulo: 'Compras del vestuario', sub: 'Materiales y tiendas', url: 'https://claude.ai/artifact/6BniiWcHBupBCsGGnakUUj' },
+    { titulo: 'Para presupuestar', sub: 'Lo que hay que pedir precio', url: 'https://claude.ai/artifact/CB27zJWVyro1m8jLEVZ8fE' },
+    { titulo: 'Especificación de fabricación', sub: 'Para el taller', url: 'https://claude.ai/artifact/BG7eYEwR4YppEBGDrSzzFb' },
+    { titulo: 'Hoja de obra (Miguel)', sub: 'Hueco de la ducha, tabiques, puerta y pintura', url: 'https://claude.ai/artifact/DqyMLqyH9QQ6EcuVirHCz8' },
+  ] },
+]
+
+function FichasObraSection() {
+  return (
+    <section className="sa-section">
+      <SectionTitle>Fichas de obra</SectionTitle>
+      {FICHAS_OBRA.map(g => (
+        <div key={g.zona} className="fo-grupo">
+          <h3 className="fo-zona">{g.zona}</h3>
+          <div className="fo-lista">
+            {g.fichas.map(f => (
+              <a key={f.url} className="fo-ficha" href={f.url} target="_blank" rel="noopener noreferrer">
+                <span className="fo-titulo">{f.titulo} ↗</span>
+                <span className="fo-sub">{f.sub}</span>
+              </a>
+            ))}
+          </div>
+        </div>
+      ))}
+      <p className="sa-legend">Se abren en Claude con la cuenta de Álvaro. Solo la ficha de la terraza es pública; las demás hay que compartirlas desde Claude para que otros las vean.</p>
+    </section>
+  )
+}
+
 // ─── Main page ───────────────────────────────────────────────────────
 // Pestañas agrupadas: arriba los apartados y, dentro de Tesorería y Gestión, sus subpestañas.
 // 23/11 (Álvaro): esta página es ahora «Cherifs» (ruta /cherifs); Dashboard delante y Horarios Profes
@@ -1402,6 +1442,7 @@ const SA_GROUPS = [
     { key: 'presupuestos', label: 'Presupuestos' },
     { key: 'proyectos',    label: 'Proyectos' },
     { key: 'compe-puntos', label: 'Puntos compe' },
+    { key: 'fichas-obra',  label: 'Fichas de obra' },   // 01/01 (Álvaro): fichas de la terraza y del vestuario
   ] },
   { key: 'acceso', label: 'Acceso' },
   { key: 'mapa',   label: 'Mapa de Blokes' },
@@ -1483,6 +1524,7 @@ export default function SuperAdminPage() {
       {saTab === 'presupuestos' && <PresupuestosSection />}
       {saTab === 'proyectos' && <ProjectsSection />}
       {saTab === 'compe-puntos' && <CompePuntosTablaSection />}
+      {saTab === 'fichas-obra' && <FichasObraSection />}
       {saTab === 'mapa'      && <BlokesMapSection />}
       {saTab === 'espacio'   && <BlokesEspacioSection />}
       {saTab === 'dashboard' && <CherifsDashboard />}
