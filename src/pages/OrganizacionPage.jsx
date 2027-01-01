@@ -119,7 +119,7 @@ function addDays(dateStr, n) {
 function diasDeLaSemana(dayCodes, weekStart) {
   return (dayCodes || [])
     .map(code => ({ code, date: addDays(weekStart, DAY_OFFSET[code]), label: DAY_LABEL[code] }))
-    .sort((a, b) => a.date.localeCompare(b.date))
+    .sort((a, b) => (a.date || '\uffff').localeCompare(b.date || '\uffff'))
 }
 const DOW_LABEL = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 function dayLabel(dateStr) {
@@ -1583,7 +1583,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
     const assignment = detail.assignments.find(a => a.id === assignmentId)
     if (!assignment) return
     const items = piezasAssignment(assignment)
-      .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
+      .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || (x.date || '\uffff').localeCompare(y.date || '\uffff'))
       .map(p => ({ kind: p.kind, id: p.id }))
     const from = items.findIndex(p => p.kind === kind && p.id === id)
     if (from === -1) return
@@ -2117,7 +2117,7 @@ function SemanaView({ config, workers, workerId, canEdit, canManage, isSocio, on
             const diasSemana = diasDeLaSemana(effectiveDays, detail.startDate)
             const tareasOrdenadas = piezasAssignment(a)
               .filter(t => filtroTablero === 'todas' ? true : filtroTablero === 'pendientes' ? !t.done : tareaEsRetrasada(t, todayS))
-              .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || x.date.localeCompare(y.date))
+              .sort((x, y) => (x.sortOrder ?? 0) - (y.sortOrder ?? 0) || (x.date || '\uffff').localeCompare(y.date || '\uffff'))
             const grupos = agruparPorDia(tareasOrdenadas, a.hoursSummary)
             const renderTarea = t => {
               let tile
@@ -3284,7 +3284,7 @@ function CreateWeekForm({ config, workers, onDone, onCancel, initialDate, weeks 
     let activo = true
     const anterior = (weeks || [])
       .filter(w => w.startDate < startDate)
-      .sort((a, b) => b.startDate.localeCompare(a.startDate))[0]
+      .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''))[0]
     if (!anterior) return
     api('GET', `/equipacion/weeks/${anterior.id}`).then(r => {
       if (!activo || includedManualRef.current) return
@@ -3882,7 +3882,7 @@ function ordenarTareasMovil(tasks, todayS) {
     const so = (x.sortOrder ?? 0) - (y.sortOrder ?? 0)
     if (so !== 0) return so
     const rx = rango(x), ry = rango(y)
-    return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
+    return rx !== ry ? rx - ry : (x.date || '\uffff').localeCompare(y.date || '\uffff')
   })
 }
 // Igual que ordenarTareasMovil, pero sobre piezas mixtas (tareas + bloques) — un bloque no
@@ -3898,7 +3898,7 @@ function ordenarPiezasMovil(piezas, todayS) {
     const so = (x.sortOrder ?? 0) - (y.sortOrder ?? 0)
     if (so !== 0) return so
     const rx = rangoPieza(x, todayS), ry = rangoPieza(y, todayS)
-    return rx !== ry ? rx - ry : x.date.localeCompare(y.date)
+    return rx !== ry ? rx - ry : (x.date || '\uffff').localeCompare(y.date || '\uffff')
   })
 }
 function tareaMovida(t) { return t.status === 'retrasada' && !!t.movedToTaskId }
@@ -5666,7 +5666,7 @@ function CompePlanView({ compId, taskTypeById, workers, canManage, workerId }) {
   blocks.forEach(b => { if (b.equipador) nombres.add(b.equipador) })
   const columnas = Array.from(nombres).sort().map(nombre => ({
     nombre,
-    tareas: tasks.filter(t => t.workerName === nombre).sort((a, b) => a.date.localeCompare(b.date)),
+    tareas: tasks.filter(t => t.workerName === nombre).sort((a, b) => (a.date || '\uffff').localeCompare(b.date || '\uffff')),
     bloques: blocks.filter(b => b.equipador === nombre).sort((a, b) => a.number - b.number),
   })).filter(c => c.tareas.length > 0 || c.bloques.length > 0 || (workers || []).some(w => w.name === c.nombre && w.active))
   const bloquesSinAsignar = blocks.filter(b => !b.equipador).sort((a, b) => a.number - b.number)

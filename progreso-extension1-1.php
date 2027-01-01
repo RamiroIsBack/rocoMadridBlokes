@@ -26320,6 +26320,29 @@ function progreso_equip_recalcular_apilado_semana($week_id, $assignments) {
         }
         usort($piezas, function($x, $y) { return $x['sort'] <=> $y['sort'] ?: $x['id'] <=> $y['id']; });
 
+        // 01/01 (Ramiro — crash "Cannot read properties of null (reading 'localeCompare')" en
+        // el tablero: un bloque sin fecha compartía sort_order con una tarea de la misma
+        // persona, y el desempate por fecha del frontend no esperaba null): varios sitios
+        // reparten sort_order con bandas fijas (100/200/300...) en vez de progreso_equip_
+        // siguiente_sort_order(), así que dos piezas pueden acabar con el mismo número. Aquí se
+        // detecta y se renumera a 0,1,2… (mismo orden relativo) — se ejecuta en cada lectura de
+        // la semana, así que cualquier duplicado que se cuele por otro sitio se autocorrige solo.
+        $sorts_vistos = array();
+        $hay_duplicado = false;
+        foreach ($piezas as $p) {
+            if (isset($sorts_vistos[$p['sort']])) { $hay_duplicado = true; break; }
+            $sorts_vistos[$p['sort']] = true;
+        }
+        if ($hay_duplicado) {
+            foreach ($piezas as $i => &$p) {
+                if ($p['sort'] === $i) continue;
+                $tabla = $p['kind'] === 'block' ? progreso_equip_table('blocks') : progreso_equip_table('tasks');
+                $wpdb->update($tabla, array('sort_order' => $i), array('id' => $p['id']), array('%d'), array('%d'));
+                $p['sort'] = $i;
+            }
+            unset($p);
+        }
+
         if (($horas['modo'] ?? '') === 'total') {
             $usado = $objetivo_restante_min;
             foreach ($piezas as $p) $usado += $p['dur'];
