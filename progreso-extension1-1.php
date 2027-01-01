@@ -26197,18 +26197,25 @@ function progreso_equip_objetivo_bloques_numero($raw) {
 // arrastradas=100, resto=200+), así que una tarea nueva cae ahí o más atrás todavía.
 // v30: los bloques comparten este mismo espacio de orden con las tareas (la pila los mezcla).
 // 01/01 (Ramiro — "subir_webapp cambia de sort_order en cada lectura de la semana, escribe en
-// la BD sin necesidad"): $excluir_task_id deja calcular "la próxima, sin contar esta tarea
-// consigo misma" — si no se excluye, una tarea que YA es la última siempre calcula su propio
-// valor+1, así que cada lectura la reafirmaba más arriba sin motivo.
-function progreso_equip_siguiente_sort_order($assignment_id, $excluir_task_id = null) {
+// la BD sin necesidad"): $excluir_task_ids (un id o un array de ids) deja calcular "la
+// siguiente, sin contar estas tareas consigo mismas" — si no se excluyen, una tarea que YA es
+// la última siempre calcula su propio valor+1 (o, con varias tareas del mismo grupo,
+// se adelantan una a otra por turnos sin parar), así que cada lectura las reafirmaba más
+// arriba sin motivo.
+function progreso_equip_siguiente_sort_order($assignment_id, $excluir_task_ids = null) {
     global $wpdb;
-    $max_t = $excluir_task_id
-        ? $wpdb->get_var($wpdb->prepare(
-            "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d AND id != %d", $assignment_id, $excluir_task_id
-        ))
-        : $wpdb->get_var($wpdb->prepare(
+    $excluir = $excluir_task_ids === null ? array() : array_filter((array) $excluir_task_ids);
+    if ($excluir) {
+        $ph = implode(',', array_fill(0, count($excluir), '%d'));
+        $max_t = $wpdb->get_var($wpdb->prepare(
+            "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d AND id NOT IN ($ph)",
+            array_merge(array($assignment_id), array_values($excluir))
+        ));
+    } else {
+        $max_t = $wpdb->get_var($wpdb->prepare(
             "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
         ));
+    }
     $max_b = $wpdb->get_var($wpdb->prepare(
         "SELECT MAX(sort_order) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
     ));
@@ -26457,30 +26464,47 @@ function progreso_equip_sincronizar_subir_webapp_semana($week_id, $assignments) 
             }
         }
 
-        // 2) una por cada día con bloques, siempre al final de la cola de esa asignación.
+        // 2) una por cada día con bloques, siempre al final de la cola de esa asignación, todas
+        // juntas y en el mismo orden que sus días. 01/01 (Ramiro — "con más de un día, suben de 2
+        // en 2 en cada lectura"): antes se recalculaba "la siguiente" tarea por tarea, excluyendo
+        // solo la propia fila — así, al reafirmar la primera, la segunda (con su valor todavía
+        // viejo) parecía "la más alta" de verdad y la primera saltaba por encima suyo; a la
+        // vuelta se repetía al revés, así que las dos subían sin parar aunque las dos estuvieran
+        // ya al final. Ahora el hueco del grupo entero se calcula UNA VEZ, sin contar ninguna
+        // subir_webapp activa de esta persona, y cada una solo se toca si no está ya en su sitio.
+        sort($fechas_con_bloques);
+        $ids_activos = array();
+        foreach ($fechas_con_bloques as $fecha) {
+            foreach (($por_fecha[$fecha] ?? array()) as $f) {
+                if (empty($f['pinned']) && empty($f['done'])) $ids_activos[] = intval($f['id']);
+            }
+        }
+        $siguiente_grupo = progreso_equip_siguiente_sort_order($assignment_id, $ids_activos);
+
+        $i = 0;
         foreach ($fechas_con_bloques as $fecha) {
             $filas = $por_fecha[$fecha] ?? array();
             if (empty($filas)) {
                 $wpdb->insert($tasks_table, array(
                     'assignment_id' => $assignment_id, 'task_type_id' => 'subir_webapp', 'task_date' => $fecha,
                     'params' => '{}', 'done' => 0, 'status' => 'pendiente', 'original_date' => $fecha,
-                    'sort_order' => progreso_equip_siguiente_sort_order($assignment_id),
+                    'sort_order' => $siguiente_grupo + $i,
                 ), array('%d', '%s', '%s', '%s', '%d', '%s', '%s', '%d'));
+                $i++;
                 continue;
             }
             // ya hay una (o más) ese día — si no está fijada a mano ni hecha, se reafirma al
             // final (puede haber entrado una tarea o bloque nuevo después y haberla dejado atrás).
-            // 01/01 (Ramiro — "cambia de número en cada lectura, escribe sin necesidad"): si ya
-            // es la última (nada más la supera), no se toca — solo se escribe cuando de verdad
-            // hace falta recolocarla.
             foreach ($filas as $f) {
                 if (!empty($f['pinned']) || !empty($f['done'])) continue;
-                $siguiente = progreso_equip_siguiente_sort_order($assignment_id, intval($f['id']));
-                if (intval($f['sort_order']) >= $siguiente) continue;
-                $wpdb->update(
-                    $tasks_table, array('sort_order' => $siguiente),
-                    array('id' => intval($f['id'])), array('%d'), array('%d')
-                );
+                $destino = $siguiente_grupo + $i;
+                if (intval($f['sort_order']) !== $destino) {
+                    $wpdb->update(
+                        $tasks_table, array('sort_order' => $destino),
+                        array('id' => intval($f['id'])), array('%d'), array('%d')
+                    );
+                }
+                $i++;
             }
         }
     }
