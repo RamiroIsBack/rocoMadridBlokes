@@ -26196,11 +26196,19 @@ function progreso_equip_objetivo_bloques_numero($raw) {
 // por defecto. 200 es la banda del "resto" que usa progreso_equip_create_week() (compe=0,
 // arrastradas=100, resto=200+), así que una tarea nueva cae ahí o más atrás todavía.
 // v30: los bloques comparten este mismo espacio de orden con las tareas (la pila los mezcla).
-function progreso_equip_siguiente_sort_order($assignment_id) {
+// 01/01 (Ramiro — "subir_webapp cambia de sort_order en cada lectura de la semana, escribe en
+// la BD sin necesidad"): $excluir_task_id deja calcular "la próxima, sin contar esta tarea
+// consigo misma" — si no se excluye, una tarea que YA es la última siempre calcula su propio
+// valor+1, así que cada lectura la reafirmaba más arriba sin motivo.
+function progreso_equip_siguiente_sort_order($assignment_id, $excluir_task_id = null) {
     global $wpdb;
-    $max_t = $wpdb->get_var($wpdb->prepare(
-        "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
-    ));
+    $max_t = $excluir_task_id
+        ? $wpdb->get_var($wpdb->prepare(
+            "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d AND id != %d", $assignment_id, $excluir_task_id
+        ))
+        : $wpdb->get_var($wpdb->prepare(
+            "SELECT MAX(sort_order) FROM " . progreso_equip_table('tasks') . " WHERE assignment_id = %d", $assignment_id
+        ));
     $max_b = $wpdb->get_var($wpdb->prepare(
         "SELECT MAX(sort_order) FROM " . progreso_equip_table('blocks') . " WHERE assignment_id = %d", $assignment_id
     ));
@@ -26433,7 +26441,7 @@ function progreso_equip_sincronizar_subir_webapp_semana($week_id, $assignments) 
         $fechas_con_bloques = array_values(array_filter($fechas_con_bloques));
 
         $existentes = $wpdb->get_results($wpdb->prepare(
-            "SELECT id, task_date, pinned, done FROM {$tasks_table}
+            "SELECT id, task_date, pinned, done, sort_order FROM {$tasks_table}
              WHERE assignment_id = %d AND task_type_id = 'subir_webapp' AND status != 'descartada' AND moved_to_task_id IS NULL",
             $assignment_id
         ), ARRAY_A);
@@ -26462,10 +26470,15 @@ function progreso_equip_sincronizar_subir_webapp_semana($week_id, $assignments) 
             }
             // ya hay una (o más) ese día — si no está fijada a mano ni hecha, se reafirma al
             // final (puede haber entrado una tarea o bloque nuevo después y haberla dejado atrás).
+            // 01/01 (Ramiro — "cambia de número en cada lectura, escribe sin necesidad"): si ya
+            // es la última (nada más la supera), no se toca — solo se escribe cuando de verdad
+            // hace falta recolocarla.
             foreach ($filas as $f) {
                 if (!empty($f['pinned']) || !empty($f['done'])) continue;
+                $siguiente = progreso_equip_siguiente_sort_order($assignment_id, intval($f['id']));
+                if (intval($f['sort_order']) >= $siguiente) continue;
                 $wpdb->update(
-                    $tasks_table, array('sort_order' => progreso_equip_siguiente_sort_order($assignment_id)),
+                    $tasks_table, array('sort_order' => $siguiente),
                     array('id' => intval($f['id'])), array('%d'), array('%d')
                 );
             }
